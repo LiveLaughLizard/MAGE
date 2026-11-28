@@ -984,7 +984,9 @@ async fn permit(
                          work around it if you can, or stop and say what you needed it for."
                     )))
                 }
-                Err(ApprovalWaitError::Cancelled) => Err(refuse("The approval was cancelled.".into())),
+                Err(ApprovalWaitError::Cancelled) => {
+                    Err(refuse("The approval was cancelled.".into()))
+                }
             }
         }
     }
@@ -1258,9 +1260,9 @@ async fn permit_batch(
                 })
                 .collect()
         }
-        Err(ApprovalWaitError::TimedOut) => {
-            all("No one answered the approval prompt in time; don't retry it, work around it or stop.")
-        }
+        Err(ApprovalWaitError::TimedOut) => all(
+            "No one answered the approval prompt in time; don't retry it, work around it or stop.",
+        ),
         Err(ApprovalWaitError::Cancelled) => all("The approval was cancelled."),
     }
 }
