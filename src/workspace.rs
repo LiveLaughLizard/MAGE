@@ -151,6 +151,8 @@ impl Workspace {
             session_rules: Default::default(),
             asides: Default::default(),
             approvals: None,
+            // The main agent's waits are answered by the window; nothing to time out.
+            approval_timeout: None,
             context_window: self.registry.caps(&model_ref).context,
             compact_at: self.config.compact_at.unwrap_or(0.8).clamp(0.3, 0.95),
             trim_at: self.config.trim_at.unwrap_or(0.6).clamp(0.2, 1.0),
