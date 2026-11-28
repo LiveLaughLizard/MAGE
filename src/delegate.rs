@@ -803,6 +803,16 @@ impl Link {
             .unwrap_or_else(|e| e.into_inner())
             .is_empty()
     }
+
+    /// A note to the parent that does not come from the subagent's `message_main`
+    /// (the approval timeout, for instance): the parent wakes on `blocked`.
+    pub fn add_note(&self, kind: String, text: String) {
+        {
+            let mut info = lock(&self.info);
+            info.notes.push(Note { kind, text });
+        }
+        self.bump();
+    }
 }
 
 /// The subagent's `message_main` tool.
@@ -1034,6 +1044,7 @@ fn start(
         session_rules: config.session_rules.clone(),
         asides: Default::default(),
         approvals: config.approvals.clone(),
+        approval_timeout: Some(crate::agent::APPROVAL_WAIT),
         context_window: env.registry.caps(&model_ref).context,
         compact_at: config.compact_at,
         trim_at: config.trim_at,

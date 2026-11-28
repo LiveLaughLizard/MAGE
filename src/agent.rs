@@ -9,6 +9,12 @@ use serde_json::{Value, json};
 use std::time::Instant;
 use tokio::sync::{mpsc, watch};
 
+/// How long a subagent waits for an approval before the call is refused. Long enough
+/// that a person at the keyboard can still answer; short enough that an unanswered
+/// wait ends visibly instead of holding the subagent (and its concurrency slot)
+/// forever with only a status line to show for it.
+pub const APPROVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// What the loop reports, in order. The interface and headless mode both feed these
 /// into a [`crate::session::Session`].
 #[derive(Clone, Debug)]
@@ -109,6 +115,10 @@ pub struct TurnConfig {
     pub asides: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// Where to ask for approval; `None` (headless) refuses what would need it.
     pub approvals: Option<mpsc::UnboundedSender<ApprovalRequest>>,
+    /// How long to wait for an approval answer before the call is refused. `None`
+    /// waits forever (the parent, which can be away); subagents must be finite so a
+    /// wait is never invisible and never blocks their slot forever.
+    pub approval_timeout: Option<std::time::Duration>,
     /// Lets the model start subagents (`task`); `None` inside a subagent.
     pub subagents: Option<std::sync::Arc<crate::delegate::SubagentEnv>>,
     /// Inside a subagent: its inbox and where `message_main` notes go.
@@ -930,7 +940,7 @@ async fn permit(
                     "Couldn't ask for approval; the window is gone.".into(),
                 ));
             }
-            match answer.await {
+            match wait_for_answer(answer, config.approval_timeout).await {
                 Ok(Answer::Once) => Ok(None),
                 Ok(Answer::Session(rule)) | Ok(Answer::Always(rule)) => {
                     config.session_rules.lock().unwrap().push(rule);
@@ -956,7 +966,25 @@ async fn permit(
                         }
                     }))
                 }
-                Err(_) => Err(refuse("The approval was cancelled.".into())),
+                Err(ApprovalWaitError::TimedOut) => {
+                    let secs = APPROVAL_WAIT.as_secs();
+                    // Tell its parent it is stuck; a reply or a stop still reaches it.
+                    if let Some(link) = &config.team_link {
+                        link.add_note(
+                            "blocked".into(),
+                            format!(
+                                "Timed out waiting {secs}s for approval on {} — nobody answered; \
+                                 work around it if you can, or stop with a note",
+                                tools::title(name, input)
+                            ),
+                        );
+                    }
+                    Err(refuse(format!(
+                        "No one answered the approval prompt within {secs}s. Don't retry it; \
+                         work around it if you can, or stop and say what you needed it for."
+                    )))
+                }
+                Err(ApprovalWaitError::Cancelled) => Err(refuse("The approval was cancelled.".into())),
             }
         }
     }
@@ -1190,7 +1218,7 @@ async fn permit_batch(
     if approvals.send(request).is_err() {
         return all("Couldn't ask for approval; the window is gone.");
     }
-    match answer.await {
+    match wait_for_answer(answer, config.approval_timeout).await {
         Ok(Answer::Once) | Ok(Answer::Session(_)) | Ok(Answer::Always(_)) => {
             items.iter().map(|_| Ok(None)).collect()
         }
@@ -1230,7 +1258,10 @@ async fn permit_batch(
                 })
                 .collect()
         }
-        Err(_) => all("The approval was cancelled."),
+        Err(ApprovalWaitError::TimedOut) => {
+            all("No one answered the approval prompt in time; don't retry it, work around it or stop.")
+        }
+        Err(ApprovalWaitError::Cancelled) => all("The approval was cancelled."),
     }
 }
 
@@ -1250,6 +1281,39 @@ async fn denied(config: &TurnConfig, name: &str, input: &Value, reason: &str, ev
         )
         .await;
     notify(events, &outcome.notices);
+}
+
+/// Why an approval wait ended without an answer.
+pub(crate) enum ApprovalWaitError {
+    /// The answer channel was dropped (the window went away).
+    Cancelled,
+    /// The timeout elapsed with no answer (subagents only).
+    TimedOut,
+}
+
+/// Waits for an approval answer, or until `timeout` elapses. Subagents must have a
+/// finite timeout: their approval is visible only in their own status line, so an
+/// unanswered wait would otherwise be invisible to the person and to the parent, and
+/// would hold the subagent (and its concurrency slot) forever. The parent may leave
+/// it `None`, since it is what answers.
+async fn wait_for_answer(
+    answer: tokio::sync::oneshot::Receiver<crate::policy::Answer>,
+    timeout: Option<std::time::Duration>,
+) -> Result<crate::policy::Answer, ApprovalWaitError> {
+    let answer = match timeout {
+        Some(d) => match tokio::time::timeout(d, answer).await {
+            Ok(answer) => match answer {
+                Ok(answer) => answer,
+                Err(_) => return Err(ApprovalWaitError::Cancelled),
+            },
+            Err(_) => return Err(ApprovalWaitError::TimedOut),
+        },
+        None => match answer.await {
+            Ok(answer) => answer,
+            Err(_) => return Err(ApprovalWaitError::Cancelled),
+        },
+    };
+    Ok(answer)
 }
 
 /// Shows hook output in the transcript.
