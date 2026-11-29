@@ -40,6 +40,7 @@ mod mcp;
 #[cfg(feature = "cloud")]
 mod media;
 mod memory;
+mod memory_service;
 mod mixture;
 mod network;
 mod noise;

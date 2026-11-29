@@ -138,6 +138,12 @@ and how it feels to use.
 - [ ] **The SSH shell backend against a real host** (`remote_dir`, quoting, a
   dropped connection), and Podman. Checked: Docker with `ubuntu:22.04` (same path, the
   user's uid, the file made in the project), and a project's `[shell]` being ignored.
+- [ ] **Outside memory services, live**: mem0, Zep and Honcho with real keys: a
+  remembered fact reaches each, a later prompt gets it back in the reminder, and
+  `recall` shows it. mem0 and Honcho requests are checked against mock servers built
+  from their API references (Zep's only by reading its reference); none against the
+  real services. Also whether a `crack run` that ends right after `remember` still
+  sends it (it's sent in the background).
 - [ ] **Modal shell backend**: with the `modal` CLI signed in, run a command in a fresh
   container (`image`, `gpu`, the project uploaded to /mnt) and in a running sandbox;
   check output, a failing command's exit code, and how long uploading a big project

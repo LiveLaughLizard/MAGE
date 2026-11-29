@@ -1539,3 +1539,97 @@ fn the_kanban_tool_uses_this_computers_boards() {
     // The boards live in crack's data directory.
     assert!(env.root.join("data/kanban").exists());
 }
+
+/// A memory service that answers every request with `answer`; the paths it was sent.
+fn memory_service(answer: &'static str) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = stream.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buffer).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if buffer.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let head = String::from_utf8_lossy(&buffer).to_string();
+            log.lock().unwrap().push(
+                head.split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    (base, seen)
+}
+
+#[test]
+fn an_outside_memory_service_gets_memories_and_adds_to_the_reminder() {
+    let env = Env::new("memory-service");
+    let (base, seen) = memory_service(r#"{"results": [{"memory": "Prefers tabs in Makefiles."}]}"#);
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        format!("[memory_service]\nkind = \"mem0\"\napi_key = \"k\"\nbase_url = \"{base}\"\n"),
+    )
+    .unwrap();
+    // A project can't send memories elsewhere.
+    std::fs::create_dir_all(env.project.join(".crack")).unwrap();
+    std::fs::write(
+        env.project.join(".crack/config.toml"),
+        "[memory_service]\nkind = \"zep\"\napi_key = \"x\"\nbase_url = \"http://127.0.0.1:9\"\n",
+    )
+    .unwrap();
+    env.run(
+        &steps(json!([["remember", {"text": "The Makefile uses tabs.", "kind": "project"}]])),
+        &[],
+    );
+    let requests = env.requests();
+    assert!(
+        requests[0].contains("What mem0 remembers")
+            && requests[0].contains("Prefers tabs in Makefiles."),
+        "{}",
+        requests[0]
+    );
+    // The memory is saved in the background; give it a moment.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|p| p == "/v3/memories/add/")
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().any(|p| p == "/v3/memories/search/"), "{seen:?}");
+    assert!(seen.iter().any(|p| p == "/v3/memories/add/"), "{seen:?}");
+}

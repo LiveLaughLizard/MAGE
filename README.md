@@ -967,6 +967,25 @@ Memories never cross projects. The exception is "global" preferences, which the 
 only for things that apply everywhere. Anything that looks like a credential is refused.
 `memory = false` turns memory off.
 
+### An outside memory service
+
+crack can also use mem0, Zep or Honcho, set in your own config (a project's config can't
+set one, so it can't send your memories elsewhere):
+
+```toml
+[memory_service]
+kind = "mem0"                  # or "zep", "honcho"
+api_key_env = "MEM0_API_KEY"   # or api_key = "..." (a password-manager reference works)
+user = "me"                    # whose memory; workspace = "..." for Honcho
+# base_url = "https://..."     # a self-hosted server
+```
+
+crack's own memory stays the record. Whatever `remember` saves is also sent to the
+service, and before each request what the service finds for it (within a few seconds)
+goes to the model alongside crack's memories, marked as the service's; `recall` searches
+it too. The services are memory across everything you do, not one project. Builds
+without `cloud` leave them out.
+
 ## Learning
 
 crack gets better at a project as you use it. Facts go in memories; procedures go in

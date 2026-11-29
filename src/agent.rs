@@ -386,15 +386,26 @@ pub(crate) async fn turn_loop(
     // What earlier sessions saved that bears on this request.
     if ctx.memory {
         let project = crate::memory::project_key(&ctx.cwd);
-        let prompt = prompt.clone();
+        let asked = prompt.clone();
         let found = tokio::task::spawn_blocking(move || {
-            crate::memory::get().relevant(&project, &prompt, 2_000)
+            crate::memory::get().relevant(&project, &asked, 2_000)
         })
         .await
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default();
         added.extend(crate::memory::reminder(&found));
+        // And what the outside memory service has (it gives up after a few seconds).
+        if let Some(service) = ctx.config.memory_service.name() {
+            match crate::memory_service::search(&ctx.config.memory_service, &prompt, 6).await {
+                Ok(found) if !found.is_empty() => added.push(format!(
+                    "<memory source=\"{service}\">\nWhat {service} remembers that may bear on this (verify before relying on it):\n{}\n</memory>",
+                    found.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n")
+                )),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(error = %format!("{error:#}"), "couldn't search the memory service"),
+            }
+        }
     }
     // Background shells: what's running and what finished since the last turn.
     added.extend(crate::background::reminder(&ctx.session_id));

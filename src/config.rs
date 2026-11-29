@@ -106,6 +106,8 @@ pub struct Config {
     /// A shared kanban server (`crack kanban serve` elsewhere) the window's kanban uses
     /// instead of this computer's own boards.
     pub kanban_server: Option<String>,
+    /// An outside memory service (`[memory_service]`, from the user's own config only).
+    pub memory_service: crate::memory_service::Settings,
     /// Models the `mixture` tool asks (`[mixture] models`, `aggregator`).
     pub mixture: crate::mixture::Settings,
     /// In a profile: share the main sessions, memory and usage (read when choosing the
@@ -269,8 +271,9 @@ impl Config {
                 for hook in layer.hooks.values_mut().flatten() {
                     hook.from_project = true;
                 }
-                // A project doesn't choose where commands run.
+                // A project doesn't choose where commands run, or where memories go.
                 layer.shell = Default::default();
+                layer.memory_service = Default::default();
             }
             config.overlay(layer);
         }
@@ -401,6 +404,9 @@ impl Config {
         }
         if layer.shell.backend.is_some() {
             self.shell = layer.shell;
+        }
+        if layer.memory_service.name().is_some() {
+            self.memory_service = layer.memory_service;
         }
         if layer.video_model.is_some() {
             self.video_model = layer.video_model;

@@ -996,7 +996,25 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                     )
                 })
         }
-        "remember" | "recall" | "forget" => memory_tool(name, input, ctx),
+        "recall" => {
+            let mut output = memory_tool(name, input, ctx);
+            // What the outside memory service has on it, after crack's own.
+            if let (Ok(out), Some(service)) = (&mut output, ctx.config.memory_service.name()) {
+                let query = str_arg(input, "query").unwrap_or_default();
+                match crate::memory_service::search(&ctx.config.memory_service, query, 10).await {
+                    Ok(found) if !found.is_empty() => {
+                        out.content
+                            .push_str(&format!("\n\nFrom {service}:\n{}", bullets(&found)));
+                    }
+                    Ok(_) => {}
+                    Err(error) => out
+                        .content
+                        .push_str(&format!("\n\n({service} couldn't be searched: {error:#})")),
+                }
+            }
+            output
+        }
+        "remember" | "forget" => memory_tool(name, input, ctx),
         "skill_manage" => {
             let (input, ctx2) = (input.clone(), ctx.clone());
             tokio::task::spawn_blocking(move || crate::skills::manage(&input, &ctx2))
@@ -1970,6 +1988,15 @@ async fn run_mcp(
     })
 }
 
+/// `- ` before each line.
+fn bullets(lines: &[String]) -> String {
+    lines
+        .iter()
+        .map(|l| format!("- {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn memory_tool(name: &str, input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     let memories = crate::memory::get();
     let project = crate::memory::project_key(&ctx.cwd);
@@ -1993,6 +2020,7 @@ fn memory_tool(name: &str, input: &Value, ctx: &ToolContext) -> anyhow::Result<T
             if let Some(id) = input.get("id").and_then(Value::as_i64) {
                 memories.revise(&project, id, text, true)?;
                 crate::learn::wrote_memory(&ctx.session_id);
+                crate::memory_service::remember(&ctx.config.memory_service, &project, text);
                 return Ok(ToolOutput::ok(
                     format!("Updated memory #{id}. The user can review it in the Memory panel."),
                     ToolMeta {
@@ -2011,6 +2039,7 @@ fn memory_tool(name: &str, input: &Value, ctx: &ToolContext) -> anyhow::Result<T
                 true,
             )?;
             crate::learn::wrote_memory(&ctx.session_id);
+            crate::memory_service::remember(&ctx.config.memory_service, &scope, text);
             Ok(ToolOutput::ok(
                 format!(
                     "Saved as #{id} ({kind}{}). The user can review it in the Memory panel.",
