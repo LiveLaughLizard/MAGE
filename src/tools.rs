@@ -347,6 +347,8 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     if ctx.lsp && crate::lsp::available(&ctx.cwd) {
         all.extend(crate::lsp::specs());
     }
+    // Offered to the models trained on it (see `agent::turn_specs`).
+    all.push(crate::patch::spec());
     all.push(crate::skills::manage_spec());
     all.push(crate::recall::spec());
     {
@@ -436,6 +438,16 @@ fn str_arg<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
     input.get(key).and_then(Value::as_str)
 }
 
+/// Whether the model edits with `apply_patch` (GPT-5, Codex) rather than `edit`.
+pub fn uses_patch(model: &str) -> bool {
+    crate::providers::family::of(model) == crate::providers::family::Family::OpenAiReasoning
+}
+
+/// A tool's path argument as a full path (relative ones from `cwd`, `~/` expanded).
+pub(crate) fn resolve_path(cwd: &Path, path: &str) -> PathBuf {
+    resolve(cwd, path)
+}
+
 fn resolve(cwd: &Path, path: &str) -> PathBuf {
     let path = crate::config::expand_home(path);
     if path.is_absolute() {
@@ -460,6 +472,13 @@ pub fn title(name: &str, input: &Value) -> String {
         "read" => format!("Read {}", arg("path")),
         "write" => format!("Write {}", arg("path")),
         "edit" => format!("Edit {}", arg("path")),
+        "apply_patch" => {
+            let files = crate::patch::paths(&arg("patch"));
+            match files.as_slice() {
+                [one] => format!("Patch {one}"),
+                many => format!("Patch {} files", many.len()),
+            }
+        }
         "task" => format!(
             "Task: {} ({})",
             arg("description"),
@@ -532,12 +551,13 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
         );
     }
     let result = match name {
-        "bash" | "write" | "edit" => {
+        "bash" | "write" | "edit" | "apply_patch" => {
             let tracker = ctx.checkpoint.clone();
             let _ = tokio::task::spawn_blocking(move || tracker.before_change()).await;
             let result = match name {
                 "bash" => bash(input, ctx).await,
                 "write" => write(input, ctx).await,
+                "apply_patch" => crate::patch::tool(input, ctx).await,
                 _ => edit(input, ctx).await,
             };
             // After an edit, the language server's errors for that file go to the model.
@@ -879,7 +899,7 @@ async fn read(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     ))
 }
 
-fn unified_diff(path: &str, old: &str, new: &str) -> String {
+pub(crate) fn unified_diff(path: &str, old: &str, new: &str) -> String {
     similar::TextDiff::from_lines(old, new)
         .unified_diff()
         .context_radius(3)
@@ -946,35 +966,36 @@ async fn edit(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
         ));
     }
     let before = tokio::fs::read_to_string(&path).await?;
-    let count = before.matches(old).count();
-    if count == 0 {
-        return Ok(ToolOutput::error(
-            format!(
-                "old_string was not found in {shown}. Read the file and copy the text exactly."
-            ),
-            title,
-        ));
-    }
-    if count > 1 && !replace_all {
-        return Ok(ToolOutput::error(
-            format!(
-                "old_string occurs {count} times in {shown}. Add surrounding context to make it unique, or set replace_all."
-            ),
-            title,
-        ));
-    }
-    let after = if replace_all {
-        before.replace(old, new)
-    } else {
-        before.replacen(old, new, 1)
+    // Exactly, else allowing for changed quotes, dashes, indentation or spacing.
+    let (after, count, how) = match crate::fuzzy::replace(&before, old, new, replace_all) {
+        Ok(found) => found,
+        Err(error) if error.to_string().contains("occurs") => {
+            return Ok(ToolOutput::error(format!("In {shown}: {error}."), title));
+        }
+        Err(_) => {
+            let hint = crate::fuzzy::closest_line(&before, old)
+                .map(|(line, text)| format!(" The closest line is {shown}:{line}: {text}"))
+                .unwrap_or_default();
+            return Ok(ToolOutput::error(
+                format!(
+                    "old_string was not found in {shown}.{hint} Read the file and copy the text exactly."
+                ),
+                title,
+            ));
+        }
     };
     tokio::fs::write(&path, &after).await?;
     let diff = unified_diff(&shown, &before, &after);
+    let loosely = match how {
+        crate::fuzzy::Matched::Exactly => "",
+        crate::fuzzy::Matched::IgnoringPunctuation => " (matched with plain quotes and dashes)",
+        crate::fuzzy::Matched::IgnoringIndentation => " (matched ignoring indentation)",
+        crate::fuzzy::Matched::IgnoringSpacing => " (matched ignoring spacing)",
+    };
     Ok(ToolOutput::ok(
         format!(
-            "Edited {shown} ({} replacement{}).",
-            if replace_all { count } else { 1 },
-            if replace_all && count != 1 { "s" } else { "" }
+            "Edited {shown} ({count} replacement{}){loosely}.",
+            if count != 1 { "s" } else { "" }
         ),
         ToolMeta {
             kind: DisplayKind::Diff,

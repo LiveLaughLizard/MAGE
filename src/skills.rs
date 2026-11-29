@@ -367,100 +367,7 @@ pub fn manage_spec() -> crate::providers::ToolSpec {
     }
 }
 
-/// How `patch` found the text it replaced.
-#[derive(Debug, PartialEq, Eq)]
-enum Matched {
-    Exactly,
-    IgnoringIndentation,
-    IgnoringSpacing,
-}
-
-/// Finds the one place `old` occurs in `text`: exactly, else line by line ignoring
-/// each line's indentation and trailing space, else with every run of whitespace
-/// counting as one space. Returns the byte ranges (several with `all`).
-fn find_text(
-    text: &str,
-    old: &str,
-    all: bool,
-) -> anyhow::Result<(Vec<std::ops::Range<usize>>, Matched)> {
-    let pick = |found: Vec<std::ops::Range<usize>>, how: Matched| match found.len() {
-        0 => None,
-        1 => Some(Ok((found, how))),
-        _ if all => Some(Ok((found, how))),
-        n => Some(Err(anyhow::anyhow!(
-            "old_string occurs {n} times; add context to make it unique, or set replace_all"
-        ))),
-    };
-    let exact: Vec<_> = text
-        .match_indices(old)
-        .map(|(at, m)| at..at + m.len())
-        .collect();
-    if let Some(result) = pick(exact, Matched::Exactly) {
-        return result;
-    }
-    // Line by line, ignoring indentation.
-    let wanted: Vec<&str> = old.trim_matches('\n').lines().map(str::trim).collect();
-    if !wanted.is_empty() && wanted.iter().any(|l| !l.is_empty()) {
-        let mut lines = Vec::new();
-        let mut at = 0;
-        for line in text.split_inclusive('\n') {
-            let body = line.trim_end_matches(['\n', '\r']);
-            lines.push((at, at + body.len(), body.trim()));
-            at += line.len();
-        }
-        let mut found = Vec::new();
-        let mut i = 0;
-        while i + wanted.len() <= lines.len() {
-            if lines[i..i + wanted.len()]
-                .iter()
-                .zip(&wanted)
-                .all(|((_, _, line), want)| line == want)
-            {
-                found.push(lines[i].0..lines[i + wanted.len() - 1].1);
-                i += wanted.len();
-            } else {
-                i += 1;
-            }
-        }
-        if let Some(result) = pick(found, Matched::IgnoringIndentation) {
-            return result;
-        }
-    }
-    // Any run of whitespace as one space.
-    let mut normal = String::new();
-    // For each character of `normal`, where it starts in `text`.
-    let mut starts = Vec::new();
-    let mut in_space = false;
-    for (at, c) in text.char_indices() {
-        if c.is_whitespace() {
-            if !in_space {
-                normal.push(' ');
-                starts.push(at);
-            }
-            in_space = true;
-        } else {
-            normal.push(c);
-            starts.push(at);
-            in_space = false;
-        }
-    }
-    let wanted = old.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !wanted.is_empty() {
-        let mut found = Vec::new();
-        for (at, _) in normal.match_indices(&wanted) {
-            // `at` is a byte offset into `normal`; count characters to map it back.
-            let first = normal[..at].chars().count();
-            // The last matched character (never a space: `wanted` is trimmed).
-            let last = starts[first + wanted.chars().count() - 1];
-            let end = last + text[last..].chars().next().map_or(0, char::len_utf8);
-            found.push(starts[first]..end);
-        }
-        if let Some(result) = pick(found, Matched::IgnoringSpacing) {
-            return result;
-        }
-    }
-    anyhow::bail!("old_string isn't there; load the skill and copy the text to replace")
-}
+use crate::fuzzy::{Matched, find_text};
 
 /// A content check for anything that goes into a skill: no secrets, no instructions
 /// aimed at the agent (they'd reach every future session that loads it).
@@ -691,6 +598,8 @@ fn operation(
                 },
                 match how {
                     Matched::Exactly => "",
+                    Matched::IgnoringPunctuation =>
+                        ", reading curly quotes and dashes as plain ones",
                     Matched::IgnoringIndentation => ", matching the text whatever its indentation",
                     Matched::IgnoringSpacing => ", matching the text whatever its spacing",
                 }

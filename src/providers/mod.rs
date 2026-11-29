@@ -13,12 +13,15 @@
 
 pub mod anthropic;
 pub mod catalog;
+pub mod family;
 pub mod models;
 pub mod openai;
 pub mod registry;
+pub mod schema;
 #[cfg(feature = "cloud")]
 mod sigv4;
 pub(crate) mod sse;
+pub mod wire;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -185,6 +188,9 @@ pub struct ChatRequest<'a> {
     pub clear_tool_results_at: Option<u64>,
     /// Give Claude Anthropic's own web search tool (first-party Anthropic only).
     pub web_search: bool,
+    /// Temperature and top_p the user set for this model; unset ones fall back to what
+    /// the model's makers recommend (see [`family::Sampling::recommended`]).
+    pub sampling: family::Sampling,
 }
 
 /// What a provider reports while a response streams in.
@@ -288,10 +294,38 @@ impl Endpoint {
         sink: EventSink<'_>,
     ) -> anyhow::Result<Completion> {
         request.effort = self.effective_effort(request.effort);
-        match self {
+        let anthropic_api = matches!(self, Endpoint::Anthropic(_));
+        // Tool schemas the receiving provider accepts, and tool call ids in its shape.
+        let flavor = schema::Flavor::pick(anthropic_api, request.model);
+        let original = request.tools;
+        let tools: Vec<ToolSpec> = original
+            .iter()
+            .map(|tool| ToolSpec {
+                schema: schema::sanitize(&tool.schema, flavor),
+                ..tool.clone()
+            })
+            .collect();
+        request.tools = &tools;
+        let rewritten = wire::normalize(
+            request.messages,
+            wire::IdRule::pick(anthropic_api, request.model),
+        );
+        if let Some(messages) = &rewritten {
+            request.messages = messages;
+        }
+        let mut completion = match self {
             Endpoint::Anthropic(endpoint) => endpoint.complete(client, request, sink).await,
             Endpoint::OpenAi(endpoint) => endpoint.complete(client, request, sink).await,
+        }?;
+        // Property names the sanitizer changed come back as the tool knows them.
+        for part in &mut completion.message.parts {
+            if let Part::ToolUse { name, input, .. } = part
+                && let Some(tool) = original.iter().find(|t| t.name == *name)
+            {
+                schema::restore_keys(input, &tool.schema);
+            }
         }
+        Ok(completion)
     }
 }
 
@@ -309,6 +343,47 @@ pub(crate) async fn http_error(response: reqwest::Response) -> anyhow::Error {
         })
         .unwrap_or_else(|| body.chars().take(600).collect());
     anyhow::anyhow!("HTTP {status}: {detail}")
+}
+
+/// Whether a failed request says the prompt didn't fit the model's context window
+/// (each provider words it its own way). A rate limit is never an overflow, even when
+/// it talks about tokens.
+pub fn is_context_overflow(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}").to_ascii_lowercase();
+    if text.contains("http 429")
+        || text.contains("rate limit")
+        || text.contains("too many requests")
+    {
+        return false;
+    }
+    const PHRASES: &[&str] = &[
+        "prompt is too long",
+        "context_length_exceeded",
+        "context length exceeded",
+        "maximum context length",
+        "context window",
+        "exceeds the context",
+        "exceed the context",
+        "input is too long",
+        "input too long",
+        "too many tokens",
+        "token limit",
+        "tokens exceeds",
+        "reduce the length",
+        "request too large",
+        "prompt too long",
+        "string too long",
+        "too large for model",
+        "longer than the model",
+        "maximum input length",
+        "max_model_len",
+        "model_context_window_exceeded",
+        "context size",
+        "n_ctx",
+        "out of context",
+        "上下文",
+    ];
+    text.contains("http 413") || PHRASES.iter().any(|p| text.contains(p))
 }
 
 /// Sends a request, retrying rate limits, overload and server errors with backoff.
@@ -389,6 +464,23 @@ mod tests {
             extra_body: vec![],
             max_output_tokens: None,
         })
+    }
+
+    #[test]
+    fn context_overflows_are_told_from_rate_limits() {
+        let overflow = |text: &str| is_context_overflow(&anyhow::anyhow!("{text}"));
+        assert!(overflow(
+            "HTTP 400 Bad Request: prompt is too long: 210000 tokens > 200000 maximum"
+        ));
+        assert!(overflow(
+            "HTTP 400: This model's maximum context length is 131072 tokens"
+        ));
+        assert!(overflow("HTTP 400: context_length_exceeded"));
+        assert!(overflow("HTTP 413 Payload Too Large: request entity"));
+        assert!(!overflow(
+            "HTTP 429 Too Many Requests: too many tokens per minute"
+        ));
+        assert!(!overflow("HTTP 400: tools.0.name: invalid"));
     }
 
     #[test]

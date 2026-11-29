@@ -40,13 +40,8 @@ pub fn proposal(tool: &str, input: &Value, cwd: &Path) -> Option<Proposal> {
                 return None;
             }
             let all = input.get("replace_all").and_then(Value::as_bool) == Some(true);
-            let count = current.matches(old_string).count();
-            let new = match (count, all) {
-                (0, _) => return None,
-                (_, true) => current.replace(old_string, new_string),
-                (1, false) => current.replacen(old_string, new_string, 1),
-                _ => return None,
-            };
+            // Found the way the edit tool finds it, so the preview is what gets written.
+            let (new, _, _) = crate::fuzzy::replace(&current, old_string, new_string, all).ok()?;
             Some(Proposal {
                 path,
                 old: current,

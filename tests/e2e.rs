@@ -501,3 +501,75 @@ fn review_counters_carry_over_to_the_next_run() {
     env.run(&steps(json!([["list", {}]])), &["--learn", "-s", "last"]);
     assert_eq!(reviews(&env), 1, "the counter started again from zero");
 }
+
+#[test]
+fn almost_right_calls_are_repaired_and_loops_are_stopped() {
+    let env = Env::new("repair");
+    let same = json!(["bash", {"command": "echo again"}]);
+    let events = env.run(
+        &steps(json!([
+            ["Bash", {"command": "echo fixed-up", "timeout": "30"}],
+            same, same, same, same, same
+        ])),
+        &[],
+    );
+    let results: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "tool_result")
+        .collect();
+    // The wrongly named call ran as bash, with its timeout as a number, and the model
+    // was told the right name.
+    assert_eq!(results[0]["is_error"], false, "{:#}", results[0]);
+    let first = results[0]["output"].as_str().unwrap();
+    assert!(
+        first.contains("fixed-up") && first.contains("the tool is `bash`"),
+        "{first}"
+    );
+    // The third identical call is warned about; the fifth isn't run.
+    assert!(
+        results[3]["output"]
+            .as_str()
+            .unwrap()
+            .contains("3 times in a row")
+    );
+    assert_eq!(results[5]["is_error"], true);
+    assert!(results[5]["output"].as_str().unwrap().contains("Not run"));
+}
+
+#[test]
+fn gpt_models_edit_with_apply_patch() {
+    let env = Env::new("patch");
+    std::fs::write(env.project.join("app.py"), "def main():\n    print('hi')\n").unwrap();
+    let patch = "*** Begin Patch\n*** Update File: app.py\n@@ def main():\n-    print('hi')\n+    print('hello')\n*** Add File: NOTES.md\n+patched\n*** End Patch";
+    let events = env.run(
+        &steps(json!([["apply_patch", {"patch": patch}]])),
+        &["-m", "custom/gpt-5.4"],
+    );
+    let results: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "tool_result")
+        .collect();
+    assert_eq!(results[0]["is_error"], false, "{:#}", results[0]);
+    assert_eq!(
+        std::fs::read_to_string(env.project.join("app.py")).unwrap(),
+        "def main():\n    print('hello')\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(env.project.join("NOTES.md")).unwrap(),
+        "patched\n"
+    );
+    // GPT is offered apply_patch and told to use it; other models aren't.
+    let first: Value = serde_json::from_str(&env.requests()[0]).unwrap();
+    let tools = first["tools"].to_string();
+    assert!(tools.contains("\"apply_patch\""));
+    assert!(
+        first["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Make every edit with `apply_patch`")
+    );
+    let other = Env::new("patch-other");
+    other.run(&steps(json!([["list", {}]])), &[]);
+    let first: Value = serde_json::from_str(&other.requests()[0]).unwrap();
+    assert!(!first["tools"].to_string().contains("\"apply_patch\""));
+}

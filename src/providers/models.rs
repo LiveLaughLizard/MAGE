@@ -19,6 +19,11 @@ pub struct ModelCaps {
     pub cache_read_price: Option<f64>,
     /// Writing the cache; defaults to 1.25× the input price.
     pub cache_write_price: Option<f64>,
+    /// Sampling temperature to send (default: what the model's makers recommend, or
+    /// nothing).
+    pub temperature: Option<f64>,
+    /// Nucleus sampling (`top_p`) to send.
+    pub top_p: Option<f64>,
 }
 
 impl ModelCaps {
@@ -31,6 +36,16 @@ impl ModelCaps {
             output_price: self.output_price.or(base.output_price),
             cache_read_price: self.cache_read_price.or(base.cache_read_price),
             cache_write_price: self.cache_write_price.or(base.cache_write_price),
+            temperature: self.temperature.or(base.temperature),
+            top_p: self.top_p.or(base.top_p),
+        }
+    }
+
+    /// The sampling the user set for this model.
+    pub fn sampling(&self) -> super::family::Sampling {
+        super::family::Sampling {
+            temperature: self.temperature,
+            top_p: self.top_p,
         }
     }
 

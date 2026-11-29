@@ -11,6 +11,8 @@ pub struct SseEvent {
 pub struct SseReader {
     stream: futures::stream::BoxStream<'static, reqwest::Result<bytes::Bytes>>,
     buffer: Vec<u8>,
+    /// Give up when nothing arrives for this long.
+    idle: Option<std::time::Duration>,
 }
 
 impl SseReader {
@@ -18,7 +20,15 @@ impl SseReader {
         Self {
             stream: response.bytes_stream().boxed(),
             buffer: Vec::new(),
+            idle: None,
         }
+    }
+
+    /// Fails the stream when the server sends nothing for `idle` (a stalled
+    /// connection would otherwise hang the turn for good).
+    pub fn with_idle(mut self, idle: std::time::Duration) -> Self {
+        self.idle = Some(idle);
+        self
     }
 
     /// The next event, or `None` at the end of the stream.
@@ -27,7 +37,18 @@ impl SseReader {
             if let Some(event) = self.take_event() {
                 return Ok(Some(event));
             }
-            match self.stream.next().await {
+            let next = match self.idle {
+                Some(idle) => tokio::time::timeout(idle, self.stream.next())
+                    .await
+                    .map_err(|_| {
+                        anyhow::anyhow!(
+                            "the model's response stalled: nothing arrived for {}s",
+                            idle.as_secs()
+                        )
+                    })?,
+                None => self.stream.next().await,
+            };
+            match next {
                 Some(chunk) => self.buffer.extend_from_slice(&chunk?),
                 None => {
                     // A final event without the trailing blank line.
@@ -75,5 +96,32 @@ fn find_separator(buffer: &[u8]) -> Option<(usize, usize)> {
     match (lf, crlf) {
         (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
         (a, b) => a.or(b),
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn a_stream_that_goes_quiet_fails_instead_of_hanging() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: one\n\n",
+                )
+                .await;
+            // Then nothing, with the connection held open.
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        let response = reqwest::get(format!("http://{addr}/")).await.unwrap();
+        let mut reader = SseReader::new(response).with_idle(std::time::Duration::from_millis(300));
+        assert_eq!(reader.next().await.unwrap().unwrap().data, "one");
+        let error = reader.next().await.err().expect("a stall error");
+        assert!(error.to_string().contains("stalled"), "{error}");
     }
 }

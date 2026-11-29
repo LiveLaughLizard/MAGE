@@ -137,6 +137,8 @@ pub async fn test_connection(
         compaction: false,
         clear_tool_results_at: None,
         web_search: false,
+
+        sampling: Default::default(),
     };
     tokio::time::timeout(
         std::time::Duration::from_secs(60),

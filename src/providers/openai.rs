@@ -137,13 +137,64 @@ impl OpenAiEndpoint {
             .collect())
     }
 
+    /// The server's host name, lowercased.
+    fn host(&self) -> String {
+        reqwest::Url::parse(&self.base_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+            .unwrap_or_default()
+    }
+
     fn body(&self, request: &ChatRequest<'_>) -> Value {
+        use super::family::{self, Family};
+        let family = family::of(request.model);
+        let host = self.host();
+        let official_openai = host == "api.openai.com"
+            || host.ends_with(".openai.azure.com")
+            || host.ends_with(".cognitiveservices.azure.com");
+        let zai = host.ends_with("z.ai") || host.ends_with("bigmodel.cn");
+        let openrouter = host.ends_with("openrouter.ai");
+        let replay = if !self.replay_reasoning {
+            Replay::Never
+        } else if matches!(family, Family::DeepSeek | Family::Kimi | Family::Mimo)
+            || host.contains("deepseek")
+            || host.contains("moonshot")
+            || host.contains("kimi")
+        {
+            // These reject an assistant turn without its reasoning in thinking mode.
+            Replay::Always
+        } else {
+            Replay::WhenPresent
+        };
         let mut messages = Vec::new();
         if !request.system.is_empty() {
-            messages.push(json!({"role": "system", "content": request.system}));
+            // GPT-5 and Codex weigh the developer role over system (OpenAI's own API).
+            let role = if family == Family::OpenAiReasoning && official_openai {
+                "developer"
+            } else {
+                "system"
+            };
+            messages.push(json!({"role": role, "content": request.system}));
         }
         for message in request.messages {
-            messages.extend(message_json(message, self.replay_reasoning));
+            messages.extend(message_json(message, replay));
+        }
+        // Mistral wants an assistant turn between tool results and the next user text.
+        if family == Family::Mistral {
+            let mut bridged = Vec::with_capacity(messages.len());
+            for message in messages {
+                if message["role"] == "user"
+                    && bridged.last().is_some_and(|m: &Value| m["role"] == "tool")
+                {
+                    bridged.push(json!({"role": "assistant", "content": "Done."}));
+                }
+                bridged.push(message);
+            }
+            messages = bridged;
+        }
+        // Claude, Kimi and Qwen behind OpenRouter cache only what's marked.
+        if openrouter && matches!(family, Family::Claude | Family::Kimi | Family::Qwen) {
+            mark_cache(&mut messages);
         }
         let mut body = json!({
             "model": request.model,
@@ -202,8 +253,44 @@ impl OpenAiEndpoint {
                 ReasoningParam::None => {}
             }
         }
+        // GLM on Z.ai keeps earlier turns' reasoning only when asked to, and streams
+        // tool call arguments as they're written.
+        if zai && family == Family::Glm {
+            let off = request.effort == Effort::Minimal;
+            body["thinking"] = if off {
+                json!({"type": "disabled"})
+            } else {
+                json!({"type": "enabled", "clear_thinking": false})
+            };
+            if !request.tools.is_empty() {
+                body["tool_stream"] = json!(true);
+            }
+        }
         if let Some(cap) = self.max_output_tokens {
             body["max_tokens"] = json!(request.max_tokens.min(cap));
+        } else if matches!(family, Family::Gemini | Family::Gemma) {
+            // Gemini's thinking counts against its output limit, whose default is small
+            // enough for high effort to leave no room for the answer.
+            body["max_tokens"] = json!(request.max_tokens.min(65_535));
+        }
+        // The user's sampling for this model, else what its makers recommend; Kimi's
+        // coding plan sets its own.
+        let kimi_plan = host.contains("kimi") && self.base_url.contains("/coding");
+        let recommended = if kimi_plan {
+            family::Sampling::default()
+        } else {
+            family::Sampling::recommended(request.model)
+        };
+        let sampling = request.sampling.or(recommended);
+        if let Some(temperature) = sampling.temperature {
+            body["temperature"] = json!(temperature);
+        }
+        if let Some(top_p) = sampling.top_p {
+            body["top_p"] = json!(top_p);
+        }
+        // GPT-5: shorter prose between tool calls (OpenAI's own API takes the field).
+        if family == Family::OpenAiReasoning && official_openai {
+            body["verbosity"] = json!("low");
         }
         for (key, value) in &self.extra_body {
             body[key] = value.clone();
@@ -217,6 +304,7 @@ impl OpenAiEndpoint {
         request: ChatRequest<'_>,
         sink: EventSink<'_>,
     ) -> anyhow::Result<Completion> {
+        let request_model = request.model;
         let url = self.url("chat/completions");
         let body = serde_json::to_vec(&self.body(&request))?;
         super::dump_request(&body);
@@ -228,11 +316,46 @@ impl OpenAiEndpoint {
             self.authorize(builder).await
         })
         .await?;
-        read_stream(response, sink).await
+        read_stream(response, sink, super::family::stream_idle(request_model)).await
     }
 }
 
-fn message_json(message: &Message, replay_reasoning: bool) -> Vec<Value> {
+/// When earlier reasoning goes back to the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Replay {
+    Never,
+    WhenPresent,
+    /// On every assistant turn, even one with no reasoning (DeepSeek and Kimi reject
+    /// the turn otherwise, and an empty string too: a space stands in).
+    Always,
+}
+
+/// Marks the system prompt and the newest message for caching (OpenRouter passes the
+/// markers on to Anthropic, Moonshot and Alibaba).
+fn mark_cache(messages: &mut [Value]) {
+    let mark = |message: &mut Value| {
+        let content = match message["content"].take() {
+            Value::String(text) if !text.is_empty() => json!([{"type": "text", "text": text}]),
+            Value::Array(parts) => Value::Array(parts),
+            other => {
+                message["content"] = other;
+                return;
+            }
+        };
+        message["content"] = content;
+        if let Some(last) = message["content"].as_array_mut().and_then(|a| a.last_mut()) {
+            last["cache_control"] = json!({"type": "ephemeral"});
+        }
+    };
+    if let Some(first) = messages.first_mut().filter(|m| m["role"] == "system") {
+        mark(first);
+    }
+    if let Some(last) = messages.last_mut().filter(|m| m["role"] != "system") {
+        mark(last);
+    }
+}
+
+fn message_json(message: &Message, replay: Replay) -> Vec<Value> {
     // A summary from Claude's server-side compaction (the session switched models):
     // other providers read it as a user message.
     if message
@@ -261,7 +384,7 @@ fn message_json(message: &Message, replay_reasoning: bool) -> Vec<Value> {
                 .collect(),
         };
         if !rest.parts.is_empty() {
-            out.extend(message_json(&rest, replay_reasoning));
+            out.extend(message_json(&rest, replay));
         }
         return out;
     }
@@ -318,7 +441,7 @@ fn message_json(message: &Message, replay_reasoning: bool) -> Vec<Value> {
                 })
                 .collect();
             let mut value = json!({"role": "assistant", "content": text});
-            if replay_reasoning {
+            if replay != Replay::Never {
                 let reasoning: String = message
                     .parts
                     .iter()
@@ -333,6 +456,8 @@ fn message_json(message: &Message, replay_reasoning: bool) -> Vec<Value> {
                     .collect();
                 if !reasoning.is_empty() {
                     value["reasoning_content"] = json!(reasoning);
+                } else if replay == Replay::Always {
+                    value["reasoning_content"] = json!(" ");
                 }
             }
             if !calls.is_empty() {
@@ -357,8 +482,9 @@ struct PendingCall {
 async fn read_stream(
     response: reqwest::Response,
     sink: EventSink<'_>,
+    idle: std::time::Duration,
 ) -> anyhow::Result<Completion> {
-    let mut reader = SseReader::new(response);
+    let mut reader = SseReader::new(response).with_idle(idle);
     let mut text = String::new();
     let mut thinking = String::new();
     let mut calls: BTreeMap<u64, PendingCall> = BTreeMap::new();
@@ -516,7 +642,7 @@ mod tests {
                 signature: "sig".into(),
             }],
         };
-        let out = message_json(&message, false);
+        let out = message_json(&message, Replay::Never);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["role"], "user");
         assert!(out[0]["content"].as_str().unwrap().ends_with("Summary"));
@@ -536,7 +662,7 @@ mod tests {
                 },
             ],
         };
-        let out = message_json(&message, false);
+        let out = message_json(&message, Replay::Never);
         assert_eq!(out.len(), 1);
         assert_eq!(
             out[0]["content"][0],
@@ -580,6 +706,8 @@ mod tests {
             compaction: false,
             clear_tool_results_at: None,
             web_search: false,
+
+            sampling: Default::default(),
         };
         // DeepSeek: minimal switches thinking off, anything else sets the effort.
         let mut deepseek = endpoint(
@@ -634,6 +762,8 @@ mod tests {
             compaction: false,
             clear_tool_results_at: None,
             web_search: false,
+
+            sampling: Default::default(),
         };
         let body = endpoint(ReasoningParam::Thinking, false).body(&request(Effort::High));
         assert_eq!(body["thinking"]["type"], "enabled");
@@ -645,6 +775,169 @@ mod tests {
         assert_eq!(body["messages"][1]["reasoning_content"], "plan");
         let body = endpoint(ReasoningParam::EnableThinking, true).body(&request(Effort::Default));
         assert!(body.get("enable_thinking").is_none());
+    }
+
+    /// The body for `model` at `base_url`, over a short tool-using history.
+    fn tuned(model: &str, base_url: &str, replay: bool, effort: Effort) -> Value {
+        let history = vec![
+            Message::user_text("go"),
+            Message {
+                role: Role::Assistant,
+                parts: vec![Part::ToolUse {
+                    id: "c1".into(),
+                    name: "bash".into(),
+                    input: json!({}),
+                }],
+            },
+            Message {
+                role: Role::User,
+                parts: vec![
+                    Part::ToolResult {
+                        id: "c1".into(),
+                        content: "ok".into(),
+                        is_error: false,
+                    },
+                    Part::Text {
+                        text: "next".into(),
+                    },
+                ],
+            },
+        ];
+        let tools = [super::super::ToolSpec {
+            name: "bash".into(),
+            description: String::new(),
+            schema: json!({"type": "object"}),
+        }];
+        let mut endpoint = endpoint(ReasoningParam::Effort, replay);
+        endpoint.base_url = base_url.into();
+        endpoint.body(&ChatRequest {
+            model,
+            system: "sys",
+            messages: &history,
+            tools: &tools,
+            effort,
+            max_tokens: 100_000,
+            compaction: false,
+            clear_tool_results_at: None,
+            web_search: false,
+            sampling: Default::default(),
+        })
+    }
+
+    #[test]
+    fn model_specific_request_tuning() {
+        // GLM on Z.ai keeps its reasoning and streams tool arguments.
+        let glm = tuned(
+            "glm-5.4",
+            "https://api.z.ai/api/coding/paas/v4",
+            true,
+            Effort::High,
+        );
+        assert_eq!(
+            glm["thinking"],
+            json!({"type": "enabled", "clear_thinking": false})
+        );
+        assert_eq!(glm["tool_stream"], true);
+        assert_eq!(glm["temperature"], 1.0);
+        let off = tuned(
+            "glm-5.4",
+            "https://api.z.ai/api/paas/v4",
+            true,
+            Effort::Minimal,
+        );
+        assert_eq!(off["thinking"]["type"], "disabled");
+        // Elsewhere GLM gets no Z.ai fields.
+        assert!(
+            tuned(
+                "z-ai/glm-5.4",
+                "https://openrouter.ai/api/v1",
+                true,
+                Effort::High
+            )
+            .get("thinking")
+            .is_none()
+        );
+
+        // DeepSeek: every assistant turn carries reasoning, a space when there was none.
+        let deepseek = tuned(
+            "deepseek-v4",
+            "https://api.deepseek.com/v1",
+            true,
+            Effort::High,
+        );
+        assert_eq!(deepseek["messages"][2]["reasoning_content"], " ");
+        let other = tuned("some-model", "http://localhost:8000/v1", true, Effort::High);
+        assert!(other["messages"][2].get("reasoning_content").is_none());
+
+        // Mistral: an assistant turn between tool results and user text.
+        let mistral = tuned(
+            "devstral-medium",
+            "https://api.mistral.ai/v1",
+            false,
+            Effort::High,
+        );
+        let roles: Vec<&str> = mistral["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            ["system", "user", "assistant", "tool", "assistant", "user"]
+        );
+
+        // Gemini's output limit leaves room for its thinking.
+        let gemini = tuned(
+            "gemini-3-pro",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            false,
+            Effort::High,
+        );
+        assert_eq!(gemini["max_tokens"], 65_535);
+        assert_eq!(gemini["top_p"], 0.95);
+
+        // GPT-5 on OpenAI: developer role, low verbosity, no sampling.
+        let gpt = tuned("gpt-5.4", "https://api.openai.com/v1", false, Effort::High);
+        assert_eq!(gpt["messages"][0]["role"], "developer");
+        assert_eq!(gpt["verbosity"], "low");
+        assert!(gpt.get("temperature").is_none());
+        let proxied = tuned("gpt-5.4", "http://localhost:4000/v1", false, Effort::High);
+        assert_eq!(proxied["messages"][0]["role"], "system");
+
+        // Claude through OpenRouter: cache markers on the system prompt and the newest turn.
+        let claude = tuned(
+            "anthropic/claude-sonnet-5-5",
+            "https://openrouter.ai/api/v1",
+            false,
+            Effort::High,
+        );
+        let messages = claude["messages"].as_array().unwrap();
+        assert_eq!(
+            messages[0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(
+            messages.last().unwrap()["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert!(claude.get("temperature").is_none());
+
+        // Kimi's coding plan sets its own sampling; Moonshot's API gets the recommended.
+        assert!(
+            tuned(
+                "kimi-k2",
+                "https://api.kimi.com/coding/v1",
+                true,
+                Effort::High
+            )
+            .get("temperature")
+            .is_none()
+        );
+        assert_eq!(
+            tuned("kimi-k2", "https://api.moonshot.ai/v1", true, Effort::High)["temperature"],
+            0.6
+        );
     }
 
     #[test]
@@ -664,7 +957,7 @@ mod tests {
                 },
             ],
         };
-        let out = message_json(&assistant, false);
+        let out = message_json(&assistant, Replay::Never);
         assert_eq!(out.len(), 1);
         assert!(out[0]["content"].is_null());
         assert_eq!(
@@ -685,7 +978,7 @@ mod tests {
                 },
             ],
         };
-        let out = message_json(&user, false);
+        let out = message_json(&user, Replay::Never);
         assert_eq!(out[0]["role"], "tool");
         assert_eq!(out[0]["tool_call_id"], "c1");
         assert_eq!(out[1]["role"], "user");
@@ -708,7 +1001,10 @@ mod usage_tests {
             .collect();
         let response = reqwest::Response::from(http::Response::new(body));
         let mut sink = |_| {};
-        read_stream(response, &mut sink).await.unwrap().usage
+        read_stream(response, &mut sink, std::time::Duration::from_secs(60))
+            .await
+            .unwrap()
+            .usage
     }
 
     #[tokio::test]

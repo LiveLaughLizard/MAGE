@@ -326,6 +326,8 @@ fn judge(
                         compaction: false,
                         clear_tool_results_at: None,
                         web_search: false,
+
+                        sampling: Default::default(),
                     },
                     &mut sink,
                 )

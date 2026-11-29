@@ -377,11 +377,62 @@ clear_tool_results = true
 
 If server compaction fails, crack falls back to its own summary.
 
+If a request is refused because the prompt no longer fits (each provider says it its own
+way), crack compacts and tries again once.
+
 Long shell output is trimmed before the model sees it: progress bars and repeated lines
 collapse, build chatter (`Compiling ...`, passing tests) goes, and every error,
 warning and failure stays with a few lines of context, plus the summary at the end. The
 full output is saved and the note says where, so the model can read it if it needs to.
 Turn it off with `trim_output = false`.
+
+## Model tuning
+
+crack adjusts to the model on the other end, read from its name (`openrouter/moonshotai/kimi-k2`
+is Kimi), because models differ in what they're trained on and what their APIs accept.
+
+- **Prompts.** Models other than Claude get a short block on acting rather than
+  describing ("make the tool call in the same response; never end a turn on a
+  promise"). GPT, GLM, Qwen, DeepSeek, Kimi, MiniMax, Mistral and Grok also get one on
+  verifying (facts come from tools; done means every part is checked). Gemini gets its
+  own working style, GPT-5 "lead with the outcome", Claude a note on comment density.
+- **Edits.** GPT-5 and Codex edit with `apply_patch`, the patch format they're trained
+  on (several files per patch, nothing written unless every hunk applies). Everyone
+  else uses `edit`. Both find text whose quotes, dashes, indentation or spacing
+  differ from the file, and a miss names the closest line.
+- **Sampling.** Where the model's makers recommend settings, they're sent: Qwen 0.55
+  and top_p 1, Gemini 1.0 and 0.95, Kimi 0.6 (1.0 when thinking), MiniMax 1.0 and 0.95,
+  GLM 1.0. Claude and OpenAI's reasoning models get none. Set your own per model:
+
+  ```toml
+  [models."zai/glm-5.4"]
+  temperature = 0.7
+  top_p = 0.9
+  ```
+
+- **Reasoning.** GLM on Z.ai keeps its earlier reasoning (`clear_thinking: false`) and
+  streams tool arguments. DeepSeek and Kimi get their reasoning back on every assistant
+  turn, which they require. Gemini's output limit leaves room for its thinking. Older
+  Claude thinks between tool calls (the interleaved-thinking beta). GPT-5 on OpenAI's
+  API gets its instructions in the developer role and terser prose between calls.
+- **Tool schemas.** Each provider gets schemas it accepts: Gemini's subset of JSON
+  Schema, Moonshot's typed properties, plain property names for Anthropic (mapped back
+  in the calls), `properties` on every object for llama.cpp. MCP tools work everywhere.
+- **Tool call ids.** Rewritten to each provider's rules (Mistral's nine characters,
+  Anthropic's character set, OpenAI's 40-character limit), and reused ids made unique.
+  The rewrite is deterministic, so the prompt cache still matches.
+- **Caching.** Claude, Kimi and Qwen through OpenRouter get cache markers, which they
+  need to cache at all.
+- **Repairs.** A tool called by another agent's name (`Bash`, `str_replace`, `read_file`)
+  runs as crack's, and the model is told the right name. Arguments sent as a JSON
+  string, in a code fence or with a trailing comma, numbers and yes/no as text, and
+  `null` for optional values are fixed when the schema leaves no doubt.
+- **Keeping the turn going.** A reply cut off by the output limit is continued (twice
+  at most, without a recap). A reply other than Claude's that ends on "I'll now run the
+  tests." without the call is asked for the call. The same call made three times in a
+  row gets a warning with its result; the fifth isn't run.
+- **Stalled streams.** A response that goes quiet fails after four minutes instead of
+  hanging; reasoning models that think for a long time get five or ten.
 
 ## Sharing a session
 
@@ -1050,8 +1101,9 @@ run by hand. `crack skills` lists what was found.
 
 ## Tools
 
-`bash`, `read`, `write`, `edit`, `glob`, `grep`, `list`, `webfetch`, `todowrite`, and
-`skill`. The Plan agent gets the read-only ones.
+`bash`, `read`, `write`, `edit` (plus `apply_patch` for GPT-5 and Codex), `glob`, `grep`,
+`list`, `webfetch`, `todowrite`, `skill`, `skill_manage`, `search_sessions`, and the
+memory tools. The Plan agent gets the read-only ones.
 
 ## Evals
 

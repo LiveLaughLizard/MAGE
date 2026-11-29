@@ -315,6 +315,17 @@ impl AnthropicEndpoint {
             }
         }
 
+        // Sampling only as the user set it: newer Claude refuses the parameters, and
+        // budget thinking needs the default temperature.
+        if !matches!(body.get("thinking"), Some(t) if t["type"] == "enabled") {
+            if let Some(temperature) = request.sampling.temperature {
+                body["temperature"] = json!(temperature);
+            }
+            if let Some(top_p) = request.sampling.top_p {
+                body["top_p"] = json!(top_p);
+            }
+        }
+
         match &self.platform {
             #[cfg(feature = "cloud")]
             Platform::Vertex { .. } => {
@@ -352,6 +363,7 @@ impl AnthropicEndpoint {
         request: ChatRequest<'_>,
         sink: EventSink<'_>,
     ) -> anyhow::Result<Completion> {
+        let request_model = request.model;
         let url = self.url(request.model);
         let body = serde_json::to_vec(&self.body(&request))?;
         super::dump_request(&body);
@@ -370,6 +382,14 @@ impl AnthropicEndpoint {
                 betas.push("compact-2026-09-04");
             } else if request.clear_tool_results_at.is_some() {
                 betas.push("context-management-2025-06-27");
+            }
+            // Older Claude thinks between tool calls only with this beta (newer models
+            // do it by default).
+            if matches!(thinking_style(request.model), ThinkingStyle::Budget)
+                && request.effort != Effort::Default
+                && request.effort != Effort::Minimal
+            {
+                betas.push("interleaved-thinking-2025-05-14");
             }
         }
         let betas = betas.join(",");
@@ -422,7 +442,7 @@ impl AnthropicEndpoint {
         })
         .await?;
 
-        read_stream(response, sink).await
+        read_stream(response, sink, super::family::stream_idle(request_model)).await
     }
 
     /// The models a first-party-style endpoint lists at `GET /v1/models`. Bedrock and
@@ -576,8 +596,9 @@ enum Block {
 async fn read_stream(
     response: reqwest::Response,
     sink: EventSink<'_>,
+    idle: std::time::Duration,
 ) -> anyhow::Result<Completion> {
-    let mut reader = SseReader::new(response);
+    let mut reader = SseReader::new(response).with_idle(idle);
     let mut blocks: Vec<Block> = Vec::new();
     let mut usage = Usage::default();
     let mut stop = StopReason::EndTurn;
@@ -816,6 +837,8 @@ mod tests {
             compaction: false,
             clear_tool_results_at: None,
             web_search: false,
+
+            sampling: Default::default(),
         }
     }
 
@@ -977,6 +1000,8 @@ mod compaction_tests {
             compaction,
             clear_tool_results_at: clear,
             web_search: false,
+
+            sampling: Default::default(),
         }
     }
 
@@ -1042,7 +1067,9 @@ mod compaction_tests {
             .collect();
         let response = reqwest::Response::from(http::Response::new(body));
         let mut sink = |_| {};
-        let completion = read_stream(response, &mut sink).await.unwrap();
+        let completion = read_stream(response, &mut sink, std::time::Duration::from_secs(60))
+            .await
+            .unwrap();
         let parts = &completion.message.parts;
         assert!(
             matches!(&parts[0], Part::Server { block } if block["input"]["query"] == "rust 1.100")
@@ -1087,7 +1114,9 @@ mod compaction_tests {
             .collect();
         let response = reqwest::Response::from(http::Response::new(body));
         let mut sink = |_| {};
-        let completion = read_stream(response, &mut sink).await.unwrap();
+        let completion = read_stream(response, &mut sink, std::time::Duration::from_secs(60))
+            .await
+            .unwrap();
         assert!(matches!(
             completion.message.parts.as_slice(),
             [Part::Compaction { content, signature }] if content == "Summary of the conversation" && signature == "EuYB"

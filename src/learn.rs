@@ -298,6 +298,8 @@ async fn review(
                             .map_or(100_000, |w| (w / 2).max(50_000))
                     }),
                     web_search: false,
+
+                    sampling: config.caps.sampling(),
                 },
                 &mut sink,
             )

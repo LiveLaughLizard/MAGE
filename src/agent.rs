@@ -254,6 +254,10 @@ pub(crate) fn turn_specs(
     {
         specs.extend(env.specs(config.agent));
     }
+    // `apply_patch` only for the models trained on it.
+    if !tools::uses_patch(&config.model) {
+        specs.retain(|s| s.name != "apply_patch");
+    }
     // Claude searches with Anthropic's own tool instead of crack's.
     if config.server_web_search && config.endpoint.is_first_party_claude() {
         specs.retain(|s| s.name != "websearch");
@@ -281,6 +285,13 @@ pub(crate) async fn turn_loop(
     let mut trim_retry_at = 0u64;
     let mut just_compacted = false;
     let mut stop_continuations = 0;
+    let mut overflow_retried = false;
+    // Replies cut off by the output limit, and turns ended on a promise, that the model
+    // was sent back to finish.
+    let mut length_continuations = 0;
+    let mut stall_nudges = 0;
+    // The last tool call made and how many times in a row (repeats mean a loop).
+    let mut last_call: Option<(String, usize)> = None;
 
     // Hooks for the start of a session and for the prompt.
     let prompt = history.last().map(|m| m.text()).unwrap_or_default();
@@ -499,10 +510,52 @@ pub(crate) async fn turn_loop(
                             .map_or(100_000, |w| (w / 2).max(50_000))
                     }),
                     web_search: config.server_web_search && config.endpoint.is_first_party_claude(),
+                    sampling: config.caps.sampling(),
                 },
                 &mut sink,
             )
-            .await?;
+            .await;
+        let mut completion = match completion {
+            Ok(completion) => completion,
+            // The prompt no longer fits: compact and try again (once per turn).
+            Err(error)
+                if crate::providers::is_context_overflow(&error)
+                    && !overflow_retried
+                    && history.len() > 1 =>
+            {
+                overflow_retried = true;
+                let _ = events.send(AgentEvent::Notice(
+                    "The conversation outgrew the model's context; compacting and trying again."
+                        .into(),
+                ));
+                let (summary, usage) = compact(config, history, &specs, &client).await?;
+                record_usage(config, ctx, &usage, events);
+                let _ = events.send(AgentEvent::Compacted {
+                    messages: summary.clone(),
+                    before: context,
+                });
+                *history = summary;
+                just_compacted = true;
+                steps -= 1;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        // Almost-right tool calls are fixed before the reply is kept, so the history
+        // holds what actually ran.
+        let mut repair_notes: std::collections::HashMap<String, String> = Default::default();
+        for part in &mut completion.message.parts {
+            if let Part::ToolUse { id, name, input } = part
+                && let Some(fixed) = crate::repair::repair(name, input, &specs)
+            {
+                tracing::info!(tool = %name, fixed = %fixed.name, "repaired a tool call");
+                *name = fixed.name;
+                *input = fixed.input;
+                if let Some(note) = fixed.note {
+                    repair_notes.insert(id.clone(), note);
+                }
+            }
+        }
 
         let _ = events.send(AgentEvent::Usage(completion.usage));
         record_usage(config, ctx, &completion.usage, events);
@@ -570,6 +623,34 @@ pub(crate) async fn turn_loop(
             {
                 continue;
             }
+            // Cut off by the output limit: carry on from where it stopped (twice at most).
+            if completion.stop == StopReason::MaxTokens && length_continuations < 2 {
+                length_continuations += 1;
+                let message = Message::user_text(
+                    "Your reply was cut off at the output limit. Don't apologize, recap or repeat \
+                     yourself: continue exactly where you stopped, and break what's left into \
+                     smaller pieces (smaller files, several edits).",
+                );
+                history.push(message.clone());
+                let _ = events.send(AgentEvent::Message(message));
+                continue;
+            }
+            // Ended on a promise ("I'll now run the tests.") without the tool call: ask for
+            // the call (twice at most). Claude doesn't do this.
+            if stall_nudges < 2
+                && crate::providers::family::of(&config.model)
+                    != crate::providers::family::Family::Claude
+                && let Some(promise) = unkept_promise(&completion.message.text())
+            {
+                stall_nudges += 1;
+                let message = Message::user_text(format!(
+                    "You ended with \"{promise}\" but made no tool call. Make the call now; if \
+                     you're actually finished, give the final answer instead."
+                ));
+                history.push(message.clone());
+                let _ = events.send(AgentEvent::Message(message));
+                continue;
+            }
             // A Stop hook can send the model back to work (a few times at most).
             let outcome = config
                 .hooks
@@ -627,6 +708,8 @@ pub(crate) async fn turn_loop(
             stop: Option<String>,
             outcome: Option<tools::ToolOutput>,
             hook_permission: Option<crate::hooks::Permission>,
+            /// How many times in a row this exact call has now been made.
+            repeats: usize,
         }
         let mut prepared = Vec::new();
         for (id, name, input) in calls {
@@ -659,6 +742,17 @@ pub(crate) async fn turn_loop(
                 }
                 None => (false, None),
             };
+            let signature = format!("{name}\u{0}{input}");
+            let repeats = match &mut last_call {
+                Some((last, n)) if *last == signature => {
+                    *n += 1;
+                    *n
+                }
+                _ => {
+                    last_call = Some((signature, 1));
+                    1
+                }
+            };
             prepared.push(Prepared {
                 id,
                 name,
@@ -667,6 +761,7 @@ pub(crate) async fn turn_loop(
                 stop: pre.stop,
                 outcome,
                 hook_permission: pre.permission,
+                repeats,
             });
         }
         // Then permission. In review mode, file changes to different files are asked about
@@ -774,6 +869,15 @@ pub(crate) async fn turn_loop(
                 let output = match (&config.team_link, p.name.as_str()) {
                     (Some(link), "message_main") => crate::delegate::message_main(link, &p.input),
                     (Some(link), "message_agent") => crate::delegate::message_agent(link, &p.input),
+                    _ if p.repeats >= LOOP_REFUSE => tools::ToolOutput::error(
+                        format!(
+                            "Not run: this is call {} in a row with exactly the same input, and it \
+                             won't turn out differently. Step back: read the error, check your \
+                             assumptions, and try another approach.",
+                            p.repeats
+                        ),
+                        tools::title(&p.name, &p.input),
+                    ),
                     _ => tools::run(&p.name, &p.input, ctx, config.agent).await,
                 };
                 done.push((i, output));
@@ -796,6 +900,7 @@ pub(crate) async fn turn_loop(
                 input,
                 blocked,
                 stop,
+                repeats,
                 ..
             } = p;
             let Some(mut output) = output else { continue };
@@ -832,6 +937,16 @@ pub(crate) async fn turn_loop(
             // What hooks say after a tool goes to the model with its result.
             for note in post.block.iter().chain(&post.context) {
                 output.content.push_str(&format!("\n\n[hook] {note}"));
+            }
+            // A call crack had to fix, and a call going round in circles.
+            if let Some(note) = repair_notes.get(&id) {
+                output.content.push_str(&format!("\n\n[crack] {note}"));
+            }
+            if (LOOP_WARN..LOOP_REFUSE).contains(&repeats) {
+                output.content.push_str(&format!(
+                    "\n\n[crack] You've now made this exact call {repeats} times in a row. If it \
+                     isn't getting you anywhere, change approach instead of repeating it."
+                ));
             }
             if let Some(reason) = stop.or(post.stop) {
                 let _ = events.send(AgentEvent::Notice(format!(
@@ -1112,6 +1227,8 @@ pub async fn compact(
                 compaction: false,
                 clear_tool_results_at: None,
                 web_search: false,
+
+                sampling: Default::default(),
             },
             &mut sink,
         )
@@ -1153,6 +1270,8 @@ async fn server_compact(
                 compaction: true,
                 clear_tool_results_at: None,
                 web_search: false,
+
+                sampling: config.caps.sampling(),
             },
             &mut sink,
         )
@@ -1288,6 +1407,36 @@ async fn permit_batch(
         ),
         Err(ApprovalWaitError::Cancelled) => all("The approval was cancelled."),
     }
+}
+
+/// The same call this many times in a row gets a warning with its result, and from
+/// `LOOP_REFUSE` on it isn't run.
+const LOOP_WARN: usize = 3;
+const LOOP_REFUSE: usize = 5;
+
+/// The promise a reply ends on when it says it's about to do something ("I'll run the
+/// tests now.") rather than finishing; such a reply should have made a tool call.
+fn unkept_promise(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() || text.ends_with('?') {
+        return None;
+    }
+    // The last sentence.
+    let last = text
+        .trim_end_matches(['.', ':', '…', '!'])
+        .rsplit(['.', '!', '?', '\n'])
+        .next()
+        .unwrap_or(text)
+        .trim();
+    let lower = last.to_lowercase();
+    if lower.contains("let me know") || lower.contains("if you") || lower.contains("would you") {
+        return None;
+    }
+    let promise = regex::Regex::new(
+        r"^(ok(ay)?,?\s+|now,?\s+|next,?\s+|first,?\s+|great,?\s+)?(i'll|i will|i'm going to|i am going to|let me|let's|now i'll|i need to)\s+\w+",
+    )
+    .expect("valid pattern");
+    (promise.is_match(&lower) && last.len() <= 200).then(|| last.to_owned())
 }
 
 /// `task` and the team tools run concurrently (they may wait on subagents).
@@ -1480,6 +1629,24 @@ mod tests {
             Part::ToolResult { content, .. } => content,
             _ => panic!("not a tool result"),
         }
+    }
+
+    #[test]
+    fn promises_without_a_call_are_spotted() {
+        assert_eq!(
+            unkept_promise("The config looks right. Now I'll run the tests to confirm.").as_deref(),
+            Some("Now I'll run the tests to confirm")
+        );
+        assert!(unkept_promise("Let me check the build output:").is_some());
+        assert!(unkept_promise("Done: the tests pass.").is_none());
+        assert!(unkept_promise("Fixed. Let me know if you want more.").is_none());
+        assert!(unkept_promise("Should I also update the docs?").is_none());
+        assert!(
+            unkept_promise(
+                "I'll leave the docs alone, since you didn't ask.\n\nAll 12 tests pass."
+            )
+            .is_none()
+        );
     }
 
     #[test]

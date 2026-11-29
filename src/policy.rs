@@ -166,7 +166,7 @@ impl Rule {
 fn canonical_tool(name: &str) -> String {
     match name.to_ascii_lowercase().as_str() {
         "bash" | "shell" => "bash".into(),
-        "edit" | "write" | "multiedit" => "edit".into(),
+        "edit" | "write" | "multiedit" | "apply_patch" => "edit".into(),
         "read" | "glob" | "grep" | "list" | "ls" => "read".into(),
         "webfetch" | "fetch" => "webfetch".into(),
         other => other.to_owned(),
@@ -687,6 +687,23 @@ impl Policy {
     }
 
     pub fn check(&self, tool: &str, input: &Value) -> Decision {
+        // A patch is an edit of each file it touches; the strictest answer wins.
+        if tool == "apply_patch" {
+            let patch = input["patch"].as_str().unwrap_or_default();
+            let paths = crate::patch::paths(patch);
+            if paths.is_empty() {
+                return self.check("edit", &serde_json::json!({}));
+            }
+            let mut ask = None;
+            for path in paths {
+                match self.check("edit", &serde_json::json!({ "path": path })) {
+                    Decision::Deny(why) => return Decision::Deny(why),
+                    Decision::Ask(why) => ask = ask.or(Some(why)),
+                    Decision::Allow => {}
+                }
+            }
+            return ask.map_or(Decision::Allow, Decision::Ask);
+        }
         let family = canonical_tool(tool);
         let subject = match family.as_str() {
             "bash" => Subject::Command(
@@ -1088,6 +1105,30 @@ mod tests {
 
     fn bash(p: &Policy, command: &str) -> Decision {
         p.check("bash", &json!({ "command": command }))
+    }
+
+    #[test]
+    fn patches_are_checked_file_by_file() {
+        let p = policy(Default::default());
+        let patch = |files: &[&str]| {
+            let body: String = files
+                .iter()
+                .map(|f| format!("*** Add File: {f}\n+x\n"))
+                .collect();
+            json!({ "patch": format!("*** Begin Patch\n{body}*** End Patch") })
+        };
+        assert_eq!(
+            p.check("apply_patch", &patch(&["src/a.rs", "b.md"])),
+            Decision::Allow
+        );
+        assert!(matches!(
+            p.check("apply_patch", &patch(&["src/a.rs", "/etc/hosts"])),
+            Decision::Ask(_)
+        ));
+        assert!(matches!(
+            p.check("apply_patch", &patch(&["src/a.rs", ".env"])),
+            Decision::Deny(_)
+        ));
     }
 
     #[test]
