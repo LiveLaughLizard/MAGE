@@ -184,6 +184,11 @@ async fn connect(settings: &Settings) -> anyhow::Result<Cdp> {
                     "--no-default-browser-check",
                     "--disable-gpu",
                     "--window-size=1280,900",
+                    // Keep saved passwords and cookies in the profile itself, so the
+                    // browser never asks the desktop keyring (KDE Wallet, GNOME Keyring,
+                    // the macOS keychain) to unlock.
+                    "--password-store=basic",
+                    "--use-mock-keychain",
                 ])
                 .arg(format!("--user-data-dir={}", profile.display()))
                 .arg("about:blank")
