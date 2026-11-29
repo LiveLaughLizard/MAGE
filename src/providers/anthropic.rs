@@ -31,6 +31,8 @@ pub enum Auth {
     ApiKey(String),
     /// `Authorization: Bearer` (OAuth tokens, Bedrock API keys).
     Bearer(String),
+    /// Several keys used in turn (`x-api-key`, or a bearer token when `true`).
+    Keys(std::sync::Arc<super::KeyRing>, bool),
     #[cfg(feature = "cloud")]
     /// AWS credentials, signed per request.
     SigV4 {
@@ -414,52 +416,61 @@ impl AnthropicEndpoint {
         }
         let betas = betas.join(",");
 
-        let response = super::send_with_retry(|| async {
-            let mut builder = client
-                .post(&url)
-                .header("content-type", "application/json")
-                .header("accept", "text/event-stream");
-            if self.sends_version_header() {
-                builder = builder.header("anthropic-version", "2023-06-01");
-            }
-            if !betas.is_empty() {
-                builder = builder.header("anthropic-beta", &betas);
-            }
-            for (name, value) in &self.headers {
-                builder = builder.header(name, value);
-            }
-            builder = match &self.auth {
-                Auth::ApiKey(key) => builder.header("x-api-key", key),
-                Auth::Bearer(token) => builder.bearer_auth(token),
-                #[cfg(feature = "cloud")]
-                Auth::Google => builder.bearer_auth(google_access_token().await?),
-                #[cfg(feature = "cloud")]
-                Auth::SigV4 {
-                    credentials,
-                    service,
-                } => {
-                    let Platform::Bedrock { region } = &self.platform else {
-                        return Err(anyhow!("SigV4 is only used with Bedrock"));
-                    };
-                    let (access_key, secret_key, session_token) = credentials.resolve().await?;
-                    let headers = super::sigv4::sign(&super::sigv4::SignInput {
-                        method: "POST",
-                        url: &url,
-                        body: &body,
-                        region,
-                        service,
-                        access_key: &access_key,
-                        secret_key: &secret_key,
-                        session_token: session_token.as_deref(),
-                    })?;
-                    headers.into_iter().fold(builder, |builder, (name, value)| {
-                        builder.header(name, value)
-                    })
+        let key_ring = match &self.auth {
+            Auth::Keys(ring, _) => Some(ring.as_ref()),
+            _ => None,
+        };
+        let response = super::send_with_retry(
+            || async {
+                let mut builder = client
+                    .post(&url)
+                    .header("content-type", "application/json")
+                    .header("accept", "text/event-stream");
+                if self.sends_version_header() {
+                    builder = builder.header("anthropic-version", "2023-06-01");
                 }
-                Auth::None => builder,
-            };
-            Ok(builder.body(body.clone()))
-        })
+                if !betas.is_empty() {
+                    builder = builder.header("anthropic-beta", &betas);
+                }
+                for (name, value) in &self.headers {
+                    builder = builder.header(name, value);
+                }
+                builder = match &self.auth {
+                    Auth::ApiKey(key) => builder.header("x-api-key", key),
+                    Auth::Bearer(token) => builder.bearer_auth(token),
+                    Auth::Keys(ring, false) => builder.header("x-api-key", ring.current()),
+                    Auth::Keys(ring, true) => builder.bearer_auth(ring.current()),
+                    #[cfg(feature = "cloud")]
+                    Auth::Google => builder.bearer_auth(google_access_token().await?),
+                    #[cfg(feature = "cloud")]
+                    Auth::SigV4 {
+                        credentials,
+                        service,
+                    } => {
+                        let Platform::Bedrock { region } = &self.platform else {
+                            return Err(anyhow!("SigV4 is only used with Bedrock"));
+                        };
+                        let (access_key, secret_key, session_token) = credentials.resolve().await?;
+                        let headers = super::sigv4::sign(&super::sigv4::SignInput {
+                            method: "POST",
+                            url: &url,
+                            body: &body,
+                            region,
+                            service,
+                            access_key: &access_key,
+                            secret_key: &secret_key,
+                            session_token: session_token.as_deref(),
+                        })?;
+                        headers.into_iter().fold(builder, |builder, (name, value)| {
+                            builder.header(name, value)
+                        })
+                    }
+                    Auth::None => builder,
+                };
+                Ok(builder.body(body.clone()))
+            },
+            key_ring,
+        )
         .await?;
 
         let mut completion =
@@ -506,6 +517,8 @@ impl AnthropicEndpoint {
         builder = match &self.auth {
             Auth::ApiKey(key) => builder.header("x-api-key", key),
             Auth::Bearer(token) => builder.bearer_auth(token),
+            Auth::Keys(ring, false) => builder.header("x-api-key", ring.current()),
+            Auth::Keys(ring, true) => builder.bearer_auth(ring.current()),
             _ => builder,
         };
         let response = builder.send().await?;

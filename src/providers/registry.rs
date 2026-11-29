@@ -486,18 +486,63 @@ fn local_builtins(list: &mut Builtins) {
 }
 
 fn key_from(config: &ProviderConfig) -> Option<String> {
-    config
-        .api_key
-        .clone()
-        .filter(|k| !k.is_empty())
-        .or_else(|| {
-            let names: Vec<&str> = config.api_key_env.iter().map(String::as_str).collect();
-            env(&names)
-        })
+    keys_from(config).into_iter().next()
+}
+
+/// Every key the provider has: `api_key`, `api_keys`, then each `api_key_env` that's set.
+fn keys_from(config: &ProviderConfig) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    let mut add = |key: String| {
+        if !key.trim().is_empty() && !keys.contains(&key) {
+            keys.push(key);
+        }
+    };
+    if let Some(key) = &config.api_key {
+        add(key.clone());
+    }
+    for key in &config.api_keys {
+        add(key.clone());
+    }
+    for name in &config.api_key_env {
+        if let Ok(key) = std::env::var(name) {
+            add(key);
+        }
+    }
+    keys
+}
+
+/// With several keys, the endpoint uses them in turn (see `KeyRing`).
+fn rotate_keys(endpoint: Endpoint, keys: Vec<String>) -> Endpoint {
+    if keys.len() < 2 {
+        return endpoint;
+    }
+    let ring = std::sync::Arc::new(super::KeyRing::new(keys));
+    match endpoint {
+        Endpoint::OpenAi(mut e) => {
+            e.auth = match e.auth {
+                openai::Auth::Bearer(_) => openai::Auth::Keys(ring, None),
+                openai::Auth::Header(name, _) => openai::Auth::Keys(ring, Some(name)),
+                other => other,
+            };
+            Endpoint::OpenAi(e)
+        }
+        Endpoint::Anthropic(mut e) => {
+            e.auth = match e.auth {
+                anthropic::Auth::ApiKey(_) => anthropic::Auth::Keys(ring, false),
+                anthropic::Auth::Bearer(_) => anthropic::Auth::Keys(ring, true),
+                other => other,
+            };
+            Endpoint::Anthropic(e)
+        }
+    }
 }
 
 /// Builds one provider. `Err` carries why it can't be used.
 fn build(id: &str, config: &ProviderConfig) -> Result<Endpoint, String> {
+    build_one(id, config).map(|endpoint| rotate_keys(endpoint, keys_from(config)))
+}
+
+fn build_one(id: &str, config: &ProviderConfig) -> Result<Endpoint, String> {
     let kind = config.kind.as_deref().unwrap_or("openai");
     let key = key_from(config);
     let headers: Vec<(String, String)> = config.headers.clone().into_iter().collect();

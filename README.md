@@ -446,6 +446,25 @@ formatter = false
 formatter = { rs = "cargo fmt -- {file}", py = "ruff format {file}" }
 ```
 
+## Fallback models and several keys
+
+When a request fails for good (after its retries: an outage, overload, a quota, a bad
+key), the turn carries on with the next model in `fallback`, with a note in the
+transcript; the next turn starts with your chosen model again. A request refused for
+what it said (HTTP 400 or 422) doesn't switch, since another model wouldn't fare
+better.
+
+```toml
+fallback = ["anthropic/claude-sonnet-5-5", "zai/glm-5.4"]
+
+[provider.openai]
+api_keys = ["sk-…first", "sk-…second"]   # used in turn
+```
+
+A provider with several keys (`api_key`, `api_keys`, and every `api_key_env` variable
+that's set) moves a request to the next key as soon as one hits its rate limit or
+quota, instead of waiting.
+
 ## Model tuning
 
 crack adjusts to the model on the other end, read from its name (`openrouter/moonshotai/kimi-k2`

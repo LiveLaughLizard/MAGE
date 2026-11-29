@@ -34,7 +34,7 @@ pub async fn serve(listener: TcpListener) -> anyhow::Result<()> {
 
 async fn read_request(
     socket: &mut tokio::net::TcpStream,
-) -> anyhow::Result<(String, String, Vec<u8>)> {
+) -> anyhow::Result<(String, String, Vec<u8>, String)> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 8192];
     let header_end = loop {
@@ -66,11 +66,35 @@ async fn read_request(
         }
         body.extend_from_slice(&chunk[..n]);
     }
-    Ok((method, path, body))
+    Ok((method, path, body, head))
 }
 
 async fn handle(socket: &mut tokio::net::TcpStream) -> anyhow::Result<()> {
-    let (method, path, body) = read_request(socket).await?;
+    let (method, path, body, head) = read_request(socket).await?;
+    // Test hooks: the model "broken" is refused as unauthorized; the key "key-a" is
+    // always rate limited.
+    let refuse = |status: &str, message: &str| {
+        let body = json!({"error": {"message": message}}).to_string();
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    if head
+        .to_ascii_lowercase()
+        .contains("authorization: bearer key-a")
+    {
+        socket
+            .write_all(refuse("429 Too Many Requests", "rate limit reached for key-a").as_bytes())
+            .await?;
+        return Ok(());
+    }
+    if serde_json::from_slice::<Value>(&body).is_ok_and(|r| r["model"] == "broken") {
+        socket
+            .write_all(refuse("401 Unauthorized", "invalid api key").as_bytes())
+            .await?;
+        return Ok(());
+    }
     let path = path.split('?').next().unwrap_or_default().to_owned();
     if method == "GET" && path.ends_with("/models") {
         let body = json!({"data": [{"id": "mock"}, {"id": "mock-large"}]}).to_string();

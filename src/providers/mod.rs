@@ -466,6 +466,40 @@ pub fn is_context_overflow(error: &anyhow::Error) -> bool {
     text.contains("http 413") || PHRASES.iter().any(|p| text.contains(p))
 }
 
+/// Several API keys for one provider, used in turn: a rate limit or quota error on one
+/// moves the request to the next (see [`send_with_retry`]).
+#[derive(Debug, Default)]
+pub struct KeyRing {
+    keys: Vec<String>,
+    at: std::sync::atomic::AtomicUsize,
+}
+
+impl KeyRing {
+    pub fn new(keys: Vec<String>) -> KeyRing {
+        KeyRing {
+            keys,
+            at: Default::default(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// The key in use.
+    pub fn current(&self) -> &str {
+        let at = self.at.load(std::sync::atomic::Ordering::Relaxed);
+        self.keys
+            .get(at % self.keys.len().max(1))
+            .map_or("", String::as_str)
+    }
+
+    /// Moves to the next key.
+    pub fn advance(&self) {
+        self.at.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// What a failed response means for retrying it.
 #[derive(Debug, PartialEq, Eq)]
 enum Failure {
@@ -557,7 +591,10 @@ fn error_from(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
 /// (honouring `retry-after` and `x-should-retry`), and network failures on a budget of
 /// their own. Quota and billing errors fail at once: waiting won't fix them.
 /// `build` makes a fresh request each attempt (signatures and tokens can expire).
-pub(crate) async fn send_with_retry<F, Fut>(build: F) -> anyhow::Result<reqwest::Response>
+pub(crate) async fn send_with_retry<F, Fut>(
+    build: F,
+    keys: Option<&KeyRing>,
+) -> anyhow::Result<reqwest::Response>
 where
     F: Fn() -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<reqwest::RequestBuilder>>,
@@ -567,6 +604,8 @@ where
     const NETWORK_ATTEMPTS: u32 = 8;
     let (mut attempts, mut network_attempts) = (0, 0);
     let mut busy_streak = 0u32;
+    // Other keys tried for this request after a rate limit or quota error.
+    let mut rotated = 0;
     loop {
         let result = build().await?.send().await;
         let response = match result {
@@ -601,6 +640,20 @@ where
         let wait = retry_after(response.headers());
         let body = response.text().await.unwrap_or_default();
         let failure = classify(status.as_u16(), &body);
+        // Several keys: a rate-limited or exhausted one hands the request to the next.
+        if let Some(ring) = keys
+            && (status.as_u16() == 429 || failure == Failure::Quota)
+            && rotated + 1 < ring.len()
+        {
+            rotated += 1;
+            attempts -= 1;
+            ring.advance();
+            tracing::warn!(
+                status = status.as_u16(),
+                "key limited; trying the provider's next key"
+            );
+            continue;
+        }
         let retry = match should_retry {
             Some(said) => said && failure != Failure::Quota,
             None => matches!(failure, Failure::Busy | Failure::Server),

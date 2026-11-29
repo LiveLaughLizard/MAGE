@@ -239,13 +239,16 @@ pub(crate) async fn complete(
     }
     let body = serde_json::to_vec(&body)?;
     super::dump_request(&body);
-    let response = super::send_with_retry(|| async {
-        let builder = client
-            .post(&url)
-            .header("content-type", "application/json")
-            .body(body.clone());
-        endpoint.authorize_builder(builder).await
-    })
+    let response = super::send_with_retry(
+        || async {
+            let builder = client
+                .post(&url)
+                .header("content-type", "application/json")
+                .body(body.clone());
+            endpoint.authorize_builder(builder).await
+        },
+        endpoint.key_ring(),
+    )
     .await?;
     read_stream(response, sink, super::family::stream_idle(&model), &model).await
 }

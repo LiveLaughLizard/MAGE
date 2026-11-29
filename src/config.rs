@@ -84,6 +84,8 @@ pub struct Config {
     pub skill_archive_days: Option<u64>,
     /// Have a model name each new session after its first request (default true).
     pub auto_title: Option<bool>,
+    /// Models to carry a turn on with when the chosen one fails (`provider/model`).
+    pub fallback: Vec<String>,
     /// The browser for the `browser` tool (default: the first Chrome, Chromium, Brave or
     /// Edge found).
     pub browser_path: Option<String>,
@@ -118,8 +120,11 @@ pub struct ProviderConfig {
     pub base_url: Option<String>,
     /// The key itself. Prefer `api_key_env`.
     pub api_key: Option<String>,
-    /// Environment variables to read the key from, first set wins.
+    /// Environment variables to read the key from, first set wins (every one that's set
+    /// is used in turn when a key hits its rate limit).
     pub api_key_env: Vec<String>,
+    /// More keys, used in turn with `api_key` when one hits its rate limit or quota.
+    pub api_keys: Vec<String>,
     /// `bearer` (default), `x-api-key`, `api-key`, `google` or `none`.
     pub auth: Option<String>,
     pub headers: BTreeMap<String, String>,
@@ -176,6 +181,9 @@ impl ProviderConfig {
         );
         if self.api_key_env.is_empty() {
             self.api_key_env = base.api_key_env.clone();
+        }
+        if self.api_keys.is_empty() {
+            self.api_keys = base.api_keys.clone();
         }
         if self.models.is_empty() {
             self.models = base.models.clone();
@@ -321,6 +329,9 @@ impl Config {
         }
         if layer.auto_title.is_some() {
             self.auto_title = layer.auto_title;
+        }
+        if !layer.fallback.is_empty() {
+            self.fallback = layer.fallback;
         }
         if layer.browser_path.is_some() {
             self.browser_path = layer.browser_path;

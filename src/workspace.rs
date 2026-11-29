@@ -178,6 +178,21 @@ impl Workspace {
             team_link: None,
             learning: crate::learn::Settings::from_config(&self.config),
             titles: self.config.auto_title.unwrap_or(true),
+            fallbacks: self
+                .config
+                .fallback
+                .iter()
+                .filter(|r| **r != model_ref)
+                .filter_map(|r| {
+                    let (provider, model) = self.registry.resolve(r).ok()?;
+                    Some(crate::agent::Fallback {
+                        model_ref: r.clone(),
+                        endpoint: provider.endpoint.clone(),
+                        model,
+                        caps: self.registry.caps(r),
+                    })
+                })
+                .collect(),
         })
     }
 

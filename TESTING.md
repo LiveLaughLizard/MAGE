@@ -77,6 +77,9 @@ and how it feels to use.
   `browser_attach` to the user's own Chrome, and Brave/Edge. Checked: a local form in
   headless Chromium (test).
 
+- [ ] **Fallback across providers** with real ones (an outage or a bad key on the first),
+  and **key rotation** with real rate limits. Both checked against the mock.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

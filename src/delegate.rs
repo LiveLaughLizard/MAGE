@@ -1057,6 +1057,7 @@ fn start(
         context_tokens: 0,
         learning: None,
         titles: false,
+        fallbacks: config.fallbacks.clone(),
         // Agents may start their own, down to max_agent_depth.
         subagents: env.child(),
         team_link: Some(link.clone()),

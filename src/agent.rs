@@ -145,6 +145,17 @@ pub struct TurnConfig {
     pub learning: Option<crate::learn::Settings>,
     /// Have a model name the session after its first request.
     pub titles: bool,
+    /// Models to go on with, in order, when a request to this one fails.
+    pub fallbacks: Vec<Fallback>,
+}
+
+/// A model to fall back to.
+#[derive(Clone)]
+pub struct Fallback {
+    pub model_ref: String,
+    pub endpoint: Endpoint,
+    pub model: String,
+    pub caps: crate::providers::models::ModelCaps,
 }
 
 /// A tool call waiting for the user's yes or no.
@@ -296,6 +307,8 @@ pub(crate) async fn turn_loop(
     let mut just_compacted = false;
     let mut stop_continuations = 0;
     let mut overflow_retried = false;
+    // Which fallback model the turn moved to (`None`: the chosen one).
+    let mut fallback: Option<usize> = None;
     // Replies cut off by the output limit, and turns ended on a promise, that the model
     // was sent back to finish.
     let mut length_continuations = 0;
@@ -501,12 +514,23 @@ pub(crate) async fn turn_loop(
                 StreamEvent::ToolStart { id, name } => AgentEvent::ToolStart { id, name },
             });
         };
-        let completion = config
-            .endpoint
+        let (endpoint, model, model_ref, caps) = match fallback {
+            Some(i) => {
+                let f = &config.fallbacks[i];
+                (&f.endpoint, &f.model, &f.model_ref, &f.caps)
+            }
+            None => (
+                &config.endpoint,
+                &config.model,
+                &config.model_ref,
+                &config.caps,
+            ),
+        };
+        let completion = endpoint
             .complete(
                 &client,
                 ChatRequest {
-                    model: &config.model,
+                    model,
                     system: &config.system,
                     messages: history,
                     tools: &specs,
@@ -553,8 +577,33 @@ pub(crate) async fn turn_loop(
                 steps -= 1;
                 continue;
             }
+            // The model failed for good (after its retries): the turn goes on with the next
+            // fallback, unless the request itself was wrong.
+            Err(error)
+                if fallback.map_or(0, |i| i + 1) < config.fallbacks.len()
+                    && !request_was_wrong(&error) =>
+            {
+                let next = fallback.map_or(0, |i| i + 1);
+                let reason = format!("{error:#}");
+                let reason: String = reason
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(160)
+                    .collect();
+                let _ = events.send(AgentEvent::Notice(format!(
+                    "{model_ref} failed ({reason}); carrying on with {}.",
+                    config.fallbacks[next].model_ref
+                )));
+                fallback = Some(next);
+                steps -= 1;
+                continue;
+            }
             Err(error) => return Err(error),
         };
+        // Usage counts under the model that answered.
+        let (usage_ref, usage_caps) = (model_ref.clone(), *caps);
         // Almost-right tool calls are fixed before the reply is kept, so the history
         // holds what actually ran.
         let mut repair_notes: std::collections::HashMap<String, String> = Default::default();
@@ -572,7 +621,20 @@ pub(crate) async fn turn_loop(
         }
 
         let _ = events.send(AgentEvent::Usage(completion.usage));
-        record_usage(config, ctx, &completion.usage, events);
+        if fallback.is_some() {
+            let cost = usage_caps.cost(&completion.usage);
+            let project = crate::memory::project_key(&ctx.cwd);
+            crate::usage::get().record(
+                &ctx.session_id,
+                &project,
+                &usage_ref,
+                &completion.usage,
+                cost,
+            );
+            let _ = events.send(AgentEvent::Cost(cost.unwrap_or(0.0)));
+        } else {
+            record_usage(config, ctx, &completion.usage, events);
+        }
         context = completion.usage.context() + completion.usage.output_tokens;
         if just_compacted {
             just_compacted = false;
@@ -1720,6 +1782,13 @@ async fn ask_user(
             ..Default::default()
         },
     )
+}
+
+/// Whether a failed request was refused for what it said (a bad field, a schema), so
+/// another model wouldn't fare better.
+fn request_was_wrong(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}").to_ascii_lowercase();
+    text.contains("http 400") || text.contains("http 422")
 }
 
 /// The same call this many times in a row gets a warning with its result, and from

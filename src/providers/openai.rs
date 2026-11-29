@@ -17,6 +17,8 @@ pub enum Auth {
     #[cfg(feature = "cloud")]
     /// A Google access token (Gemini on Vertex AI).
     Google,
+    /// Several keys used in turn, sent as a bearer token or in the named header.
+    Keys(std::sync::Arc<super::KeyRing>, Option<String>),
     None,
 }
 
@@ -99,8 +101,18 @@ impl OpenAiEndpoint {
             Auth::Header(name, key) => builder.header(name, key),
             #[cfg(feature = "cloud")]
             Auth::Google => builder.bearer_auth(super::anthropic::google_access_token().await?),
+            Auth::Keys(ring, None) => builder.bearer_auth(ring.current()),
+            Auth::Keys(ring, Some(name)) => builder.header(name, ring.current()),
             Auth::None => builder,
         })
+    }
+
+    /// The provider's keys, when it has several to use in turn.
+    pub(crate) fn key_ring(&self) -> Option<&super::KeyRing> {
+        match &self.auth {
+            Auth::Keys(ring, _) => Some(ring),
+            _ => None,
+        }
     }
 
     /// The models the server lists at `GET /models`.
@@ -375,13 +387,16 @@ impl OpenAiEndpoint {
         let url = self.url("chat/completions");
         let body = serde_json::to_vec(&self.body(&request))?;
         super::dump_request(&body);
-        let response = super::send_with_retry(|| async {
-            let builder = client
-                .post(&url)
-                .header("content-type", "application/json")
-                .body(body.clone());
-            self.authorize(builder).await
-        })
+        let response = super::send_with_retry(
+            || async {
+                let builder = client
+                    .post(&url)
+                    .header("content-type", "application/json")
+                    .body(body.clone());
+                self.authorize(builder).await
+            },
+            self.key_ring(),
+        )
         .await?;
         read_stream(response, sink, super::family::stream_idle(request_model)).await
     }

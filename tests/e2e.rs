@@ -816,3 +816,49 @@ fn scripts_call_tools_through_the_permission_rules() {
     assert!(output.contains("Tool calls: glob ×1, read ×2."), "{output}");
     assert!(env.project.join("a.txt").exists(), "the denied command ran");
 }
+
+#[test]
+fn a_failing_model_hands_the_turn_to_its_fallback() {
+    let env = Env::new("fallback");
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        "fallback = [\"custom/mock\"]\n",
+    )
+    .unwrap();
+    let events = env.run(&steps(json!([["list", {}]])), &["-m", "custom/broken"]);
+    let notice = events
+        .iter()
+        .find(|e| {
+            e["type"] == "notice"
+                && e["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("carrying on with custom/mock"))
+        })
+        .unwrap_or_else(|| panic!("no fallback notice in {events:#?}"));
+    assert!(
+        notice["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("custom/broken failed")
+    );
+    assert!(
+        events.iter().any(|e| e["type"] == "tool_result"),
+        "the fallback carried on"
+    );
+}
+
+#[test]
+fn a_rate_limited_key_hands_the_request_to_the_next() {
+    let env = Env::new("keys");
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        "[provider.custom]\napi_keys = [\"key-a\", \"key-b\"]\n",
+    )
+    .unwrap();
+    let events = env.run(&steps(json!([["list", {}]])), &[]);
+    assert!(
+        events.iter().any(|e| e["type"] == "tool_result"),
+        "{events:#?}"
+    );
+    assert!(!events.iter().any(|e| e["type"] == "error"), "{events:#?}");
+}
