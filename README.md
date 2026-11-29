@@ -260,8 +260,8 @@ that issued it.
 
 Slash commands: `/connect`, `/new`, `/sessions`, `/models`, `/effort [level]`, `/agents`,
 `/skills`, `/init` (write AGENTS.md), `/reload`, `/copy`, `/rename <title>`,
-`/cd <dir>`, `/sidebar`, `/tab`, `/close`, `/mcp`, `/help`, `/exit`, `/btw <note>`, and
-`/<skill-name> [request]`.
+`/cd <dir>`, `/sidebar`, `/tab`, `/close`, `/mcp`, `/help`, `/exit`, `/btw <note>`,
+`/learn [what to keep]`, and `/<skill-name> [request]`.
 
 **While a turn runs**, you can keep typing:
 
@@ -437,7 +437,8 @@ crack remembers useful facts about each project between sessions: your correctio
 preferences, how the project works, decisions and why, and gotchas that cost time.
 
 - **The model saves** them with a `remember` tool, and they're marked **new** until you
-  review them. You add your own with `/remember <text>`.
+  review them. It can also correct or merge one (by its `#id`) and `forget` one that's
+  wrong. You add your own with `/remember <text>`.
 - **Before each request,** the relevant ones (pinned, plus the best matches for what you
   asked) go to the model with your message. The system prompt doesn't change, so the
   prompt cache keeps working. The model can also search them with `recall`.
@@ -449,6 +450,43 @@ preferences, how the project works, decisions and why, and gotchas that cost tim
 Memories never cross projects. The exception is "global" preferences, which the model saves
 only for things that apply everywhere. Anything that looks like a credential is refused.
 `memory = false` turns memory off.
+
+## Learning
+
+crack gets better at a project as you use it. Facts go in memories; procedures go in
+skills that crack writes and improves itself.
+
+- **Skills from experience.** With the `skill_manage` tool the model creates a skill
+  (`.crack/skills/<name>/SKILL.md`, or `~/.config/crack/skills` for one useful anywhere)
+  when it works out a workflow that will come up again. It patches a skill it loaded
+  that turned out wrong or missing steps, and adds support files (`references/`,
+  `templates/`, `scripts/`). It changes only the project's and your own skill folders,
+  never a plugin's.
+- **A background review.** After 10 of your turns without a memory saved, or 10 model
+  requests without a skill written, crack looks back over the conversation once the
+  answer is in. The review sends the same system prompt and tools as the turn, so the
+  prompt cache covers the replay. It may only save memories and create or patch skills
+  (it has to load a skill before patching it, and it never deletes one). Your next
+  message stops it. What it changed shows as one line in the transcript, and its cost
+  counts in the session's.
+- **Review what it learned.** New and changed skills wait in the Memory panel beside
+  memories. Enter opens keep, open SKILL.md, open the session it came from, or archive.
+- **`/learn [what to keep]`** asks the model to turn this session into a skill now.
+- **Earlier sessions.** `search_sessions` searches this project's past conversations by
+  full text and reads the messages around a match. It returns the messages themselves,
+  not summaries.
+- **Tidying.** Skills crack created that nobody has used for 30 days move to `.archive`
+  beside them. Discovery skips that folder; move a skill back to restore it.
+
+```toml
+learning = true              # the background review (default true)
+learning_memory_turns = 10   # user turns without a memory before a memory review
+learning_skill_steps = 10    # model requests without a skill before a skill review
+skill_archive_days = 30      # 0 keeps learned skills forever
+```
+
+Headless runs (`crack run`) skip the review unless you pass `--learn`. Then the run
+waits for it before exiting.
 
 ## Code intelligence
 

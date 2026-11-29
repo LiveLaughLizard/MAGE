@@ -23,6 +23,8 @@ pub struct Workspace {
     pub http: reqwest::Client,
     /// MCP servers; connect them with `mcp.connect_all()`.
     pub mcp: Arc<McpHub>,
+    /// [`crate::learn::skills_generation`] when the skills were last found.
+    pub skills_seen: u64,
 }
 
 /// Session settings chosen on the command line or in the interface.
@@ -41,6 +43,7 @@ impl Workspace {
         let cwd = cwd.canonicalize()?;
         let config = Config::load(&cwd)?;
         let registry = Registry::load(&config);
+        let skills_seen = crate::learn::skills_generation();
         let skills = Arc::new(skills::discover(&cwd, &config));
         let commands = Arc::new(crate::commands::discover(&cwd));
         let instructions = context::instructions(&cwd, &config);
@@ -55,7 +58,17 @@ impl Workspace {
             instructions,
             http,
             mcp,
+            skills_seen,
         })
+    }
+
+    /// Finds skills again when crack created, changed or archived one since.
+    pub fn refresh_skills(&mut self) {
+        let now = crate::learn::skills_generation();
+        if now != self.skills_seen {
+            self.skills_seen = now;
+            self.skills = Arc::new(skills::discover(&self.cwd, &self.config));
+        }
     }
 
     /// Re-reads instruction files and skills (after the user edits them).
@@ -162,6 +175,7 @@ impl Workspace {
             server_web_search: self.config.web_search.as_deref() == Some("anthropic"),
             context_tokens: 0,
             team_link: None,
+            learning: crate::learn::Settings::from_config(&self.config),
         })
     }
 
@@ -191,6 +205,7 @@ impl Workspace {
             lsp: self.config.lsp.unwrap_or(true),
             session_id: session.to_owned(),
             memory: self.config.memory.unwrap_or(true),
+            review: false,
             lsp_wait: std::time::Duration::from_millis(self.config.lsp_wait_ms.unwrap_or(3000)),
             web: Arc::new(crate::websearch::Settings::from_config(&self.config)),
             trim_output: self.config.trim_output.unwrap_or(true),
@@ -213,6 +228,14 @@ impl Workspace {
                 hint => format!("\n\nThe user added: {hint}"),
             };
             return Some((format!("{COMMIT_PROMPT}{hint}"), "commit".to_owned()));
+        }
+        // Built-in: `/learn [focus]` writes or improves a skill from this session.
+        if name == "learn" && self.skill("learn").is_none() {
+            let focus = match args.trim() {
+                "" => String::new(),
+                focus => format!("\n\nWhat the user wants kept: {focus}"),
+            };
+            return Some((format!("{LEARN_PROMPT}{focus}"), "learn".to_owned()));
         }
         let skill = self.skill(name)?;
         let body = skill.load().ok()?;
@@ -238,6 +261,19 @@ impl Workspace {
         shown.trim_end_matches('/').to_owned()
     }
 }
+
+const LEARN_PROMPT: &str = "\
+The user wants what this session worked out saved as a skill, so a future session can do it again \
+without working it out. Use skill_manage:
+- If an existing skill covers this kind of task (check the skill list), load it with the skill tool and \
+patch it: add the missing steps, fix what was wrong. Otherwise create one, named for the class of task \
+(not this instance), with a description that says when to use it.
+- Write the procedure that worked, step by step, with the exact commands and paths, then the pitfalls \
+(each a general rule plus why). Leave out the story of this session, dead ends that taught nothing, \
+and anything that only held on this machine today.
+- Keep SKILL.md focused; put long reference material in a support file (write_file, e.g. references/).
+- Scope `project` unless it applies in any project.
+Then tell the user, in a line or two, what you saved and where.";
 
 const COMMIT_PROMPT: &str = "\
 Commit the current changes to git.

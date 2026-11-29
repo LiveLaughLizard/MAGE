@@ -32,6 +32,8 @@ pub struct RunOptions {
     pub session: Option<String>,
     /// Ask the program running crack about approvals, over stdin and stdout.
     pub host_permissions: bool,
+    /// Run the learning review after the turn, and wait for it.
+    pub learn: bool,
 }
 
 /// Reads the prompt from arguments and/or piped stdin. Piped input is appended to an
@@ -104,6 +106,11 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
         }
         let mut config = workspace.turn_config(&selection)?;
         config.max_steps = options.max_steps;
+        // A one-shot run learns only when asked: the review costs a few more requests,
+        // and the run waits for it before exiting.
+        if !options.learn {
+            config.learning = None;
+        }
         if options.host_permissions {
             config.approvals = Some(host_approvals());
         }
@@ -243,6 +250,7 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
                 event = events.recv() => match event { Some(e) => e, None => break },
                 _ = tokio::signal::ctrl_c() => {
                     let _ = cancel_tx.send(true);
+                    crate::learn::stop(&session.id);
                     continue;
                 }
             };

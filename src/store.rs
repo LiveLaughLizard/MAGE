@@ -355,6 +355,48 @@ impl Store {
         result.unwrap_or_default()
     }
 
+    /// Full-text matches in `project`'s sessions (subagents' left out), best first, each
+    /// with a snippet of the matching text.
+    pub fn search_snippets(
+        &self,
+        project: &Path,
+        query: &str,
+        limit: usize,
+    ) -> Vec<(SessionSummary, String)> {
+        let q = any_word_query(query);
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let connection = self.reader.lock().unwrap();
+        let project = project.display().to_string();
+        let like = format!("{}%", project.replace('%', "\\%").replace('_', "\\_"));
+        let result: rusqlite::Result<Vec<(SessionSummary, String)>> = connection
+            .prepare(
+                "SELECT s.id, s.title, s.cwd, s.updated, s.pinned,
+                        snippet(session_search, 2, '>>', '<<', ' … ', 40)
+                 FROM session_search f JOIN sessions s ON s.id = f.session
+                 WHERE session_search MATCH ?3 AND (s.project = ?1 OR s.cwd LIKE ?2 ESCAPE '\\')
+                   AND s.id NOT LIKE 'sub-%'
+                 ORDER BY rank LIMIT ?4",
+            )
+            .and_then(|mut s| {
+                s.query_map(params![project, like, q, limit as i64], |r| {
+                    Ok((
+                        SessionSummary {
+                            id: r.get(0)?,
+                            title: r.get(1)?,
+                            cwd: PathBuf::from(r.get::<_, String>(2)?),
+                            updated: r.get(3)?,
+                            pinned: r.get::<_, i64>(4)? != 0,
+                        },
+                        r.get(5)?,
+                    ))
+                })?
+                .collect()
+            });
+        result.unwrap_or_default()
+    }
+
     /// Imports JSON sessions, state.json and prompt-history.json from older versions.
     fn import_legacy(&self, data_dir: &Path) {
         let sessions_dir = data_dir.join("sessions");
@@ -415,6 +457,16 @@ fn fts_query(query: &str) -> String {
         .map(|word| format!("\"{}\"*", word.replace('"', "")))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Like [`fts_query`], but any word may match (ranking puts sessions with more first).
+fn any_word_query(query: &str) -> String {
+    query
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| w.len() > 2)
+        .map(|word| format!("\"{}\"*", word.to_lowercase()))
+        .collect::<Vec<_>>()
+        .join(" OR ")
 }
 
 fn save(connection: &mut Connection, write: &SessionWrite) -> anyhow::Result<()> {

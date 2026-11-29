@@ -139,6 +139,8 @@ pub struct TurnConfig {
     pub server_web_search: bool,
     /// How full the context was at the end of the last turn.
     pub context_tokens: u64,
+    /// Review the conversation afterwards for memories and skills (`None`: don't).
+    pub learning: Option<crate::learn::Settings>,
 }
 
 /// A tool call waiting for the user's yes or no.
@@ -163,9 +165,13 @@ pub async fn run_turn(
 ) -> Vec<Message> {
     let started = Instant::now();
     tracing::info!(model = %config.model_ref, agent = config.agent.name(), session = %tools.session_id, "turn started");
+    // The user's turn comes first: a review still going for this session stops.
+    crate::learn::begin_turn(&tools.session_id);
+    let mut failed = false;
     let interrupted = tokio::select! {
         result = turn_loop(&config, &mut history, &tools, &events) => {
             if let Err(error) = result {
+                failed = true;
                 let message = format!("{error:#}");
                 let _ = events.send(AgentEvent::Error(message.clone()));
                 // The turn ended in a failure rather than a normal stop.
@@ -226,16 +232,19 @@ pub async fn run_turn(
         interrupted,
         seconds: started.elapsed().as_secs_f32(),
     });
+    // After the answer is in: look back over the session for what's worth keeping.
+    if !interrupted && !failed {
+        crate::learn::after_turn(&config, &history, &tools, &events);
+    }
     history
 }
 
-pub(crate) async fn turn_loop(
+/// The tools a turn offers. The learning review sends the same list, so the provider's
+/// prompt cache still holds.
+pub(crate) fn turn_specs(
     config: &TurnConfig,
-    history: &mut Vec<Message>,
     ctx: &ToolContext,
-    events: &Events,
-) -> anyhow::Result<()> {
-    let client = ctx.http.clone();
+) -> Vec<crate::providers::ToolSpec> {
     let mut specs = tools::specs(config.agent, ctx);
     if let Some(env) = &config.subagents
         && ctx
@@ -254,6 +263,17 @@ pub(crate) async fn turn_loop(
         specs.push(crate::delegate::message_main_spec());
         specs.push(crate::delegate::message_agent_spec());
     }
+    specs
+}
+
+pub(crate) async fn turn_loop(
+    config: &TurnConfig,
+    history: &mut Vec<Message>,
+    ctx: &ToolContext,
+    events: &Events,
+) -> anyhow::Result<()> {
+    let client = ctx.http.clone();
+    let specs = turn_specs(config, ctx);
     let mut steps = 0;
     let mut context = config.context_tokens;
     let mut compact_failed = false;
@@ -502,6 +522,9 @@ pub(crate) async fn turn_loop(
         }
         history.push(completion.message.clone());
         let _ = events.send(AgentEvent::Message(completion.message.clone()));
+        if config.team_link.is_none() {
+            crate::learn::note_step(&ctx.session_id);
+        }
 
         match &completion.stop {
             StopReason::Refusal(explanation) => {

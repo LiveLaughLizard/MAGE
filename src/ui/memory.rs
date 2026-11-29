@@ -1,5 +1,6 @@
 //! The Memory panel: view, review, pin, edit and delete what crack remembers about
-//! this project; `/remember`; and exporting to `.crack/MEMORY.md`.
+//! this project, and review the skills it learned; `/remember`; and exporting to
+//! `.crack/MEMORY.md`.
 
 use gpui::*;
 
@@ -28,11 +29,57 @@ impl CrackView {
         crate::memory::project_key(&self.ws.cwd)
     }
 
+    /// Skills crack learned or changed, for this project and the user's own.
+    fn learned_skills(&self) -> Vec<crate::learn::Learned> {
+        crate::learn::log()
+            .learned(&crate::learn::skill_roots(&self.ws.cwd))
+            .unwrap_or_default()
+    }
+
+    fn learned_skill_items(&self) -> Vec<PickerItem> {
+        self.learned_skills()
+            .into_iter()
+            .map(|s| {
+                let mut notes = vec![match s.created_by.as_str() {
+                    "review" => "learned in the background".to_owned(),
+                    "agent" => "written in a turn".to_owned(),
+                    _ => "changed by crack".to_owned(),
+                }];
+                if s.patches > 0 {
+                    notes.push(format!(
+                        "{} change{}",
+                        s.patches,
+                        if s.patches == 1 { "" } else { "s" }
+                    ));
+                }
+                notes.push(format!("used {}\u{d7}", s.uses));
+                if !s.reason.is_empty() {
+                    notes.push(s.reason.clone());
+                }
+                let when = chrono::DateTime::from_timestamp(s.changed, 0)
+                    .map(|d| d.with_timezone(&chrono::Local).format("%b %-d").to_string())
+                    .unwrap_or_default();
+                notes.push(when);
+                item(
+                    format!("skill:{}", s.path.display()),
+                    format!("Skill: {}", s.name),
+                    Some(notes.join(" \u{b7} ")),
+                    Some(if s.reviewed {
+                        "Learned skills"
+                    } else {
+                        "New: review these"
+                    }),
+                )
+            })
+            .collect()
+    }
+
     pub(super) fn memory_items(&self) -> Vec<PickerItem> {
         let list = crate::memory::get()
             .list(&self.project())
             .unwrap_or_default();
-        if list.is_empty() {
+        let skills = self.learned_skill_items();
+        if list.is_empty() && skills.is_empty() {
             return vec![PickerItem {
                 disabled: true,
                 ..item(
@@ -46,35 +93,82 @@ impl CrackView {
                 )
             }];
         }
-        list.into_iter()
-            .map(|m| {
-                let mut notes = vec![m.kind.clone()];
-                if m.project.is_empty() {
-                    notes.push("global".into());
-                }
-                if m.pinned {
-                    notes.push("pinned".into());
-                }
-                let when = chrono::DateTime::from_timestamp(m.created, 0)
-                    .map(|d| d.with_timezone(&chrono::Local).format("%b %-d").to_string())
-                    .unwrap_or_default();
-                notes.push(when);
-                let category = if m.reviewed {
-                    "Remembered"
-                } else {
-                    "New: review these"
-                };
-                item(
-                    format!("mem:{}", m.id),
-                    m.text,
-                    Some(notes.join(" \u{b7} ")),
-                    Some(category),
-                )
-            })
+        let (new_skills, old_skills): (Vec<_>, Vec<_>) = skills
+            .into_iter()
+            .partition(|i| i.category.as_deref() == Some("New: review these"));
+        let memories = list.into_iter().map(|m| {
+            let mut notes = vec![m.kind.clone()];
+            if m.project.is_empty() {
+                notes.push("global".into());
+            }
+            if m.pinned {
+                notes.push("pinned".into());
+            }
+            let when = chrono::DateTime::from_timestamp(m.created, 0)
+                .map(|d| d.with_timezone(&chrono::Local).format("%b %-d").to_string())
+                .unwrap_or_default();
+            notes.push(when);
+            let category = if m.reviewed {
+                "Remembered"
+            } else {
+                "New: review these"
+            };
+            item(
+                format!("mem:{}", m.id),
+                m.text,
+                Some(notes.join(" \u{b7} ")),
+                Some(category),
+            )
+        });
+        // What needs review first: new skills, then memories (new ones lead), then the
+        // skills already kept.
+        new_skills
+            .into_iter()
+            .chain(memories)
+            .chain(old_skills)
             .collect()
     }
 
+    fn skill_action_items(&self, path: &std::path::Path) -> Vec<PickerItem> {
+        let Some(skill) = self.learned_skills().into_iter().find(|s| s.path == path) else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        if !skill.reviewed {
+            items.push(item(
+                "keep".into(),
+                "Keep".into(),
+                Some("Mark it reviewed".into()),
+                None,
+            ));
+        }
+        items.push(item(
+            "open".into(),
+            "Open SKILL.md".into(),
+            Some(skill.path.display().to_string()),
+            None,
+        ));
+        if !skill.session.is_empty() {
+            items.push(item(
+                "source".into(),
+                "Open the session it came from".into(),
+                None,
+                None,
+            ));
+        }
+        items.push(item(
+            "delete".into(),
+            "Archive".into(),
+            Some("Move it into .archive beside it; move it back to restore".into()),
+            None,
+        ));
+        items
+    }
+
     pub(super) fn memory_action_items(&self) -> Vec<PickerItem> {
+        if let Some(path) = &self.skill_target {
+            return self.skill_action_items(path);
+        }
         let Some(memory) = self
             .memory_target
             .and_then(|id| crate::memory::get().get(id).ok().flatten())
@@ -129,6 +223,13 @@ impl CrackView {
 
     /// Enter on a memory: what to do with it.
     pub(super) fn open_memory(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = id.strip_prefix("skill:") {
+            self.memory_target = None;
+            self.skill_target = Some(path.into());
+            self.open_picker(PickerKind::MemoryAction, window, cx);
+            return;
+        }
+        self.skill_target = None;
         let Some(id) = id.strip_prefix("mem:").and_then(|n| n.parse().ok()) else {
             return;
         };
@@ -142,6 +243,10 @@ impl CrackView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(path) = self.skill_target.take() {
+            self.skill_action(&path, action, window, cx);
+            return;
+        }
         let Some(id) = self.memory_target.take() else {
             return;
         };
@@ -182,6 +287,58 @@ impl CrackView {
         }
         // Back to the list, so several can be reviewed in a row.
         self.open_picker(PickerKind::Memory, window, cx);
+    }
+
+    fn skill_action(
+        &mut self,
+        path: &std::path::Path,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let log = crate::learn::log();
+        let result = match action {
+            "keep" => log.mark_reviewed(path),
+            "open" => {
+                let _ = log.mark_reviewed(path);
+                cx.open_url(&format!("file://{}", path.display()));
+                return;
+            }
+            "delete" => self.archive_skill(path),
+            "source" => {
+                let session = self
+                    .learned_skills()
+                    .into_iter()
+                    .find(|s| s.path == path)
+                    .map(|s| s.session)
+                    .unwrap_or_default();
+                match crate::session::Session::load(&session) {
+                    Ok(session) => {
+                        if !self.new_tab(window, cx) {
+                            return;
+                        }
+                        self.session = session;
+                        self.follow = true;
+                    }
+                    Err(_) => self.show_toast("That session was deleted.", true, cx),
+                }
+                return;
+            }
+            _ => return,
+        };
+        if let Err(error) = result {
+            self.show_toast(format!("{error:#}"), true, cx);
+        }
+        self.open_picker(PickerKind::Memory, window, cx);
+    }
+
+    fn archive_skill(&mut self, path: &std::path::Path) -> anyhow::Result<()> {
+        let skill =
+            crate::skills::at(path).ok_or_else(|| anyhow::anyhow!("{} is gone", path.display()))?;
+        crate::skills::archive(&skill)?;
+        // The model stops seeing it.
+        self.ws.refresh_skills();
+        Ok(())
     }
 
     /// `/remember <text>`: the user's own memory, reviewed already.
@@ -238,6 +395,18 @@ impl CrackView {
 
     /// ctrl-d twice on a memory in the panel.
     pub(super) fn delete_memory(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(path) = id.strip_prefix("skill:") {
+            match self.archive_skill(std::path::Path::new(path)) {
+                Ok(()) => {
+                    if let Some((picker, _)) = &self.picker {
+                        let id = id.to_owned();
+                        picker.update(cx, |picker, cx| picker.remove_item(&id, cx));
+                    }
+                }
+                Err(error) => self.show_toast(format!("{error:#}"), true, cx),
+            }
+            return;
+        }
         if let Some(n) = id.strip_prefix("mem:").and_then(|n| n.parse().ok()) {
             let _ = crate::memory::get().delete(n);
             if let Some((picker, _)) = &self.picker {

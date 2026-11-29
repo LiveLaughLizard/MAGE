@@ -263,7 +263,33 @@ fn openai(request: &Value) -> Vec<String> {
             .find(|m| m["role"] == "user")
             .and_then(|m| m["content"].as_str()),
     };
-    let plan = if let Some(step) = scripted_step(first_user, done, last["content"].as_str()) {
+    // crack's learning review comes after the turn: it follows the script's `review:`
+    // line (steps like `steps:`), counting the tool results since the review began.
+    let review = messages.iter().rposition(|m| {
+        m["role"] == "user"
+            && m["content"]
+                .as_str()
+                .is_some_and(|t| t.contains("<learning_review>"))
+    });
+    let review_script = review.filter(|&r| r > anchor).map(|r| {
+        let script = first_user
+            .and_then(|t| t.lines().find(|l| l.trim_start().starts_with("review:")))
+            .map(|l| {
+                format!(
+                    "steps: {}",
+                    l.trim_start().trim_start_matches("review:").trim()
+                )
+            })
+            .unwrap_or_else(|| "steps: []".into());
+        let done = messages[r..].iter().filter(|m| m["role"] == "tool").count();
+        (script, done)
+    });
+    let plan = if let Some((script, done)) = &review_script {
+        match scripted_step(Some(script), *done, last["content"].as_str()) {
+            Some(Plan::Answer(_)) | None => Plan::Answer("Nothing to save.".into()),
+            Some(step) => step,
+        }
+    } else if let Some(step) = scripted_step(first_user, done, last["content"].as_str()) {
         step
     } else if last["role"] == "tool" {
         plan(None, last["content"].as_str())

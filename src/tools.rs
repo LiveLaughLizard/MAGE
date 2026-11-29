@@ -72,6 +72,8 @@ pub struct ToolContext {
     pub session_id: String,
     /// Offer `remember` and `recall`.
     pub memory: bool,
+    /// The tools run for the background learning review, not the user's turn.
+    pub review: bool,
     /// Use language servers: diagnostics after edits, and the LSP tools.
     pub lsp: bool,
     /// How long to wait for a language server's diagnostics after an edit.
@@ -169,6 +171,9 @@ const READ_ONLY: &[&str] = &[
     "read_mcp_resource",
     "remember",
     "recall",
+    "forget",
+    "skill_manage",
+    "search_sessions",
 ];
 
 pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
@@ -342,13 +347,18 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     if ctx.lsp && crate::lsp::available(&ctx.cwd) {
         all.extend(crate::lsp::specs());
     }
-    if !ctx.skills.is_empty() {
+    all.push(crate::skills::manage_spec());
+    all.push(crate::recall::spec());
+    {
         let mut listing = String::from(
             "Load a skill: specialized instructions and resources for a task. Call it when the task matches a skill's \
              description, before starting the work. Available skills:\n",
         );
         for skill in ctx.skills.iter() {
             listing.push_str(&format!("- {}: {}\n", skill.name, skill.description));
+        }
+        if ctx.skills.is_empty() {
+            listing.push_str("(none yet; skill_manage creates them)\n");
         }
         all.push(spec(
             "skill",
@@ -460,6 +470,12 @@ pub fn title(name: &str, input: &Value) -> String {
         ),
         "remember" => format!("Remember: {}", arg("text")),
         "recall" => format!("Recall \"{}\"", arg("query")),
+        "forget" => format!("Forget #{}", input["id"]),
+        "skill_manage" => format!("Skill {}: {}", arg("action"), arg("name")),
+        "search_sessions" => match str_arg(input, "session") {
+            Some(id) => format!("Read session {id}"),
+            None => format!("Search sessions \"{}\"", arg("query")),
+        },
         "symbols" => format!("Symbols in {}", arg("path")),
         "find_symbol" => format!("Find symbol \"{}\"", arg("name")),
         "read_symbol" => format!("Read symbol {}", arg("name")),
@@ -594,7 +610,21 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                     )
                 })
         }
-        "remember" | "recall" => memory_tool(name, input, ctx),
+        "remember" | "recall" | "forget" => memory_tool(name, input, ctx),
+        "skill_manage" => {
+            let (input, ctx2) = (input.clone(), ctx.clone());
+            tokio::task::spawn_blocking(move || crate::skills::manage(&input, &ctx2))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r)
+        }
+        "search_sessions" => {
+            let (input, ctx2) = (input.clone(), ctx.clone());
+            tokio::task::spawn_blocking(move || crate::recall::tool(&input, &ctx2))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r)
+        }
         "symbols" | "find_symbol" | "read_symbol" => {
             let (name, input, cwd) = (name.to_owned(), input.clone(), ctx.cwd.clone());
             tokio::task::spawn_blocking(move || crate::code_index::tool(&name, &input, &cwd))
@@ -1274,10 +1304,19 @@ pub fn render_todos(todos: &[Todo]) -> String {
 
 async fn skill(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     let name = str_arg(input, "name").ok_or_else(|| anyhow::anyhow!("missing name"))?;
-    let skill = crate::skills::find(&ctx.skills, name).ok_or_else(|| {
-        let names: Vec<&str> = ctx.skills.iter().map(|s| s.name.as_str()).collect();
-        anyhow::anyhow!("no skill named '{name}'. Available: {}", names.join(", "))
-    })?;
+    // One written during this session isn't in the list yet.
+    let fresh;
+    let skill = match crate::skills::find(&ctx.skills, name) {
+        Some(skill) => skill,
+        None => {
+            fresh = crate::skills::find_writable(&ctx.cwd, name).ok_or_else(|| {
+                let names: Vec<&str> = ctx.skills.iter().map(|s| s.name.as_str()).collect();
+                anyhow::anyhow!("no skill named '{name}'. Available: {}", names.join(", "))
+            })?;
+            &fresh
+        }
+    };
+    crate::learn::skill_used(&skill.path, &skill.name);
     Ok(ToolOutput::ok(
         skill.load()?,
         ToolMeta {
@@ -1386,8 +1425,19 @@ fn memory_tool(name: &str, input: &Value, ctx: &ToolContext) -> anyhow::Result<T
                 .get("global")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            if let Some(id) = input.get("id").and_then(Value::as_i64) {
+                memories.revise(&project, id, text, true)?;
+                crate::learn::wrote_memory(&ctx.session_id);
+                return Ok(ToolOutput::ok(
+                    format!("Updated memory #{id}. The user can review it in the Memory panel."),
+                    ToolMeta {
+                        title: format!("Remember: {text}"),
+                        ..Default::default()
+                    },
+                ));
+            }
             let scope = if global { String::new() } else { project };
-            memories.add(
+            let id = memories.add(
                 &scope,
                 kind,
                 text,
@@ -1395,13 +1445,32 @@ fn memory_tool(name: &str, input: &Value, ctx: &ToolContext) -> anyhow::Result<T
                 &ctx.session_id,
                 true,
             )?;
+            crate::learn::wrote_memory(&ctx.session_id);
             Ok(ToolOutput::ok(
                 format!(
-                    "Saved ({kind}{}). The user can review it in the Memory panel.",
+                    "Saved as #{id} ({kind}{}). The user can review it in the Memory panel.",
                     if global { ", global" } else { "" }
                 ),
                 ToolMeta {
                     title: format!("Remember: {text}"),
+                    ..Default::default()
+                },
+            ))
+        }
+        "forget" => {
+            let id = input
+                .get("id")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| anyhow::anyhow!("missing id"))?;
+            let text = memories.get(id)?.map(|m| m.text).unwrap_or_default();
+            if !memories.forget(&project, id)? {
+                anyhow::bail!("no memory #{id} in this project");
+            }
+            crate::learn::wrote_memory(&ctx.session_id);
+            Ok(ToolOutput::ok(
+                format!("Forgot #{id}."),
+                ToolMeta {
+                    title: format!("Forget: {text}"),
                     ..Default::default()
                 },
             ))
@@ -1414,7 +1483,7 @@ fn memory_tool(name: &str, input: &Value, ctx: &ToolContext) -> anyhow::Result<T
             } else {
                 found
                     .iter()
-                    .map(|m| format!("- [{}] {}", m.kind, m.text))
+                    .map(|m| format!("- #{} [{}] {}", m.id, m.kind, m.text))
                     .collect::<Vec<_>>()
                     .join("\n")
             };
@@ -1508,10 +1577,10 @@ pub fn expand_file_mentions(prompt: &str, cwd: &Path) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn ctx(dir: &Path) -> ToolContext {
+    pub(crate) fn ctx(dir: &Path) -> ToolContext {
         ToolContext {
             cwd: dir.to_owned(),
             skills: Arc::new(vec![]),
@@ -1523,6 +1592,7 @@ mod tests {
             lsp: false,
             session_id: String::new(),
             memory: false,
+            review: false,
             lsp_wait: Duration::from_secs(3),
             web: Default::default(),
             trim_output: true,

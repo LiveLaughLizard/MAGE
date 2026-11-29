@@ -73,6 +73,15 @@ pub struct Config {
     pub subagent_max_steps: Option<u32>,
     /// Project memory: `remember`/`recall` and reminders before each turn (default true).
     pub memory: Option<bool>,
+    /// After a turn, a background review of the conversation saves memories and
+    /// creates or improves skills (default true).
+    pub learning: Option<bool>,
+    /// Review for memories after this many user turns without one saved (default 10).
+    pub learning_memory_turns: Option<u32>,
+    /// Review for skills after this many model requests without a skill written (default 10).
+    pub learning_skill_steps: Option<u32>,
+    /// Archive skills crack created when unused for this many days; 0 keeps them (default 30).
+    pub skill_archive_days: Option<u64>,
     /// Use language servers when installed (default true).
     pub lsp: Option<bool>,
     /// How long to wait for diagnostics after an edit, in milliseconds (default 3000).
@@ -282,6 +291,18 @@ impl Config {
         }
         if layer.memory.is_some() {
             self.memory = layer.memory;
+        }
+        if layer.learning.is_some() {
+            self.learning = layer.learning;
+        }
+        if layer.learning_memory_turns.is_some() {
+            self.learning_memory_turns = layer.learning_memory_turns;
+        }
+        if layer.learning_skill_steps.is_some() {
+            self.learning_skill_steps = layer.learning_skill_steps;
+        }
+        if layer.skill_archive_days.is_some() {
+            self.skill_archive_days = layer.skill_archive_days;
         }
         if layer.lsp.is_some() {
             self.lsp = layer.lsp;

@@ -192,6 +192,32 @@ impl Memories {
         Ok(())
     }
 
+    /// The model corrects or merges a memory of this project (or a global one): the
+    /// new text replaces the old and is flagged for review again.
+    pub fn revise(&self, project: &str, id: i64, text: &str, by_model: bool) -> anyhow::Result<()> {
+        let text = text.trim();
+        if text.is_empty() {
+            anyhow::bail!("a memory needs text");
+        }
+        let changed = self.db().execute(
+            "UPDATE memories SET text = ?3, updated = ?4, reviewed = ?5
+             WHERE id = ?1 AND (project = ?2 OR project = '')",
+            params![id, project, text, now(), !by_model as i64],
+        )?;
+        if changed == 0 {
+            anyhow::bail!("no memory #{id} in this project");
+        }
+        Ok(())
+    }
+
+    /// Deletes a memory of this project (or a global one); false when there's none.
+    pub fn forget(&self, project: &str, id: i64) -> anyhow::Result<bool> {
+        Ok(self.db().execute(
+            "DELETE FROM memories WHERE id = ?1 AND (project = ?2 OR project = '')",
+            params![id, project],
+        )? > 0)
+    }
+
     #[allow(dead_code)] // In-place edits; the panel edits by re-saving.
     pub fn update_text(&self, id: i64, text: &str) -> anyhow::Result<()> {
         self.db().execute(
@@ -282,7 +308,7 @@ pub fn reminder(memories: &[Memory]) -> Option<String> {
         "<memory>\nThings you saved about this project in earlier sessions (verify before relying on details that may have changed):\n",
     );
     for m in memories {
-        out.push_str(&format!("- [{}] {}\n", m.kind, m.text));
+        out.push_str(&format!("- #{} [{}] {}\n", m.id, m.kind, m.text));
     }
     out.push_str("</memory>");
     Some(out)
@@ -296,13 +322,17 @@ pub fn specs() -> Vec<crate::providers::ToolSpec> {
             description: "Save a fact for future sessions in this project: a user preference or correction, how the \
                 project works, a decision and why, or a gotcha that cost time. Save what would help a future session; \
                 not things already in AGENTS.md or obvious from the code, and never secrets. Keep it to one or two \
-                sentences. The user can review and delete memories."
+                sentences, written as a fact rather than a note to yourself. To correct an existing memory, or merge \
+                several into one, pass the id of the one to keep (memories show as #id) with the new text, and \
+                forget the rest. Reusable procedures belong in skills, not memories. The user can review and \
+                delete memories."
                 .into(),
             schema: json!({"type": "object", "properties": {
                 "text": {"type": "string", "description": "The fact, self-contained."},
                 "kind": {"type": "string", "enum": KINDS},
                 "reason": {"type": "string", "description": "Why it's worth remembering."},
-                "global": {"type": "boolean", "description": "A personal preference that applies in every project."}
+                "global": {"type": "boolean", "description": "A personal preference that applies in every project."},
+                "id": {"type": "integer", "description": "Replace this memory's text instead of adding a new one."}
             }, "required": ["text", "kind"]}),
         },
         crate::providers::ToolSpec {
@@ -311,6 +341,15 @@ pub fn specs() -> Vec<crate::providers::ToolSpec> {
                 automatically at the start of each request)."
                 .into(),
             schema: json!({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}),
+        },
+        crate::providers::ToolSpec {
+            name: "forget".into(),
+            description: "Delete a memory (by its #id) that turned out wrong, out of date or merged into another."
+                .into(),
+            schema: json!({"type": "object", "properties": {
+                "id": {"type": "integer"},
+                "reason": {"type": "string", "description": "Why it should go."}
+            }, "required": ["id"]}),
         },
     ]
 }
@@ -400,7 +439,12 @@ mod tests {
                 .unwrap()
                 .contains("## Preference\n\n- Use tabs in Makefiles. (pinned)")
         );
-        m.delete(a).unwrap();
+        // The model revises: flagged for review again; never another project's.
+        m.revise("/proj/a", a, "Makefiles use tabs.", true).unwrap();
+        assert!(!m.get(a).unwrap().unwrap().reviewed);
+        assert!(m.revise("/proj/b", a, "nope", true).is_err());
+        assert!(!m.forget("/proj/b", a).unwrap());
+        assert!(m.forget("/proj/a", a).unwrap());
         assert!(m.search("/proj/a", "makefiles", 5).unwrap().is_empty());
         let _ = std::fs::remove_file(path);
     }

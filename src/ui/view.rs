@@ -157,6 +157,11 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
         "Commit: the model drafts a message from the diff, you approve",
         &[],
     ),
+    (
+        "learn",
+        "Learn: turn what this session worked out into a skill: /learn [what to keep]",
+        &["skillify"],
+    ),
     ("undo", "Undo the last turn: conversation and files", &[]),
     ("redo", "Redo what undo took back", &[]),
     (
@@ -244,6 +249,8 @@ pub struct CrackView {
     pub(super) pending_install: Option<(String, String)>,
     /// The memory the action picker is about.
     pub(super) memory_target: Option<i64>,
+    /// The learned skill (its SKILL.md) whose actions are open in the Memory panel.
+    pub(super) skill_target: Option<std::path::PathBuf>,
     pub(super) extension_target: Option<String>,
     pub(super) plugin_approval: Option<super::extensions::PluginApproval>,
     /// Sessions whose last turn crack didn't finish: (id, title).
@@ -354,6 +361,7 @@ impl CrackView {
             git: None,
             pending_install: None,
             memory_target: None,
+            skill_target: None,
             extension_target: None,
             plugin_approval: None,
             interrupted: Vec::new(),
@@ -935,6 +943,13 @@ impl CrackView {
                     self.start_turn("/commit".into(), cx);
                 }
             }
+            Some("learn") => {
+                if self.running.is_some() {
+                    self.show_toast("Wait for the reply to finish first.", true, cx);
+                } else {
+                    self.start_turn(format!("/learn {args}").trim_end().to_owned(), cx);
+                }
+            }
             Some("undo") => self.undo(window, cx),
             Some("redo") => self.redo(cx),
             Some("diff") => self.show_session_diff(cx),
@@ -1053,6 +1068,8 @@ impl CrackView {
             self.show_toast("This is a subagent's transcript, so it's read-only. Open a new tab (ctrl-x t) to keep working.", true, cx);
             return;
         }
+        // Skills crack learned since the last turn are on offer from this one.
+        self.ws.refresh_skills();
         // The model may have been picked before discovery finished.
         let config = match self.ws.turn_config(&self.selection) {
             Ok(mut config) => {
@@ -1428,7 +1445,7 @@ impl CrackView {
                 self.close_picker(window, cx);
                 return;
             }
-            PickerEvent::Delete(id) if id.starts_with("mem:") => {
+            PickerEvent::Delete(id) if id.starts_with("mem:") || id.starts_with("skill:") => {
                 self.delete_memory(id, cx);
                 return;
             }
@@ -1730,8 +1747,8 @@ impl CrackView {
             "settings" => "System",
             "models" | "effort" | "agents" | "connect" => "Agent",
             "skills" | "init" | "reload" | "cd" | "compact" | "undo" | "redo" | "diff"
-            | "trust-hooks" | "commit" | "memory" | "remember" | "export-memory" | "usage"
-            | "extensions" | "plugin" | "export" => "Session",
+            | "trust-hooks" | "commit" | "learn" | "memory" | "remember" | "export-memory"
+            | "usage" | "extensions" | "plugin" | "export" => "Session",
             "yolo" | "accept-edits" | "review" | "normal" | "sandbox" | "sandbox-network" => {
                 "Safety"
             }

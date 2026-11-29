@@ -141,6 +141,14 @@ pub struct SystemPrompt<'a> {
     pub skills: &'a [Skill],
 }
 
+/// How crack gets better at a project over time.
+const LEARNING_PROMPT: &str = "\n# Learning\n\
+You keep what you learn for later sessions. Facts (the user's preferences and corrections, how the \
+project works, decisions, gotchas) go in memories with `remember`. Procedures go in skills: when you \
+work out a non-trivial workflow that will come up again, record it with `skill_manage`, and when a \
+skill you loaded was wrong or missing steps, patch it before you finish. `search_sessions` finds how \
+something was done in earlier sessions.\n";
+
 impl SystemPrompt<'_> {
     pub fn render(&self) -> String {
         let mut out = String::from(BASE_PROMPT);
@@ -182,6 +190,8 @@ impl SystemPrompt<'_> {
             }
             out.push_str("</available_skills>\n");
         }
+
+        out.push_str(LEARNING_PROMPT);
 
         for instruction in self.instructions {
             out.push_str(&format!(

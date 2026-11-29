@@ -19,6 +19,7 @@ mod git;
 mod headless;
 mod highlight;
 mod hooks;
+mod learn;
 mod logging;
 mod lsp;
 mod mcp;
@@ -28,6 +29,7 @@ mod plugins;
 mod policy;
 mod procs;
 mod providers;
+mod recall;
 mod recovery;
 mod review;
 mod rg;
@@ -73,6 +75,8 @@ enum Mode {
         /// Image files to attach to the prompt.
         images: Vec<std::path::PathBuf>,
         host_permissions: bool,
+        /// Review the run for memories and skills before exiting (`--learn`).
+        learn: bool,
     },
     Models {
         common: Common,
@@ -256,6 +260,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                         .usage("Output format")
                         .default_str("text"),
                     Flag::int("max-steps").usage("Stop after this many model requests"),
+                    Flag::bool("learn").usage("Before exiting, review the run for memories and skills worth keeping (as the window does)"),
                     Flag::string("image").usage("Attach image files to the prompt (comma-separated: a.png,b.jpg)"),
                     Flag::string("log").usage("Also print crack's log to stderr at this level: error, warn, info, debug or trace"),
                     Flag::string("max-cost").usage("Stop the run once it has cost this many dollars (e.g. 0.50)"),
@@ -339,6 +344,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                                 .map(|v| v.split(',').filter(|s| !s.trim().is_empty()).map(|s| s.trim().into()).collect())
                                 .unwrap_or_default(),
                             host_permissions,
+                            learn: ctx.flag_bool_or("learn", false),
                         },
                     );
                     Ok(())
@@ -570,7 +576,18 @@ fn main() {
     }
     let mode = Arc::new(Mutex::new(None));
     let cli = build_cli(mode.clone());
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // flag_rs reads the word after a yes/no flag as its value (`--learn "fix it"` would
+    // take the prompt), so a bare one is spelled out.
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .map(|a| {
+            if a == "--learn" {
+                "--learn=true".into()
+            } else {
+                a
+            }
+        })
+        .collect();
     if let Err(error) = cli.execute(args) {
         eprintln!("Error: {error}");
         std::process::exit(2);
@@ -642,6 +659,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             log: _,
             images,
             host_permissions,
+            learn,
         } => {
             if let Some(on) = sandbox {
                 policy::override_sandbox(on);
@@ -669,6 +687,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                     session: common.session,
                     images,
                     host_permissions,
+                    learn,
                 },
             )
         }

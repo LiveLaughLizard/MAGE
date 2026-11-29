@@ -418,3 +418,62 @@ command = "echo 'no deleting in tests' >&2; exit 2"
     );
     let _ = Path::new(&log);
 }
+
+#[test]
+fn the_learning_review_saves_skills_and_memories_with_the_same_prefix() {
+    let env = Env::new("learn");
+    // Due after one turn and one request.
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        "learning_memory_turns = 1\nlearning_skill_steps = 1\n",
+    )
+    .unwrap();
+    let skill =
+        "---\nname: list-files\ndescription: Look at a project's files first.\n---\n1. Run list.\n";
+    let review = json!([
+        ["skill_manage", {"action": "create", "name": "list-files", "content": skill, "reason": "how to look around"}],
+        ["remember", {"text": "This project is a scratch test.", "kind": "project"}],
+        ["bash", {"command": "echo escaped"}],
+        ["skill_manage", {"action": "delete", "name": "list-files"}]
+    ]);
+    let prompt = format!("{}\nreview: {review}", steps(json!([["list", {}]])));
+    let events = env.run(&prompt, &["--learn"]);
+
+    // The skill exists and the notice says what was learned, after the turn was done.
+    let path = env.project.join(".crack/skills/list-files/SKILL.md");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), skill);
+    let done = events
+        .iter()
+        .position(|e| e["type"] == "done")
+        .expect("done");
+    let notice = events
+        .iter()
+        .position(|e| {
+            e["type"] == "notice"
+                && e["text"].as_str().is_some_and(|t| {
+                    t.contains("created the skill list-files") && t.contains("saved a memory")
+                })
+        })
+        .unwrap_or_else(|| panic!("no learning notice in {events:#?}"));
+    assert!(notice > done);
+
+    let requests: Vec<Value> = env
+        .requests()
+        .iter()
+        .filter_map(|r| serde_json::from_str(r).ok())
+        .collect();
+    let first_review = requests
+        .iter()
+        .position(|r| r.to_string().contains("<learning_review>"))
+        .expect("a review request");
+    let (turn, review) = (&requests[first_review - 1], &requests[first_review]);
+    // The same system prompt and tools as the turn, so the prompt cache holds.
+    assert_eq!(turn["tools"], review["tools"]);
+    assert_eq!(turn["messages"][0], review["messages"][0]);
+    let last = requests.last().unwrap().to_string();
+    // Other tools and deletes are refused.
+    assert!(last.contains("The review may only use"), "{last}");
+    assert!(last.contains("doesn't delete skills"), "{last}");
+    assert!(!last.contains("escaped\\n"), "bash ran in the review");
+    assert!(path.is_file(), "the review deleted a skill");
+}
