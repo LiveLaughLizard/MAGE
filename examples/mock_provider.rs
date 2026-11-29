@@ -82,6 +82,15 @@ async fn handle(socket: &mut tokio::net::TcpStream) -> anyhow::Result<()> {
     };
     if head
         .to_ascii_lowercase()
+        .contains("authorization: bearer key-wrong")
+    {
+        socket
+            .write_all(refuse("401 Unauthorized", "invalid api key: key-wrong").as_bytes())
+            .await?;
+        return Ok(());
+    }
+    if head
+        .to_ascii_lowercase()
         .contains("authorization: bearer key-a")
     {
         socket

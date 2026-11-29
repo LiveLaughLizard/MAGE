@@ -55,6 +55,10 @@ impl McpServerConfig {
 
 /// Expands `${VAR}` and `${VAR:-default}` from the environment.
 fn expand(value: &str) -> String {
+    // A whole value can name a password manager's entry.
+    if crate::secrets::is_reference(value) {
+        return crate::secrets::resolve(value);
+    }
     let mut out = String::new();
     let mut rest = value;
     while let Some(start) = rest.find("${") {

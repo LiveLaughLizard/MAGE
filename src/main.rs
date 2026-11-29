@@ -53,6 +53,7 @@ mod rg;
 mod runtime;
 mod sandbox;
 mod schedule;
+mod secrets;
 mod session;
 mod skills;
 mod state;

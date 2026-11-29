@@ -106,6 +106,7 @@ fn choose_from(
                     .find_map(|v| std::env::var(v).ok())
             })
             .or_else(|| backend.env.iter().find_map(|v| std::env::var(v).ok()))
+            .map(|k| crate::secrets::resolve(&k))
             .filter(|k| !k.trim().is_empty())
     };
     if let Some(chosen) = chosen.filter(|m| !m.is_empty()) {

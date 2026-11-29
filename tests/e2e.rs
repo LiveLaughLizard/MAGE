@@ -1355,3 +1355,43 @@ fn mercurial_projects_get_the_hg_tools() {
     let tools = env.requests()[0].clone();
     assert!(tools.contains("hg_commit") && !tools.contains("git_status"));
 }
+
+#[test]
+fn keys_can_come_from_a_password_manager() {
+    let env = Env::new("secrets");
+    let bin = env.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    // A stand-in `pass` holding a key the mock refuses by name.
+    let fake = bin.join("pass");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\n[ \"$2\" = ai/key ] && printf 'key-wrong\\nlogin: me\\n'\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        "[provider.custom]\napi_key = \"pass://ai/key\"\nauth = \"bearer\"\n",
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = env
+        .command(&steps(json!([["list", {}]])), &[])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(
+        text.contains("invalid api key: key-wrong"),
+        "the key came from pass: {text}"
+    );
+}

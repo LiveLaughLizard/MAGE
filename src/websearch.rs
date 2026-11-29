@@ -36,11 +36,14 @@ impl Settings {
         #[cfg(feature = "china")]
         let zai_key = {
             let zai = crate::providers::registry::provider_config(config, "zai");
-            zai.api_key.filter(|k| !k.is_empty()).or_else(|| {
-                zai.api_key_env
-                    .iter()
-                    .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
-            })
+            zai.api_key
+                .map(|k| crate::secrets::resolve(&k))
+                .filter(|k| !k.is_empty())
+                .or_else(|| {
+                    zai.api_key_env
+                        .iter()
+                        .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
+                })
         };
         #[cfg(not(feature = "china"))]
         let zai_key = None;

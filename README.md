@@ -629,6 +629,29 @@ prompt, tools and history, asking for a one-word reply) every 4½ minutes, for u
 that many minutes. Each costs a cached read of the history plus a few tokens, and shows
 in `/usage`. Off by default.
 
+## Keys in a password manager
+
+Anywhere crack takes a key (a provider's `api_key` or `api_keys`, a key variable, an MCP
+server's `env` and `headers`, the image and video services), you can name where the
+secret lives instead of writing it down:
+
+```toml
+[provider.anthropic]
+api_key = "op://Work/Anthropic/credential"      # 1Password (op read)
+
+[provider.openai]
+api_key = "bw://OpenAI"                          # Bitwarden: the password, or bw://Item/field
+
+[mcp.github]
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "pass://dev/github" }   # pass: the first line
+
+[provider.zai]
+api_key = "keyring://zai/me"                     # secret-tool, or the macOS keychain
+```
+
+Each is fetched the first time it's needed (the manager may ask you to unlock it) and
+kept in memory for the rest of the run; nothing is written to disk.
+
 ## Fallback models and several keys
 
 When a request fails for good (after its retries: an outage, overload, a quota, a bad

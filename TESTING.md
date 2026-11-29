@@ -124,6 +124,10 @@ and how it feels to use.
   the mock's Sora shape end to end; a clip playing in the window (frames advancing,
   pause label), its poster frame, and the frame sent to the model.
 
+- [ ] **Password managers for real**: 1Password (`op`, with its desktop-app unlock),
+  Bitwarden (`bw` with a session), `pass` with gpg-agent, `secret-tool`, the macOS
+  keychain. Checked with a stand-in `pass` end to end.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

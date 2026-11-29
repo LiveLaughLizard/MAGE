@@ -498,7 +498,9 @@ fn key_from(config: &ProviderConfig) -> Option<String> {
 /// Every key the provider has: `api_key`, `api_keys`, then each `api_key_env` that's set.
 fn keys_from(config: &ProviderConfig) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
+    // A key can name a password manager's entry (`op://…`, `pass://…`).
     let mut add = |key: String| {
+        let key = crate::secrets::resolve(&key);
         if !key.trim().is_empty() && !keys.contains(&key) {
             keys.push(key);
         }
