@@ -76,6 +76,7 @@ test *args:
 check:
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
+    cargo clippy -p autokan --all-targets -- -D warnings
     cargo clippy -p autokan --no-default-features --all-targets -- -D warnings
     cargo test -p autokan --no-default-features
     cargo clippy --all-targets --no-default-features --features cloud -- -D warnings
