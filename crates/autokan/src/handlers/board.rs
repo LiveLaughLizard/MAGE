@@ -1,11 +1,11 @@
 //! Board page, columns, labels and board settings.
 use super::{redirect, REFRESH};
 use crate::auth::User;
-use crate::db::{query, query_as};
-use crate::error::{bad, AppError, Res};
+use crate::db::query_as;
+use crate::error::Res;
 use crate::llm;
-use crate::ops::{self, clean_name, BoardData, Card};
-use crate::perm::{board_access, project_access, require, Access};
+use crate::ops::{self, BoardData, Card};
+use crate::perm::{board_access, require, Access};
 use crate::sync;
 use crate::views::{
     avatar, crumbs, label_badge, label_class, page, panel, target_select, LABEL_COLORS,
@@ -32,8 +32,7 @@ pub async fn create_board(
     Path(pid): Path<i64>,
     Form(f): Form<NameForm>,
 ) -> Res<Response> {
-    require(project_access(&state.db, &user, pid).await?.manage)?;
-    let id = ops::create_board(&state.db, pid, &f.name).await?;
+    let id = crate::actions::boards::create_board(&state.db, &user, pid, &f.name).await?;
     Ok(redirect(format!("/boards/{id}")))
 }
 
@@ -217,9 +216,7 @@ pub async fn create_column(
     Path(id): Path<i64>,
     Form(f): Form<NameForm>,
 ) -> Res<Response> {
-    require(board_access(&state.db, &user, id).await?.manage)?;
-    ops::create_column(&state.db, id, &f.name).await?;
-    state.sync.poke(id);
+    crate::actions::boards::create_column(&state, &user, id, &f.name).await?;
     Ok(REFRESH.into_response())
 }
 
@@ -235,14 +232,12 @@ pub async fn order_columns(
     Path(id): Path<i64>,
     Form(f): Form<OrderForm>,
 ) -> Res<Response> {
-    require(board_access(&state.db, &user, id).await?.manage)?;
     let ids: Vec<i64> = f
         .ids
         .split(',')
         .filter_map(|s| s.trim().parse().ok())
         .collect();
-    ops::set_column_order(&state.db, id, &ids).await?;
-    state.sync.poke(id);
+    crate::actions::boards::order_columns(&state, &user, id, &ids).await?;
     Ok(REFRESH.into_response())
 }
 
@@ -303,18 +298,15 @@ pub async fn update_column(
     Path(id): Path<i64>,
     Form(f): Form<ColumnForm>,
 ) -> Res<Response> {
-    let col = ops::get_column(&state.db, id).await?;
-    require(board_access(&state.db, &user, col.board_id).await?.manage)?;
-    let (service_id, model) = llm::parse_target(&state.db, &f.agent_target).await?;
-    query("UPDATE columns SET name = ?, agent_prompt = ?, agent_service_id = ?, agent_model = ? WHERE id = ?")
-        .bind(clean_name(&f.name, "Column name")?)
-        .bind(f.agent_prompt.trim())
-        .bind(service_id)
-        .bind(model)
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    state.sync.poke(col.board_id);
+    crate::actions::boards::update_column(
+        &state,
+        &user,
+        id,
+        &f.name,
+        &f.agent_prompt,
+        &f.agent_target,
+    )
+    .await?;
     Ok(REFRESH_CLOSE.into_response())
 }
 
@@ -323,10 +315,7 @@ pub async fn delete_column(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    let col = ops::get_column(&state.db, id).await?;
-    require(board_access(&state.db, &user, col.board_id).await?.manage)?;
-    ops::delete_column(&state.db, id).await?;
-    state.sync.poke(col.board_id);
+    crate::actions::boards::delete_column(&state, &user, id).await?;
     Ok(REFRESH_CLOSE.into_response())
 }
 
@@ -480,37 +469,13 @@ pub struct SettingsForm {
     agent_system_prompt: String,
 }
 
-pub fn check_base_url(url: &str) -> Res<()> {
-    if url.is_empty() || url.starts_with("http://") || url.starts_with("https://") {
-        Ok(())
-    } else {
-        Err(bad("Base URL must start with http:// or https://"))
-    }
-}
-
 pub async fn save_settings(
     State(state): State<AppState>,
     user: User,
     Path(id): Path<i64>,
     Form(f): Form<SettingsForm>,
 ) -> Res<Response> {
-    let access = board_access(&state.db, &user, id).await?;
-    require(access.manage)?;
-    query("UPDATE boards SET name = ?, agent_system_prompt = ? WHERE id = ?")
-        .bind(
-            ops::unique_name(
-                &state.db,
-                ops::Named::Board {
-                    project_id: access.project_id,
-                },
-                &f.name,
-                Some(id),
-            )
-            .await?,
-        )
-        .bind(f.agent_system_prompt.trim())
-        .bind(id)
-        .execute(&state.db)
+    crate::actions::boards::save_settings(&state.db, &user, id, &f.name, &f.agent_system_prompt)
         .await?;
     Ok(redirect(format!("/boards/{id}/settings")))
 }
@@ -520,10 +485,8 @@ pub async fn delete_board(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    let access = board_access(&state.db, &user, id).await?;
-    require(access.manage)?;
-    ops::delete_board(&state.db, id).await?;
-    Ok(redirect(format!("/projects/{}", access.project_id)))
+    let project = crate::actions::boards::delete_board(&state.db, &user, id).await?;
+    Ok(redirect(format!("/projects/{project}")))
 }
 
 #[derive(Deserialize)]
@@ -538,16 +501,7 @@ pub async fn create_label(
     Path(id): Path<i64>,
     Form(f): Form<LabelForm>,
 ) -> Res<Response> {
-    require(board_access(&state.db, &user, id).await?.manage)?;
-    if !LABEL_COLORS.iter().any(|(c, _)| *c == f.color) {
-        return Err(bad("Unknown label colour"));
-    }
-    query("INSERT INTO labels (board_id, name, color) VALUES (?, ?, ?)")
-        .bind(id)
-        .bind(clean_name(&f.name, "Label name")?)
-        .bind(&f.color)
-        .execute(&state.db)
-        .await?;
+    crate::actions::boards::create_label(&state.db, &user, id, &f.name, &f.color).await?;
     Ok(redirect(format!("/boards/{id}/settings")))
 }
 
@@ -556,13 +510,7 @@ pub async fn delete_label(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    let (board_id,): (i64,) = query_as("SELECT board_id FROM labels WHERE id = ?")
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    require(board_access(&state.db, &user, board_id).await?.manage)?;
-    ops::delete_label(&state.db, id).await?;
+    let board_id = crate::actions::boards::delete_label(&state.db, &user, id).await?;
     Ok(redirect(format!("/boards/{board_id}/settings")))
 }
 
@@ -579,51 +527,12 @@ pub async fn link_sync(
     Path(id): Path<i64>,
     Form(f): Form<HashMap<String, String>>,
 ) -> Res<Response> {
-    // Linking stores a token and makes the server call an address of the admin's choosing, so it
-    // is reserved for team admins rather than everyone who can manage the board.
-    require(board_access(&state.db, &user, id).await?.team_admin)?;
-    let field = |k: &str| f.get(k).map(|s| s.trim().to_string()).unwrap_or_default();
-    let (provider, base_url, token) = (
-        field("provider"),
-        field("base_url").trim_end_matches('/').to_string(),
-        field("token"),
-    );
-    if !sync::PROVIDERS.iter().any(|p| p.0 == provider) {
-        return Err(bad("Unknown service"));
-    }
-    check_base_url(&base_url)?;
-    if token.is_empty() {
-        return Ok(sync_back(id, "error", "An access token is required"));
-    }
-    let target = match sync::resolve_target(&state, &provider, &base_url, &token, &f).await {
-        Ok(t) => t,
-        Err(e) => return Ok(sync_back(id, "error", &e)),
-    };
-    for sql in [
-        "DELETE FROM sync_cards WHERE board_id = ?",
-        "DELETE FROM sync_columns WHERE board_id = ?",
-        "DELETE FROM board_sync WHERE board_id = ?",
-    ] {
-        query(sql).bind(id).execute(&state.db).await?;
-    }
-    query("INSERT INTO board_sync (board_id, provider, base_url, token, target, user_id, enabled) VALUES (?, ?, ?, ?, ?, ?, 1)")
-        .bind(id)
-        .bind(&provider)
-        .bind(&base_url)
-        .bind(&token)
-        .bind(&target)
-        .bind(user.id)
-        .execute(&state.db)
-        .await?;
-    tracing::warn!("board {id} linked to {provider} by {}", user.username);
-    Ok(match sync::sync_board(&state, id).await {
-        Ok(s) => sync_back(id, "msg", &format!("Linked. {}", s.describe())),
-        Err(e) => sync_back(
-            id,
-            "error",
-            &format!("Linked, but the first sync failed: {e}"),
-        ),
-    })
+    Ok(
+        match crate::actions::boards::link_sync(&state, &user, id, &f).await? {
+            Ok(message) => sync_back(id, "msg", &message),
+            Err(message) => sync_back(id, "error", &message),
+        },
+    )
 }
 
 pub async fn sync_now(
@@ -631,11 +540,12 @@ pub async fn sync_now(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    require(board_access(&state.db, &user, id).await?.manage)?;
-    Ok(match sync::sync_board(&state, id).await {
-        Ok(s) => sync_back(id, "msg", &s.describe()),
-        Err(e) => sync_back(id, "error", &format!("Sync failed: {e}")),
-    })
+    Ok(
+        match crate::actions::boards::sync_now(&state, &user, id).await? {
+            Ok(message) => sync_back(id, "msg", &message),
+            Err(message) => sync_back(id, "error", &message),
+        },
+    )
 }
 
 pub async fn unlink_sync(
@@ -643,14 +553,7 @@ pub async fn unlink_sync(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    require(board_access(&state.db, &user, id).await?.team_admin)?;
-    for sql in [
-        "DELETE FROM sync_cards WHERE board_id = ?",
-        "DELETE FROM sync_columns WHERE board_id = ?",
-        "DELETE FROM board_sync WHERE board_id = ?",
-    ] {
-        query(sql).bind(id).execute(&state.db).await?;
-    }
+    crate::actions::boards::unlink_sync(&state.db, &user, id).await?;
     Ok(sync_back(
         id,
         "msg",

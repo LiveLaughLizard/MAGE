@@ -67,6 +67,15 @@ const CARD_SELECT: &str = "SELECT c.id, c.board_id, c.column_id, c.title, c.desc
     u.display_name AS author, (SELECT COUNT(*) FROM comments m WHERE m.card_id = c.id) AS comment_count \
     FROM cards c LEFT JOIN users u ON u.id = c.created_by";
 
+/// A service's address: empty (its default) or an http(s) URL.
+pub fn check_base_url(url: &str) -> Res<()> {
+    if url.is_empty() || url.starts_with("http://") || url.starts_with("https://") {
+        Ok(())
+    } else {
+        Err(bad("Base URL must start with http:// or https://"))
+    }
+}
+
 pub fn clean_name(s: &str, what: &str) -> Res<String> {
     let s = s.trim();
     if s.is_empty() {

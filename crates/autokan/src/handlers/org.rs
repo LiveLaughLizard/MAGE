@@ -1,11 +1,10 @@
 //! Home, teams and projects.
 use super::{redirect, user_options};
 use crate::auth::User;
-use crate::db::{query, query_as};
-use crate::error::{bad, AppError, Res};
+use crate::db::query_as;
+use crate::error::Res;
 use crate::llm;
-use crate::ops::{unique_name, Named};
-use crate::perm::{project_access, require, team_access};
+use crate::perm::{project_access, team_access};
 use crate::views::{crumbs, icon, kind_tag, page, panel, target_select};
 use crate::AppState;
 use axum::extract::{Path, State};
@@ -21,7 +20,21 @@ pub struct NameForm {
     description: String,
 }
 
-pub async fn home(State(state): State<AppState>, user: User) -> Res<Markup> {
+pub async fn home(
+    State(state): State<AppState>,
+    user: User,
+    jar: axum_extra::extract::cookie::CookieJar,
+) -> Res<Response> {
+    // Signed in to finish signing crack in: back to that.
+    if let Some(back) = crate::api::resume_native(&jar) {
+        return Ok(axum::response::IntoResponse::into_response(back));
+    }
+    Ok(axum::response::IntoResponse::into_response(
+        home_page(&state, &user).await?,
+    ))
+}
+
+async fn home_page(state: &AppState, user: &User) -> Res<Markup> {
     let teams: Vec<(i64, String)> = if user.has("teams.manage") {
         query_as("SELECT id, name FROM teams ORDER BY name")
             .fetch_all(&state.db)
@@ -44,7 +57,7 @@ pub async fn home(State(state): State<AppState>, user: User) -> Res<Markup> {
         rows.iter().find(|r| r.0 == team).map(|r| r.1).unwrap_or(0)
     };
     Ok(page(
-        Some(&user),
+        Some(user),
         "Teams",
         false,
         html! {
@@ -109,20 +122,7 @@ pub async fn create_team(
     user: User,
     Form(f): Form<NameForm>,
 ) -> Res<Response> {
-    require(user.has("teams.create"))?;
-    let id = query("INSERT INTO teams (name, created_at) VALUES (?, ?)")
-        .bind(unique_name(&state.db, Named::Team, &f.name, None).await?)
-        .bind(crate::db::now())
-        .insert(&state.db)
-        .await?;
-    // A creator who cannot already manage every team becomes this team's first admin.
-    if !user.has("teams.manage") {
-        query("INSERT INTO team_members (team_id, user_id, role) VALUES (?, ?, 'admin')")
-            .bind(id)
-            .bind(user.id)
-            .execute(&state.db)
-            .await?;
-    }
+    let id = crate::actions::org::create_team(&state.db, &user, &f.name).await?;
     Ok(redirect(format!("/teams/{id}")))
 }
 
@@ -286,12 +286,7 @@ pub async fn rename_team(
     Path(id): Path<i64>,
     Form(f): Form<NameForm>,
 ) -> Res<Response> {
-    require(team_access(&state.db, &user, id).await?.admin)?;
-    query("UPDATE teams SET name = ? WHERE id = ?")
-        .bind(unique_name(&state.db, Named::Team, &f.name, Some(id)).await?)
-        .bind(id)
-        .execute(&state.db)
-        .await?;
+    crate::actions::org::rename_team(&state.db, &user, id, &f.name).await?;
     Ok(redirect(format!("/teams/{id}")))
 }
 
@@ -300,8 +295,7 @@ pub async fn delete_team(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    require(team_access(&state.db, &user, id).await?.admin)?;
-    crate::ops::delete_team(&state.db, id).await?;
+    crate::actions::org::delete_team(&state.db, &user, id).await?;
     Ok(redirect("/"))
 }
 
@@ -317,32 +311,7 @@ pub async fn set_team_member(
     Path(id): Path<i64>,
     Form(f): Form<TeamMemberForm>,
 ) -> Res<Response> {
-    require(team_access(&state.db, &user, id).await?.admin)?;
-    if f.role != "admin" && f.role != "member" {
-        return Err(bad("Unknown team role"));
-    }
-    // Update-or-insert without vendor upsert syntax.
-    let existing: Option<(i64,)> =
-        query_as("SELECT user_id FROM team_members WHERE team_id = ? AND user_id = ?")
-            .bind(id)
-            .bind(f.user_id)
-            .fetch_optional(&state.db)
-            .await?;
-    if existing.is_some() {
-        query("UPDATE team_members SET role = ? WHERE team_id = ? AND user_id = ?")
-            .bind(&f.role)
-            .bind(id)
-            .bind(f.user_id)
-            .execute(&state.db)
-            .await?;
-    } else {
-        query("INSERT INTO team_members (team_id, user_id, role) VALUES (?, ?, ?)")
-            .bind(id)
-            .bind(f.user_id)
-            .bind(&f.role)
-            .execute(&state.db)
-            .await?;
-    }
+    crate::actions::org::set_team_member(&state.db, &user, id, f.user_id, &f.role).await?;
     Ok(redirect(format!("/teams/{id}")))
 }
 
@@ -351,17 +320,7 @@ pub async fn remove_team_member(
     user: User,
     Path((id, uid)): Path<(i64, i64)>,
 ) -> Res<Response> {
-    require(team_access(&state.db, &user, id).await?.admin)?;
-    query("DELETE FROM project_members WHERE user_id = ? AND project_id IN (SELECT id FROM projects WHERE team_id = ?)")
-        .bind(uid)
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    query("DELETE FROM team_members WHERE team_id = ? AND user_id = ?")
-        .bind(id)
-        .bind(uid)
-        .execute(&state.db)
-        .await?;
+    crate::actions::org::remove_team_member(&state.db, &user, id, uid).await?;
     Ok(redirect(format!("/teams/{id}")))
 }
 
@@ -371,13 +330,7 @@ pub async fn create_project(
     Path(id): Path<i64>,
     Form(f): Form<NameForm>,
 ) -> Res<Response> {
-    require(team_access(&state.db, &user, id).await?.admin)?;
-    let pid = query("INSERT INTO projects (team_id, name, created_at) VALUES (?, ?, ?)")
-        .bind(id)
-        .bind(unique_name(&state.db, Named::Project { team_id: id }, &f.name, None).await?)
-        .bind(crate::db::now())
-        .insert(&state.db)
-        .await?;
+    let pid = crate::actions::org::create_project(&state.db, &user, id, &f.name).await?;
     Ok(redirect(format!("/projects/{pid}")))
 }
 
@@ -595,24 +548,7 @@ pub async fn update_project(
     Path(id): Path<i64>,
     Form(f): Form<NameForm>,
 ) -> Res<Response> {
-    let access = project_access(&state.db, &user, id).await?;
-    require(access.team_admin)?;
-    query("UPDATE projects SET name = ?, description = ? WHERE id = ?")
-        .bind(
-            unique_name(
-                &state.db,
-                Named::Project {
-                    team_id: access.team_id,
-                },
-                &f.name,
-                Some(id),
-            )
-            .await?,
-        )
-        .bind(f.description.trim())
-        .bind(id)
-        .execute(&state.db)
-        .await?;
+    crate::actions::org::update_project(&state.db, &user, id, &f.name, &f.description).await?;
     Ok(redirect(format!("/projects/{id}")))
 }
 
@@ -621,10 +557,8 @@ pub async fn delete_project(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    let access = project_access(&state.db, &user, id).await?;
-    require(access.team_admin)?;
-    crate::ops::delete_project(&state.db, id).await?;
-    Ok(redirect(format!("/teams/{}", access.team_id)))
+    let team = crate::actions::org::delete_project(&state.db, &user, id).await?;
+    Ok(redirect(format!("/teams/{team}")))
 }
 
 pub async fn join_project(
@@ -632,21 +566,7 @@ pub async fn join_project(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    // project_access already guarantees the user is on the team (or administers it).
-    project_access(&state.db, &user, id).await?;
-    let joined: Option<(i64,)> =
-        query_as("SELECT user_id FROM project_members WHERE project_id = ? AND user_id = ?")
-            .bind(id)
-            .bind(user.id)
-            .fetch_optional(&state.db)
-            .await?;
-    if joined.is_none() {
-        query("INSERT INTO project_members (project_id, user_id) VALUES (?, ?)")
-            .bind(id)
-            .bind(user.id)
-            .execute(&state.db)
-            .await?;
-    }
+    crate::actions::org::join_project(&state.db, &user, id).await?;
     Ok(redirect(format!("/projects/{id}")))
 }
 
@@ -655,12 +575,7 @@ pub async fn leave_project(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    project_access(&state.db, &user, id).await?;
-    query("DELETE FROM project_members WHERE project_id = ? AND user_id = ?")
-        .bind(id)
-        .bind(user.id)
-        .execute(&state.db)
-        .await?;
+    crate::actions::org::leave_project(&state.db, &user, id).await?;
     Ok(redirect(format!("/projects/{id}")))
 }
 
@@ -680,48 +595,14 @@ pub async fn set_project_member(
     Path(id): Path<i64>,
     Form(f): Form<ProjectMemberForm>,
 ) -> Res<Response> {
-    let access = project_access(&state.db, &user, id).await?;
-    require(access.team_admin)?;
-    let on_team: Option<(i64,)> =
-        query_as("SELECT 1 FROM team_members WHERE team_id = ? AND user_id = ?")
-            .bind(access.team_id)
-            .bind(f.user_id)
-            .fetch_optional(&state.db)
-            .await?;
-    if on_team.is_none() {
-        return Err(AppError::Bad(
-            "That user is not a member of this team".into(),
-        ));
-    }
-    let flags = [
-        f.manage.is_some(),
-        f.create_cards.is_some(),
-        f.comment.is_some(),
-        f.edit_own.is_some(),
-        f.edit_all.is_some(),
-    ];
-    let existing: Option<(i64,)> =
-        query_as("SELECT user_id FROM project_members WHERE project_id = ? AND user_id = ?")
-            .bind(id)
-            .bind(f.user_id)
-            .fetch_optional(&state.db)
-            .await?;
-    let sql = if existing.is_some() {
-        "UPDATE project_members SET can_manage = ?, can_create_cards = ?, can_comment = ?, can_edit_own = ?, can_edit_all = ? \
-         WHERE project_id = ? AND user_id = ?"
-    } else {
-        "INSERT INTO project_members (can_manage, can_create_cards, can_comment, can_edit_own, can_edit_all, project_id, user_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?)"
+    let switches = crate::actions::org::Switches {
+        manage: f.manage.is_some(),
+        create_cards: f.create_cards.is_some(),
+        comment: f.comment.is_some(),
+        edit_own: f.edit_own.is_some(),
+        edit_all: f.edit_all.is_some(),
     };
-    let mut statement = query(sql);
-    for flag in flags {
-        statement = statement.bind(flag);
-    }
-    statement
-        .bind(id)
-        .bind(f.user_id)
-        .execute(&state.db)
-        .await?;
+    crate::actions::org::set_project_member(&state.db, &user, id, f.user_id, &switches).await?;
     Ok(redirect(format!("/projects/{id}")))
 }
 
@@ -730,12 +611,7 @@ pub async fn remove_project_member(
     user: User,
     Path((id, uid)): Path<(i64, i64)>,
 ) -> Res<Response> {
-    require(project_access(&state.db, &user, id).await?.team_admin)?;
-    query("DELETE FROM project_members WHERE project_id = ? AND user_id = ?")
-        .bind(id)
-        .bind(uid)
-        .execute(&state.db)
-        .await?;
+    crate::actions::org::remove_project_member(&state.db, &user, id, uid).await?;
     Ok(redirect(format!("/projects/{id}")))
 }
 
@@ -751,13 +627,6 @@ pub async fn set_project_agent(
     Path(id): Path<i64>,
     Form(f): Form<ProjectAgentForm>,
 ) -> Res<Response> {
-    require(project_access(&state.db, &user, id).await?.manage)?;
-    let (service_id, model) = llm::parse_target(&state.db, &f.agent_target).await?;
-    query("UPDATE projects SET agent_service_id = ?, agent_model = ? WHERE id = ?")
-        .bind(service_id)
-        .bind(model)
-        .bind(id)
-        .execute(&state.db)
-        .await?;
+    crate::actions::org::set_project_agent(&state.db, &user, id, &f.agent_target).await?;
     Ok(redirect(format!("/projects/{id}")))
 }

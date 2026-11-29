@@ -1,6 +1,6 @@
 image:
-  # Where you pushed the image built from this repository's Dockerfile.
-  repository: ghcr.io/livelaughlizard/autokan
+  # Where you pushed the image built from deploy/kanban/Dockerfile.
+  repository: ghcr.io/livelaughlizard/crack-kanban
   # Defaults to the chart's appVersion.
   tag: ""
   pullPolicy: IfNotPresent

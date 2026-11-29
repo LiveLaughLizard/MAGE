@@ -1,13 +1,13 @@
 //! Admin panel: single sign-on, roles & group mappings, users, agent services, break glass password.
 //! Only the break glass account sees it until a role granting `admin.*` is mapped to a group
 //! delivered by one of the sign-in providers.
-use super::board::check_base_url;
 use super::redirect;
 use crate::auth::{self, User, PERMISSIONS};
 use crate::db::{get_setting, set_setting};
 use crate::db::{query, query_as};
 use crate::error::{bad, AppError, Res};
 use crate::llm::{self, AgentDefaults, Service};
+use crate::ops::check_base_url;
 use crate::ops::clean_name;
 use crate::perm::require;
 use crate::views::{page, panel, target_select};

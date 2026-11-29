@@ -1,3 +1,6 @@
+# Autokan's recipes: `just kanban` lists them (`just kanban run`, `just kanban css`, ...).
+mod kanban 'crates/autokan/justfile'
+
 # crack tasks. Run inside the dev shell (`nix-shell` / `nix develop`).
 # `just` with no arguments lists the recipes.
 
@@ -73,6 +76,8 @@ test *args:
 check:
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
+    cargo clippy -p autokan --no-default-features --all-targets -- -D warnings
+    cargo test -p autokan --no-default-features
     cargo clippy --all-targets --no-default-features --features cloud -- -D warnings
     cargo clippy --all-targets --no-default-features -- -D warnings
     cargo clippy --all-targets --no-default-features --features cloud,china -- -D warnings

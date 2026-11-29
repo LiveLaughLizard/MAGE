@@ -8,7 +8,7 @@ The break glass password was generated on first start and printed once. Read it 
 
 If it has scrolled away, set a new one:
 
-  kubectl exec --namespace {{ .Release.Namespace }} deploy/{{ include "autokan.fullname" . }} -- /usr/local/bin/autokan reset-breakglass
+  kubectl exec --namespace {{ .Release.Namespace }} deploy/{{ include "autokan.fullname" . }} -- /usr/local/bin/crack kanban reset-breakglass
 {{- end }}
 
 {{- if not .Values.ingress.enabled }}

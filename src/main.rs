@@ -760,6 +760,10 @@ fn main() {
     if raw.get(1).map(String::as_str) == Some(sandbox::HELPER) {
         sandbox::run_helper(&raw[2..]);
     }
+    if matches!(raw.get(1).map(String::as_str), Some("--version" | "-V")) {
+        println!("crack {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     // `--profile <name>` is settled first: it picks the config and data directory that
     // everything after reads, and children inherit it.
     if let Some(i) = raw

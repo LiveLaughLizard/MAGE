@@ -532,13 +532,29 @@ In the window: `/export json`, `/import <file|claude-code|codex>` (opens it) and
 `/move <dir>`. Imported tool calls show with their results; reasoning shows but isn't
 sent back, since signatures don't carry over.
 
-## The board
+## Kanban (autokan)
 
-Each project has a kanban board (Todo, Doing, Done) that you and the model both keep.
-`/board` opens it: **start** a card to open a tab working on it (the card moves to
-Doing), move cards with ◀ ▶, remove them with ✕; `/board add <title>` adds one. The
-model has a `board` tool to list, add, move and update cards, so work found in one
-session and finished in another stays tracked.
+Crack includes autokan, a kanban with single sign-on, group-based roles, board agents
+and GitHub, GitLab and Jira sync (its own guide: [crates/autokan/README.md](crates/autokan/README.md)).
+To share boards with other people, run the server:
+
+```
+crack kanban serve                         # http://localhost:3000 (AUTOKAN_* settings apply)
+crack kanban serve --bind 0.0.0.0:3000 --public-url https://kanban.example.com
+crack kanban reset-breakglass              # a new break glass password
+```
+
+Besides its web pages it serves a JSON API under `/api/v1` (sign in with
+`POST /api/v1/login` or, for single sign-on, through the browser; then send the token as
+`Authorization: Bearer`), which crack's own window uses.
+
+Its data lives in crack's data directory under `kanban/` (or `AUTOKAN_DATA_DIR`), SQLite
+unless `AUTOKAN_DATABASE_URL` names PostgreSQL, MySQL or SQL Server. The break glass
+password is printed once, on first start. For a server, `deploy/kanban/` has a
+distroless container image (`docker build -f deploy/kanban/Dockerfile .`), a Compose
+file and a Helm chart; `just kanban` lists the recipes (run, mock servers, databases,
+containers). Builds without the `kanban` feature leave autokan out; `kanban-saml` adds
+SAML sign-in (it needs the libxml2 and xmlsec1 libraries, which the dev shell has).
 
 ## Usage analytics
 

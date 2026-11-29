@@ -13,8 +13,10 @@
 
 services:
   autokan:
-    build: .
-    image: autokan:latest
+    build:
+      context: ../..
+      dockerfile: deploy/kanban/Dockerfile
+    image: crack-kanban:latest
     restart: unless-stopped
     ports:
       - "${AUTOKAN_PORT:-3000}:3000"

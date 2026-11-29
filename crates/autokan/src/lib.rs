@@ -2,7 +2,9 @@
 //! agents. Crack uses it as a library: its boards show natively in crack's window, and
 //! `crack kanban serve` runs this server for browsers and other crack clients.
 
+pub mod actions;
 pub mod agent;
+pub mod api;
 pub mod auth;
 pub mod db;
 pub mod error;
@@ -106,14 +108,18 @@ pub async fn start(cfg: Config) -> anyhow::Result<AppState> {
     Ok(state)
 }
 
+/// Everything autokan serves: the web pages and the JSON API. Crack's window sends its
+/// requests to this in process for local boards.
+pub fn router(state: AppState) -> axum::Router {
+    handlers::router(state.clone()).layer(axum::middleware::from_fn_with_state(
+        state,
+        auth::origin_guard,
+    ))
+}
+
 /// Serves the web UI on the configured address until the process stops.
 pub async fn serve(state: AppState) -> anyhow::Result<()> {
-    let app = handlers::router(state.clone())
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            auth::origin_guard,
-        ))
-        .layer(tower_http::trace::TraceLayer::new_for_http());
+    let app = router(state.clone()).layer(tower_http::trace::TraceLayer::new_for_http());
     let listener = tokio::net::TcpListener::bind(&state.cfg.bind).await?;
     tracing::info!(
         "autokan listening on http://{} (public URL {})",

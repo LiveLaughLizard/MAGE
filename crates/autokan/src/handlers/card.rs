@@ -2,11 +2,11 @@
 use super::board::REFRESH_CLOSE;
 use super::REFRESH;
 use crate::auth::User;
-use crate::db::{query, query_as};
-use crate::error::{AppError, Res};
+use crate::db::query_as;
+use crate::error::Res;
 use crate::markdown;
 use crate::ops::{self, Card};
-use crate::perm::{board_access, require, Access};
+use crate::perm::{board_access, Access};
 use crate::views::{editor, label_badge, label_class, timestamp};
 use crate::AppState;
 use axum::extract::{Path, State};
@@ -32,14 +32,7 @@ pub async fn create(
     Path(column_id): Path<i64>,
     Form(f): Form<CreateForm>,
 ) -> Res<Response> {
-    let column = ops::get_column(&state.db, column_id).await?;
-    require(
-        board_access(&state.db, &user, column.board_id)
-            .await?
-            .create_cards,
-    )?;
-    ops::create_card(&state.db, &column, user.id, &f.title, "").await?;
-    state.sync.poke(column.board_id);
+    crate::actions::cards::create(&state, &user, column_id, &f.title, "").await?;
     Ok(REFRESH.into_response())
 }
 
@@ -233,11 +226,14 @@ pub async fn update(
     Path(id): Path<i64>,
     Form(f): Form<UpdateForm>,
 ) -> Res<Response> {
-    let (card, access) = ctx(&state, &user, id).await?;
-    require(access.can_edit_card(card.created_by, user.id))?;
-    ops::update_card(&state.db, id, f.title.as_deref(), f.description.as_deref()).await?;
-    state.sync.poke(card.board_id);
-    crate::jira::push_soon(&state, id);
+    crate::actions::cards::update(
+        &state,
+        &user,
+        id,
+        f.title.as_deref(),
+        f.description.as_deref(),
+    )
+    .await?;
     rerender(&state, &user, id).await
 }
 
@@ -253,10 +249,7 @@ pub async fn move_card(
     Path(id): Path<i64>,
     Form(f): Form<MoveForm>,
 ) -> Res<Response> {
-    let (card, access) = ctx(&state, &user, id).await?;
-    require(access.can_edit_card(card.created_by, user.id))?;
-    ops::move_card(&state.db, &card, f.column_id, Some(f.position)).await?;
-    state.sync.poke(card.board_id);
+    crate::actions::cards::move_card(&state, &user, id, f.column_id, Some(f.position)).await?;
     Ok(REFRESH.into_response())
 }
 
@@ -265,10 +258,7 @@ pub async fn delete(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    let (card, access) = ctx(&state, &user, id).await?;
-    require(access.can_edit_card(card.created_by, user.id))?;
-    ops::delete_card(&state.db, id).await?;
-    state.sync.poke(card.board_id);
+    crate::actions::cards::delete(&state, &user, id).await?;
     Ok(REFRESH_CLOSE.into_response())
 }
 
@@ -277,9 +267,7 @@ pub async fn toggle_label(
     user: User,
     Path((id, label_id)): Path<(i64, i64)>,
 ) -> Res<Response> {
-    let (card, access) = ctx(&state, &user, id).await?;
-    require(access.can_edit_card(card.created_by, user.id))?;
-    ops::set_card_label(&state.db, &card, label_id, None).await?;
+    crate::actions::cards::set_label(&state, &user, id, label_id, None).await?;
     rerender(&state, &user, id).await
 }
 
@@ -288,9 +276,7 @@ pub async fn toggle_assignee(
     user: User,
     Path((id, uid)): Path<(i64, i64)>,
 ) -> Res<Response> {
-    let (card, access) = ctx(&state, &user, id).await?;
-    require(access.can_edit_card(card.created_by, user.id))?;
-    ops::set_card_assignee(&state.db, &card, access.project_id, uid, None).await?;
+    crate::actions::cards::set_assignee(&state, &user, id, uid, None).await?;
     rerender(&state, &user, id).await
 }
 
@@ -305,20 +291,8 @@ pub async fn add_comment(
     Path(id): Path<i64>,
     Form(f): Form<CommentForm>,
 ) -> Res<Response> {
-    let (card, access) = ctx(&state, &user, id).await?;
-    require(access.comment)?;
-    ops::add_comment(&state.db, card.id, user.id, &f.body).await?;
-    crate::jira::push_soon(&state, card.id);
+    crate::actions::cards::add_comment(&state, &user, id, &f.body).await?;
     rerender(&state, &user, id).await
-}
-
-/// Returns (card id, author id) for a comment.
-async fn comment_ctx(state: &AppState, comment_id: i64) -> Res<(i64, Option<i64>)> {
-    query_as("SELECT card_id, user_id FROM comments WHERE id = ?")
-        .bind(comment_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::NotFound)
 }
 
 pub async fn edit_comment(
@@ -327,19 +301,7 @@ pub async fn edit_comment(
     Path(id): Path<i64>,
     Form(f): Form<CommentForm>,
 ) -> Res<Response> {
-    let (card_id, author) = comment_ctx(&state, id).await?;
-    let (_, access) = ctx(&state, &user, card_id).await?;
-    require(author == Some(user.id) && access.comment)?;
-    if f.body.trim().is_empty() {
-        return Err(AppError::Bad("Comment cannot be empty".into()));
-    }
-    query("UPDATE comments SET body = ?, updated_at = ? WHERE id = ?")
-        .bind(&f.body)
-        .bind(crate::db::now())
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    crate::jira::push_soon(&state, card_id);
+    let card_id = crate::actions::cards::edit_comment(&state, &user, id, &f.body).await?;
     rerender(&state, &user, card_id).await
 }
 
@@ -348,13 +310,6 @@ pub async fn delete_comment(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    let (card_id, author) = comment_ctx(&state, id).await?;
-    let (_, access) = ctx(&state, &user, card_id).await?;
-    require(access.manage || (author == Some(user.id) && access.participant()))?;
-    query("DELETE FROM comments WHERE id = ?")
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    crate::jira::push_soon(&state, card_id);
+    let card_id = crate::actions::cards::delete_comment(&state, &user, id).await?;
     rerender(&state, &user, card_id).await
 }

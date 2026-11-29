@@ -2,7 +2,7 @@
 use super::redirect;
 use crate::auth::User;
 use crate::db::{query, query_as};
-use crate::error::{bad, AppError, Res};
+use crate::error::Res;
 use crate::jira::{self, Client, Settings};
 use crate::ops;
 use crate::perm::{board_access, project_access, require};
@@ -70,7 +70,7 @@ fn connection(
     old_token: &str,
 ) -> Res<(Connection, Option<String>)> {
     let base_url = f.base_url.trim().trim_end_matches('/').to_string();
-    super::board::check_base_url(&base_url)?;
+    crate::ops::check_base_url(&base_url)?;
     let moved = base_url != old_url;
     let token = if !f.token.is_empty() {
         f.token.clone()
@@ -416,7 +416,6 @@ pub async fn save_settings(
 // ---------------------------------------------------------------- per-card panel
 
 struct Ctx {
-    card: ops::Card,
     can_edit: bool,
     cfg: Option<Settings>,
 }
@@ -429,7 +428,6 @@ async fn ctx(state: &AppState, user: &User, card_id: i64) -> Res<Ctx> {
         .filter(Settings::usable);
     Ok(Ctx {
         can_edit: access.can_edit_card(card.created_by, user.id),
-        card,
         cfg,
     })
 }
@@ -532,24 +530,12 @@ pub async fn panel_fragment(
     render(&state, &user, id, None).await
 }
 
-async fn editable(state: &AppState, user: &User, card_id: i64) -> Res<(ops::Card, Settings)> {
-    let c = ctx(state, user, card_id).await?;
-    require(c.can_edit)?;
-    let cfg = c
-        .cfg
-        .ok_or_else(|| bad("Jira is not set up for this project"))?;
-    Ok((c.card, cfg))
-}
-
 pub async fn create(
     State(state): State<AppState>,
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    editable(&state, &user, id).await?;
-    let notice = jira::create(&state, id)
-        .await
-        .map(|key| format!("Created {key}."));
+    let notice = crate::actions::cards::jira_create(&state, &user, id).await?;
     // The board refresh puts the issue key on the card's tile.
     Ok((
         super::REFRESH,
@@ -569,40 +555,13 @@ pub async fn transition(
     Path(id): Path<i64>,
     Form(f): Form<TransitionForm>,
 ) -> Res<Markup> {
-    let (_, cfg) = editable(&state, &user, id).await?;
-    let link = jira::link(&state.db, id).await?.ok_or(AppError::NotFound)?;
-    let outcome = match Client::new(&state, &cfg) {
-        Ok(client) => client
-            .transition(&link.issue_key, &f.transition)
-            .await
-            .map(|_| "Moved.".to_string()),
-        Err(e) => Err(e),
-    };
+    let outcome = crate::actions::cards::jira_transition(&state, &user, id, &f.transition).await?;
     render(&state, &user, id, Some(outcome)).await
 }
 
 pub async fn resync(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Markup> {
-    editable(&state, &user, id).await?;
-    // Forget what was sent so everything goes out again.
-    query("UPDATE jira_links SET pushed_summary = '', pushed_description = '' WHERE card_id = ?")
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    query("UPDATE jira_comments SET pushed_body = '' WHERE card_id = ?")
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    jira::push(&state, id).await;
-    let failed = jira::link(&state.db, id)
-        .await?
-        .is_some_and(|l| !l.last_error.is_empty());
-    render(
-        &state,
-        &user,
-        id,
-        (!failed).then(|| Ok("Sent to Jira.".to_string())),
-    )
-    .await
+    let outcome = crate::actions::cards::jira_resync(&state, &user, id).await?;
+    render(&state, &user, id, Some(outcome)).await
 }
 
 pub async fn unlink(
@@ -610,25 +569,7 @@ pub async fn unlink(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    let c = ctx(&state, &user, id).await?;
-    require(c.can_edit)?;
-    let _ = c.card;
-    for sql in [
-        "DELETE FROM jira_links WHERE card_id = ?",
-        "DELETE FROM jira_comments WHERE card_id = ?",
-        "DELETE FROM jira_files WHERE card_id = ?",
-    ] {
-        query(sql).bind(id).execute(&state.db).await?;
-    }
-    Ok((
-        super::REFRESH,
-        render(
-            &state,
-            &user,
-            id,
-            Some(Ok("Unlinked. The Jira issue was left as it is.".to_string())),
-        )
-        .await?,
-    )
-        .into_response())
+    crate::actions::cards::jira_unlink(&state, &user, id).await?;
+    let notice = Some(Ok("Unlinked. The Jira issue was left as it is.".to_string()));
+    Ok((super::REFRESH, render(&state, &user, id, notice).await?).into_response())
 }

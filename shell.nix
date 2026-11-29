@@ -29,6 +29,15 @@ pkgs.mkShell {
     git
     ripgrep
     ffmpeg
+    # The kanban: its CSS build and mock servers (Node), and SAML (libxml2, xmlsec1).
+    nodejs
+    kubernetes-helm
+    libxml2
+    xmlsec
+    libxslt
+    libtool
+    openssl
+    rustPlatform.bindgenHook
     # The Mercurial tools' tests.
     mercurial
     just

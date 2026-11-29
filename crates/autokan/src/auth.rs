@@ -148,11 +148,99 @@ pub async fn set_password(db: &Db, user_id: i64, password: &str) -> anyhow::Resu
     Ok(())
 }
 
-pub async fn create_session(
+/// The break glass password sign-in: the user's id, or why it failed (for the person
+/// signing in).
+pub async fn password_sign_in(
     state: &AppState,
-    user_id: i64,
-    hours: i64,
-) -> anyhow::Result<Cookie<'static>> {
+    username: &str,
+    password: &str,
+) -> anyhow::Result<Result<i64, String>> {
+    if state.throttle.lock().unwrap().locked() {
+        return Ok(Err(
+            "Too many failed attempts. Try again in a few minutes.".into()
+        ));
+    }
+    let row: Option<(i64, String, Option<String>)> = query_as(
+        "SELECT id, username, password_hash FROM users WHERE kind = 'breakglass' AND disabled = 0",
+    )
+    .fetch_optional(&state.db)
+    .await?;
+    let ok = match &row {
+        Some((_, name, Some(hash))) => {
+            // Always verify the password so a wrong username costs the same time.
+            let pw_ok = verify_password(password, hash);
+            pw_ok && *name == username.trim()
+        }
+        _ => false,
+    };
+    if !ok {
+        state.throttle.lock().unwrap().fail();
+        tracing::warn!("failed break glass sign-in attempt");
+        return Ok(Err("Invalid username or password".into()));
+    }
+    state.throttle.lock().unwrap().reset();
+    tracing::warn!("break glass account signed in");
+    Ok(Ok(row.expect("checked above").0))
+}
+
+/// Directory sign-in, checked against LDAP: the user's id, or why it failed.
+pub async fn ldap_sign_in(
+    state: &AppState,
+    username: &str,
+    password: &str,
+) -> anyhow::Result<Result<i64, String>> {
+    let cfg = crate::ldap::load_config(&state.db).await;
+    if !cfg.usable() {
+        return Ok(Err("LDAP sign-in is not enabled".into()));
+    }
+    let key = username.trim().to_lowercase();
+    if state.ldap_throttle.lock().unwrap().locked(&key) {
+        return Ok(Err(
+            "Too many failed attempts for this account. Try again in a few minutes.".into(),
+        ));
+    }
+    let found = match crate::ldap::authenticate(&cfg, username, Some(password)).await {
+        Ok(u) => u,
+        Err(crate::ldap::LdapError::Invalid) => {
+            state.ldap_throttle.lock().unwrap().fail(&key);
+            return Ok(Err("Invalid username or password".into()));
+        }
+        Err(crate::ldap::LdapError::Unavailable(detail)) => {
+            tracing::error!("LDAP sign-in failed: {detail}");
+            return Ok(Err(
+                "Directory sign-in is unavailable right now. Please contact an administrator."
+                    .into(),
+            ));
+        }
+    };
+    state.ldap_throttle.lock().unwrap().reset(&key);
+    let subject = format!("ldap|{}", found.dn.to_lowercase());
+    match upsert_external_user(
+        &state.db,
+        "ldap",
+        &subject,
+        &found.username,
+        &found.display_name,
+        found.email.as_deref(),
+        &found.groups,
+    )
+    .await
+    {
+        Ok(id) => {
+            tracing::info!(
+                "LDAP sign-in: {} (groups: {:?})",
+                found.username,
+                found.groups
+            );
+            Ok(Ok(id))
+        }
+        Err(message) => Ok(Err(message)),
+    }
+}
+
+/// A new session for `user_id` lasting `hours`: its token (the cookie's value, or a
+/// native client's bearer token).
+pub async fn new_session(state: &AppState, user_id: i64, hours: i64) -> anyhow::Result<String> {
     let token = random_token(32);
     query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
         .bind(hash_token(&token))
@@ -165,6 +253,24 @@ pub async fn create_session(
         .bind(user_id)
         .execute(&state.db)
         .await?;
+    Ok(token)
+}
+
+/// Ends the session `token` belongs to.
+pub async fn end_session(db: &Db, token: &str) -> anyhow::Result<()> {
+    query("DELETE FROM sessions WHERE token_hash = ?")
+        .bind(hash_token(token))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn create_session(
+    state: &AppState,
+    user_id: i64,
+    hours: i64,
+) -> anyhow::Result<Cookie<'static>> {
+    let token = new_session(state, user_id, hours).await?;
     Ok(state.cookie(SESSION_COOKIE, token, hours * 3600))
 }
 
@@ -191,6 +297,17 @@ impl AppState {
 
 fn time_duration(secs: i64) -> time::Duration {
     time::Duration::seconds(secs)
+}
+
+/// The `Authorization: Bearer` token, if the request has one.
+pub fn bearer(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
 }
 
 async fn load_user(db: &Db, token: &str) -> anyhow::Result<Option<User>> {
@@ -229,6 +346,17 @@ impl FromRequestParts<AppState> for User {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        // Native clients (crack's window) send their session as a bearer token.
+        if let Some(token) = bearer(&parts.headers) {
+            return match load_user(&state.db, &token).await {
+                Ok(Some(u)) => Ok(u),
+                Ok(None) => Err((StatusCode::UNAUTHORIZED, "Signed out").into_response()),
+                Err(e) => {
+                    tracing::error!("session lookup failed: {e:#}");
+                    Err(StatusCode::INTERNAL_SERVER_ERROR.into_response())
+                }
+            };
+        }
         let jar = CookieJar::from_headers(&parts.headers);
         if let Some(c) = jar.get(SESSION_COOKIE) {
             match load_user(&state.db, c.value()).await {
@@ -240,6 +368,9 @@ impl FromRequestParts<AppState> for User {
                 }
             }
         }
+        if parts.uri.path().starts_with("/api/") {
+            return Err((StatusCode::UNAUTHORIZED, "Signed out").into_response());
+        }
         if parts.headers.contains_key("hx-request") || parts.method != Method::GET {
             Err((
                 StatusCode::UNAUTHORIZED,
@@ -250,6 +381,22 @@ impl FromRequestParts<AppState> for User {
         } else {
             Err(Redirect::to("/login").into_response())
         }
+    }
+}
+
+/// A handler that takes `Option<User>` gets `None` when nobody is signed in.
+impl axum::extract::OptionalFromRequestParts<AppState> for User {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Option<Self>, Response> {
+        Ok(
+            <User as FromRequestParts<AppState>>::from_request_parts(parts, state)
+                .await
+                .ok(),
+        )
     }
 }
 

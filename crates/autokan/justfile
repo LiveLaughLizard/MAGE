@@ -1,12 +1,13 @@
-# Autokan task runner. `just` lists everything; run inside `nix-shell` (or with cargo, node,
-# docker and helm on your PATH).
+# Autokan's recipes, as `just kanban <recipe>` from crack's root (they run in this folder).
+# Run inside crack's `nix-shell`.
 
 set dotenv-load := true
 
-image := "autokan:dev"
+image := "crack-kanban:dev"
 pg_url := "postgres://postgres:autokan@localhost:55432/autokan"
 mysql_url := "mysql://root:autokan@localhost:53306/autokan"
 mssql_url := "mssql://sa:Autokan-Dev-1@localhost:51433/autokan?encrypt=true&trust_cert=true"
+deploy := "../../deploy/kanban"
 
 # List the available recipes
 default:
@@ -14,56 +15,27 @@ default:
 
 # ---- run ------------------------------------------------------------------------------------
 
-# Run a development build on http://localhost:3000 (extra arguments go to autokan)
+# Serve the kanban on http://localhost:3000 (extra arguments go to `crack kanban serve`)
 run *args:
-    cargo run -- {{ args }}
+    cargo run -p crack -- kanban serve {{ args }}
 
-# Run with verbose logging (requests, SQL errors with context) and backtraces
+# The same with verbose logging (requests, SQL errors with context) and backtraces
 debug *args:
-    RUST_LOG="autokan=debug,tower_http=debug" RUST_BACKTRACE=1 cargo run -- {{ args }}
+    RUST_LOG="autokan=debug,tower_http=debug" RUST_BACKTRACE=1 cargo run -p crack -- kanban serve {{ args }}
 
-# Run an optimized build
-run-release *args:
-    cargo run --release -- {{ args }}
-
-# Run against a throwaway data directory, leaving ./data alone
+# Against a throwaway data directory (break glass password `breakglass-dev`)
 run-scratch:
-    AUTOKAN_DATA_DIR="$(mktemp -d)" AUTOKAN_BREAKGLASS_PASSWORD=breakglass-dev cargo run
+    AUTOKAN_DATA_DIR="$(mktemp -d)" AUTOKAN_BREAKGLASS_PASSWORD=breakglass-dev cargo run -p crack -- kanban serve
 
 # Print a new break glass password (signs the account out everywhere)
 reset-breakglass:
-    cargo run -- reset-breakglass
+    cargo run -p crack -- kanban reset-breakglass
 
-# ---- build and check ------------------------------------------------------------------------
-
-# Compile a development build
-build:
-    cargo build
-
-# Compile an optimized build into target/release/autokan
-build-release:
-    cargo build --release
-
-# Compile without SAML (no libxml2 / xmlsec1 needed)
-build-no-saml:
-    cargo build --release --no-default-features
-
-# Type-check quickly without producing a binary
-check:
-    cargo check
-
-# Run clippy
-lint:
-    cargo clippy
-
-# Check both feature sets and lint: the things worth doing before pushing
-verify: lint
-    cargo check --no-default-features
-    helm lint charts/autokan
-
-# Remove build output
-clean:
-    cargo clean
+# Type-check autokan with and without SAML, lint it, and lint the Helm chart
+verify:
+    cargo clippy -p autokan --no-default-features -- -D warnings
+    cargo check -p autokan --features saml
+    helm lint {{ deploy }}/charts/autokan
 
 # ---- front-end assets -----------------------------------------------------------------------
 
@@ -117,21 +89,21 @@ db-stop:
 
 # Run against the database started by `just db-postgres`
 run-postgres:
-    AUTOKAN_DATABASE_URL="{{ pg_url }}" cargo run
+    AUTOKAN_DATABASE_URL="{{ pg_url }}" cargo run -p crack -- kanban serve
 
 # Run against the database started by `just db-mysql`
 run-mysql:
-    AUTOKAN_DATABASE_URL="{{ mysql_url }}" cargo run
+    AUTOKAN_DATABASE_URL="{{ mysql_url }}" cargo run -p crack -- kanban serve
 
 # Run against the database started by `just db-mssql`
 run-mssql:
-    AUTOKAN_DATABASE_URL="{{ mssql_url }}" cargo run
+    AUTOKAN_DATABASE_URL="{{ mssql_url }}" cargo run -p crack -- kanban serve
 
 # ---- containers and Kubernetes --------------------------------------------------------------
 
 # Build the distroless container image
 docker-build:
-    docker build -t {{ image }} .
+    docker build -f deploy/kanban/Dockerfile -t {{ image }} ../..
 
 # Run the container image on http://localhost:3000 with a named data volume
 docker-run: docker-build
@@ -139,28 +111,28 @@ docker-run: docker-build
 
 # Start with Docker Compose (SQLite)
 up:
-    docker compose up -d --build
+    docker compose -f {{ deploy }}/compose.yaml up -d --build
 
 # Start with Docker Compose plus the bundled PostgreSQL (set AUTOKAN_DATABASE_URL in .env; see compose.yaml)
 up-postgres:
-    docker compose --profile postgres up -d --build
+    docker compose -f {{ deploy }}/compose.yaml --profile postgres up -d --build
 
 # Follow the Compose logs (the first start prints the break glass password)
 logs:
-    docker compose logs -f autokan
+    docker compose -f {{ deploy }}/compose.yaml logs -f autokan
 
 # Stop Docker Compose (volumes are kept)
 down:
-    docker compose --profile postgres down
+    docker compose -f {{ deploy }}/compose.yaml --profile postgres down
 
 # Lint the Helm chart
 helm-lint:
-    helm lint charts/autokan
+    helm lint {{ deploy }}/charts/autokan
 
 # Render the Helm chart to stdout (extra arguments go to helm, e.g. --set ingress.enabled=true)
 helm-template *args:
-    helm template autokan charts/autokan {{ args }}
+    helm template autokan {{ deploy }}/charts/autokan {{ args }}
 
 # Install or upgrade the chart into the current Kubernetes context
 helm-install *args:
-    helm upgrade --install autokan charts/autokan {{ args }}
+    helm upgrade --install autokan {{ deploy }}/charts/autokan {{ args }}

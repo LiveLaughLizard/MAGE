@@ -28,6 +28,7 @@ pub fn router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(state.cfg.max_upload_bytes));
 
     Router::new()
+        .merge(crate::api::router())
         .route("/healthz", get(healthz))
         .route("/static/{name}", get(crate::views::serve_asset))
         // auth
@@ -233,33 +234,13 @@ async fn login(
     jar: CookieJar,
     Form(f): Form<LoginForm>,
 ) -> Res<Response> {
-    if state.throttle.lock().unwrap().locked() {
-        return Ok(redirect(
-            "/login?error=Too+many+failed+attempts.+Try+again+in+a+few+minutes.",
-        ));
-    }
-    let row: Option<(i64, String, Option<String>)> = query_as(
-        "SELECT id, username, password_hash FROM users WHERE kind = 'breakglass' AND disabled = 0",
-    )
-    .fetch_optional(&state.db)
-    .await?;
-    let ok = match &row {
-        Some((_, username, Some(hash))) => {
-            // Always verify the password so a wrong username costs the same time.
-            let pw_ok = auth::verify_password(&f.password, hash);
-            pw_ok && *username == f.username.trim()
+    match auth::password_sign_in(&state, &f.username, &f.password).await? {
+        Ok(user_id) => {
+            let cookie = auth::create_session(&state, user_id, 12).await?;
+            Ok((jar.add(cookie), redirect("/")).into_response())
         }
-        _ => false,
-    };
-    if !ok {
-        state.throttle.lock().unwrap().fail();
-        tracing::warn!("failed break glass sign-in attempt");
-        return Ok(redirect("/login?error=Invalid+username+or+password"));
+        Err(message) => Ok(login_error(&message)),
     }
-    state.throttle.lock().unwrap().reset();
-    tracing::warn!("break glass account signed in");
-    let cookie = auth::create_session(&state, row.unwrap().0, 12).await?;
-    Ok((jar.add(cookie), redirect("/")).into_response())
 }
 
 /// Directory sign-in: username and password checked against LDAP.
@@ -268,53 +249,13 @@ async fn ldap_login(
     jar: CookieJar,
     Form(f): Form<LoginForm>,
 ) -> Res<Response> {
-    let cfg = ldap::load_config(&state.db).await;
-    if !cfg.usable() {
-        return Ok(redirect("/login?error=LDAP+sign-in+is+not+enabled"));
+    match auth::ldap_sign_in(&state, &f.username, &f.password).await? {
+        Ok(user_id) => {
+            let cookie = auth::create_session(&state, user_id, 12).await?;
+            Ok((jar.add(cookie), redirect("/")).into_response())
+        }
+        Err(message) => Ok(login_error(&message)),
     }
-    let key = f.username.trim().to_lowercase();
-    if state.ldap_throttle.lock().unwrap().locked(&key) {
-        return Ok(redirect(
-            "/login?error=Too+many+failed+attempts+for+this+account.+Try+again+in+a+few+minutes.",
-        ));
-    }
-    let found = match ldap::authenticate(&cfg, &f.username, Some(&f.password)).await {
-        Ok(u) => u,
-        Err(ldap::LdapError::Invalid) => {
-            state.ldap_throttle.lock().unwrap().fail(&key);
-            return Ok(redirect("/login?error=Invalid+username+or+password"));
-        }
-        Err(ldap::LdapError::Unavailable(detail)) => {
-            tracing::error!("LDAP sign-in failed: {detail}");
-            return Ok(redirect("/login?error=Directory+sign-in+is+unavailable+right+now.+Please+contact+an+administrator."));
-        }
-    };
-    state.ldap_throttle.lock().unwrap().reset(&key);
-    let subject = format!("ldap|{}", found.dn.to_lowercase());
-    let user_id = match auth::upsert_external_user(
-        &state.db,
-        "ldap",
-        &subject,
-        &found.username,
-        &found.display_name,
-        found.email.as_deref(),
-        &found.groups,
-    )
-    .await
-    {
-        Ok(id) => id,
-        Err(message) => {
-            let q: String = url::form_urlencoded::byte_serialize(message.as_bytes()).collect();
-            return Ok(redirect(format!("/login?error={q}")));
-        }
-    };
-    tracing::info!(
-        "LDAP sign-in: {} (groups: {:?})",
-        found.username,
-        found.groups
-    );
-    let cookie = auth::create_session(&state, user_id, 12).await?;
-    Ok((jar.add(cookie), redirect("/")).into_response())
 }
 
 // ---- SAML ----------------------------------------------------------------------------------
