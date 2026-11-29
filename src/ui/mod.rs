@@ -11,6 +11,7 @@ mod picker;
 mod providers;
 pub mod render;
 mod settings;
+mod stats;
 mod terminal;
 mod theme;
 mod titlebar;

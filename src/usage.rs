@@ -22,7 +22,7 @@ pub struct UsageLog {
 }
 
 /// One line of a usage report.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Total {
     pub label: String,
     pub requests: u64,

@@ -530,6 +530,13 @@ In the window: `/export json`, `/import <file|claude-code|codex>` (opens it) and
 `/move <dir>`. Imported tool calls show with their results; reasoning shows but isn't
 sent back, since signatures don't carry over.
 
+## Usage analytics
+
+`/stats` opens a dashboard of what crack has spent: totals (cost, requests, tokens,
+how much came from the cache), a bar per day, and breakdowns by model and, with
+"everywhere" (or `/stats all`), by project, over 7, 30 or 90 days. Bars count dollars
+when prices are known, tokens otherwise. `crack usage` prints the same as text.
+
 ## Batch runs
 
 ```

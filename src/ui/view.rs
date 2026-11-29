@@ -75,6 +75,11 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
         "The web UI: copy its link (it starts if it's off; Settings turns it off)",
         &["browser-ui", "serve"],
     ),
+    (
+        "stats",
+        "Usage over time: spending and tokens by day, model and project (/stats 7, /stats all)",
+        &["analytics", "spending", "costs"],
+    ),
     ("rename", "Rename the session: /rename <title>", &[]),
     (
         "editor",
@@ -254,6 +259,8 @@ pub struct CrackView {
     /// The terminal pane, and whether it shows.
     pub(super) terminal: Option<Entity<super::terminal::TerminalPane>>,
     pub(super) terminal_open: bool,
+    /// The analytics view, while it's open.
+    pub(super) stats: Option<super::stats::Stats>,
     /// Players for the videos in the transcript, by file.
     pub(super) players:
         std::cell::RefCell<HashMap<std::path::PathBuf, Entity<super::video::VideoPlayer>>>,
@@ -412,6 +419,7 @@ impl CrackView {
             warm_generation: 0,
             terminal: None,
             terminal_open: false,
+            stats: None,
             players: Default::default(),
             #[cfg(feature = "web-ui")]
             web: None,
@@ -1012,6 +1020,13 @@ impl CrackView {
             }
             Some("btw") => self.send_aside(args.to_owned(), cx),
             Some("goal") => self.goal_command(args, cx),
+            Some("stats") => {
+                let days = args
+                    .split_whitespace()
+                    .find_map(|a| a.trim_end_matches('d').parse().ok())
+                    .unwrap_or(30);
+                self.open_stats(days, args.contains("all"), cx)
+            }
             #[cfg(feature = "web-ui")]
             Some("web") => self.web_command(cx),
             Some("editor") => self.open_editor(cx),
@@ -1932,7 +1947,7 @@ impl CrackView {
     }
 
     pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
-        if self.diff_view.take().is_some() {
+        if self.stats.take().is_some() || self.diff_view.take().is_some() {
             cx.notify();
             return;
         }

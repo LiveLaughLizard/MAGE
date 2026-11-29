@@ -1812,6 +1812,9 @@ impl Render for CrackView {
         if let Some(view) = &self.diff_view {
             root = root.child(self.render_diff_view(view, window, cx));
         }
+        if let Some(stats) = &self.stats {
+            root = root.child(self.render_stats(stats, window, cx));
+        }
 
         if let Some((dialog, _)) = &self.providers {
             root = root.child(
