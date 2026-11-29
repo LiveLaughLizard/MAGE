@@ -10,8 +10,17 @@
 //! runtime = "podman"          # docker: the program (default docker)
 //! network = false             # docker: no network in the container
 //! host = "me@build-box"       # ssh: where commands run
-//! remote_dir = "/srv/app"     # ssh: the project's copy there (default: the same path)
+//! remote_dir = "/srv/app"     # ssh, modal: the project's copy there (default: the same path)
+//! sandbox = "sb-abc123"       # modal: commands run in this running sandbox,
+//! gpu = "a10g"                #   or in a fresh container from `image` (with a GPU)
+//! volumes = ["data"]          # modal: volumes mounted at /mnt/<name>
+//! upload = false              # modal: don't upload the project with each command
 //! ```
+//!
+//! Modal (`modal shell`, its CLI, signed in) runs each command in a fresh container
+//! with a copy of the project uploaded to `/mnt/<folder>`, so what commands change there
+//! doesn't come back; or in a running sandbox, where it stays. Builds without `cloud`
+//! have no Modal backend.
 //!
 //! A container gets the project mounted at the same path, so the file tools and the
 //! commands see the same files. Over SSH, commands run in the remote copy: keep it in
@@ -31,6 +40,10 @@ pub struct ShellConfig {
     pub network: Option<bool>,
     pub host: Option<String>,
     pub remote_dir: Option<String>,
+    pub sandbox: Option<String>,
+    pub gpu: Option<String>,
+    pub volumes: Vec<String>,
+    pub upload: Option<bool>,
 }
 
 fn quote(text: &str) -> String {
@@ -44,7 +57,7 @@ impl ShellConfig {
 
     /// Whether commands run somewhere other than this machine's sandbox.
     pub fn remote(&self) -> bool {
-        matches!(self.backend(), "docker" | "podman" | "ssh")
+        matches!(self.backend(), "docker" | "podman" | "ssh" | "modal")
     }
 
     /// The command line that runs `command` in `workdir` there, or `None` to run it here.
@@ -149,7 +162,67 @@ impl ShellConfig {
                     .to_vec(),
                 ))
             }
-            other => anyhow::bail!("[shell] backend {other:?}: use local, docker, podman or ssh"),
+            "modal" => self.modal_argv(command, root, &below),
+            other => {
+                anyhow::bail!("[shell] backend {other:?}: use local, docker, podman, ssh or modal")
+            }
+        }
+    }
+
+    /// `modal shell`: in the running sandbox, or a fresh container with the project
+    /// uploaded (where commands start in `/mnt/<folder>`, the folder they ran in here).
+    #[cfg_attr(not(feature = "cloud"), allow(unused_variables))]
+    fn modal_argv(
+        &self,
+        command: &str,
+        root: &Path,
+        below: &dyn Fn(&str) -> String,
+    ) -> anyhow::Result<Option<Vec<String>>> {
+        #[cfg(not(feature = "cloud"))]
+        anyhow::bail!(
+            "[shell] backend = \"modal\" runs commands in Modal's cloud, which this build leaves out"
+        );
+        #[cfg(feature = "cloud")]
+        {
+            let mut argv: Vec<String> = vec!["modal".into(), "shell".into()];
+            let there = match self.sandbox.as_deref().filter(|s| !s.is_empty()) {
+                Some(sandbox) => {
+                    argv.push(sandbox.to_owned());
+                    self.remote_dir
+                        .as_deref()
+                        .filter(|d| !d.is_empty())
+                        .map(below)
+                }
+                None => {
+                    if let Some(image) = self.image.as_deref().filter(|i| !i.is_empty()) {
+                        argv.extend(["--image".into(), image.to_owned()]);
+                    }
+                    if let Some(gpu) = self.gpu.as_deref().filter(|g| !g.is_empty()) {
+                        argv.extend(["--gpu".into(), gpu.to_owned()]);
+                    }
+                    for volume in &self.volumes {
+                        argv.extend(["--volume".into(), volume.clone()]);
+                    }
+                    if let Some(dir) = self.remote_dir.as_deref().filter(|d| !d.is_empty()) {
+                        Some(below(dir))
+                    } else if self.upload != Some(false) {
+                        let name = root
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "project".into());
+                        argv.extend(["--add-local".into(), root.display().to_string()]);
+                        Some(below(&format!("/mnt/{name}")))
+                    } else {
+                        None
+                    }
+                }
+            };
+            let run = match there {
+                Some(dir) => format!("cd {} && bash -lc {}", quote(&dir), quote(command)),
+                None => format!("bash -lc {}", quote(command)),
+            };
+            argv.extend(["--no-pty".into(), "--cmd".into(), run]);
+            Ok(Some(argv))
         }
     }
 
@@ -157,6 +230,11 @@ impl ShellConfig {
     pub fn summary(&self) -> String {
         match self.backend() {
             "ssh" => format!("ssh {}", self.host.as_deref().unwrap_or("?")),
+            "modal" => match (&self.sandbox, &self.image) {
+                (Some(s), _) => format!("modal {s}"),
+                (None, Some(i)) => format!("modal {i}"),
+                _ => "modal".into(),
+            },
             other => match (&self.container, &self.image) {
                 (Some(c), _) => format!("{other} exec {c}"),
                 (None, Some(i)) => format!("{other} {i}"),
@@ -174,6 +252,15 @@ impl ShellConfig {
                     "in a fresh `{i}` container each time (the project mounted at the same path)"
                 ),
                 _ => return None,
+            },
+            "modal" => match self.sandbox.as_deref() {
+                Some(sandbox) => format!("in the Modal sandbox `{sandbox}`"),
+                None if self.remote_dir.is_some() || self.upload == Some(false) => {
+                    "in a fresh Modal container each time".into()
+                }
+                None => "in a fresh Modal container each time, with a copy of the project under /mnt that's \
+                     thrown away afterwards (changes there don't reach the user's copy)"
+                    .into(),
             },
             "ssh" => format!(
                 "on {} over SSH, in {}",
@@ -252,6 +339,63 @@ mod tests {
             format!("docker exec -i -w {there} dev bash -lc ls")
         );
         assert_eq!(posix(Path::new("/")), "/");
+
+        #[cfg(feature = "cloud")]
+        {
+            let fresh = ShellConfig {
+                backend: Some("modal".into()),
+                image: Some("python:3.13".into()),
+                gpu: Some("a10g".into()),
+                volumes: vec!["data".into()],
+                ..Default::default()
+            };
+            assert_eq!(
+                fresh
+                    .argv("pytest", &root.join("tests"), root)
+                    .unwrap()
+                    .unwrap(),
+                [
+                    "modal",
+                    "shell",
+                    "--image",
+                    "python:3.13",
+                    "--gpu",
+                    "a10g",
+                    "--volume",
+                    "data",
+                    "--add-local",
+                    &root.display().to_string(),
+                    "--no-pty",
+                    "--cmd",
+                    "cd '/mnt/app/tests' && bash -lc 'pytest'",
+                ]
+            );
+            let sandbox = ShellConfig {
+                backend: Some("modal".into()),
+                sandbox: Some("sb-123".into()),
+                remote_dir: Some("/work".into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                sandbox.argv("ls", root, root).unwrap().unwrap().join(" "),
+                "modal shell sb-123 --no-pty --cmd cd '/work' && bash -lc 'ls'"
+            );
+            assert!(
+                sandbox
+                    .describe()
+                    .unwrap()
+                    .contains("Modal sandbox `sb-123`")
+            );
+        }
+        #[cfg(not(feature = "cloud"))]
+        assert!(
+            ShellConfig {
+                backend: Some("modal".into()),
+                ..Default::default()
+            }
+            .argv("ls", root, root)
+            .is_err()
+        );
         assert_eq!(posix(Path::new("a/./b")), "a/b");
 
         let ssh = ShellConfig {

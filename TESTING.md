@@ -138,6 +138,10 @@ and how it feels to use.
 - [ ] **The SSH shell backend against a real host** (`remote_dir`, quoting, a
   dropped connection), and Podman. Checked: Docker with `ubuntu:22.04` (same path, the
   user's uid, the file made in the project), and a project's `[shell]` being ignored.
+- [ ] **Modal shell backend**: with the `modal` CLI signed in, run a command in a fresh
+  container (`image`, `gpu`, the project uploaded to /mnt) and in a running sandbox;
+  check output, a failing command's exit code, and how long uploading a big project
+  takes. The command lines are unit-tested; Modal itself isn't.
 
 ## Learning
 

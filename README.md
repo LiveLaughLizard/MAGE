@@ -688,12 +688,19 @@ network = false          # no network inside
 # backend = "docker"; container = "dev"            # or run in a container that's up
 # backend = "podman"                               # the same, with Podman
 # backend = "ssh"; host = "me@build-box"; remote_dir = "/srv/app"
+# backend = "modal"; image = "python:3.13"; gpu = "a10g"  # a fresh Modal container per command
+# backend = "modal"; sandbox = "sb-abc123"; remote_dir = "/work"  # or a running sandbox
 ```
 
 Containers run as you, so the files commands make are yours, and the file tools see
 the same files the commands do. Over SSH, commands run in the remote copy of the
 project (keep it in step with a shared filesystem or a sync tool); the file tools work
-on this machine's. The model is told where its commands run, the sidebar shows it, and
+on this machine's. Modal uses its `modal` command (install it and sign in first): a
+fresh container gets a copy of the project uploaded to `/mnt/<folder>` with each
+command, and what the command changes there is thrown away, which suits tests and GPU
+jobs. Large build folders are uploaded too; set `upload = false` (and `volumes`, or a
+`remote_dir`) to work from a Modal volume instead, or use a running `sandbox`, where
+changes stay. Builds without `cloud` have no Modal backend. The model is told where its commands run, the sidebar shows it, and
 permission rules apply as before; the container (or the other machine) takes the place
 of the sandbox.
 
