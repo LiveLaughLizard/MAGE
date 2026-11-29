@@ -222,10 +222,12 @@ and how it feels to use.
   flipping.
 
 - [ ] **The Settings page by mouse**: click each section, every switch, choice and
-  list (and that the change shows at once and is kept after a restart), type in the
-  search, "Open config file", and close by esc, the Close link and a click outside.
-  Each section, an open list and a search are checked by screenshot; the clicking
-  isn't.
+  list (and that the change shows at once and is kept after a restart), every button
+  (MCP servers, extensions, skills, AGENTS.md, reload, trust hooks, memory, export,
+  usage), connecting a provider in the Providers section (and esc there going back to
+  the list, then closing), type in the search, "Open config file", and close by esc,
+  the Close link and a click outside. Each section, an open list and a search are
+  checked by screenshot; the clicking isn't.
 
 ## Platforms (needs the hardware)
 

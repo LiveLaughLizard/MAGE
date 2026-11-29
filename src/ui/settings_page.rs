@@ -1,7 +1,10 @@
-//! The Settings page (ctrl-, , /settings, or Settings in the command palette): every
-//! setting by section, each with what it does and a control to change it: a switch, a
-//! row of choices, or a list that opens for long ones (fonts, models). A search box
-//! finds a setting by name. Changes apply at once, as in `settings.rs`.
+//! The Settings page (ctrl-, or /settings): providers, models and every other setting
+//! by section, each with what it does and a control to change it: a switch, a row of
+//! choices, a list that opens for long ones (fonts, models), or a button for things
+//! that open or run (MCP servers, memory, reloading). The Providers section is the
+//! providers view itself. A search box finds a setting by name. Changes apply at once,
+//! as in `settings.rs`. Things done in a conversation (`/goal`, `/review`, `/export`…)
+//! are slash commands, not settings.
 
 use super::input::TextInput;
 use super::picker::PickerItem;
@@ -19,11 +22,15 @@ enum Control {
     Choices(Vec<PickerItem>),
     /// Many choices: the current one, opening into the list.
     List(Vec<PickerItem>),
+    /// Opens or runs something; the label says what.
+    Button(&'static str),
+    /// Nothing to change: a fact (a shortcut's keys).
+    Info(&'static str),
 }
 
 struct Row {
     key: &'static str,
-    section: &'static str,
+    pub(super) section: &'static str,
     title: &'static str,
     help: &'static str,
     control: Control,
@@ -31,18 +38,23 @@ struct Row {
 
 /// The sections, in order.
 const SECTIONS: &[(&str, &str)] = &[
+    ("Providers", "Accounts, keys and servers"),
+    ("Agent", "The model and how it works"),
     ("Appearance", "How crack looks"),
-    ("Agent", "How the model works"),
     ("Permissions", "What runs without asking"),
     ("Sandbox", "Where shell commands run"),
+    ("Extensions", "Skills, plugins, MCP servers"),
+    ("Project", "This project's files and memory"),
     ("Voice", "Talking and listening"),
     ("Access", "Other ways in"),
+    ("Usage", "What crack has spent"),
+    ("Keyboard", "Shortcuts"),
 ];
 
 pub struct Page {
-    section: &'static str,
+    pub(super) section: &'static str,
     /// The list that's open, if any.
-    open: Option<&'static str>,
+    pub(super) open: Option<&'static str>,
     search: Entity<TextInput>,
     scroll: ScrollHandle,
 }
@@ -78,12 +90,15 @@ fn meaning(item: &PickerItem) -> Option<String> {
 
 impl CrackView {
     pub(super) fn open_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_page.is_some() {
+            return;
+        }
         self.picker = None;
         let search = cx.new(|cx| TextInput::new(false, "Search settings", cx));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         window.focus(&search.read(cx).focus_handle(cx));
         self.settings_page = Some(Page {
-            section: SECTIONS[0].0,
+            section: "Agent",
             open: None,
             search,
             scroll: ScrollHandle::new(),
@@ -91,11 +106,59 @@ impl CrackView {
         cx.notify();
     }
 
-    fn settings_rows(&self, cx: &gpui::App) -> Vec<Row> {
+    /// Settings on a section, ready to open it (Providers needs its view made).
+    pub(super) fn show_settings_section(
+        &mut self,
+        name: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if name == "Providers" && self.providers.is_none() {
+            self.open_providers(None, window, cx);
+            return;
+        }
+        if let Some(page) = self.settings_page.as_mut() {
+            page.section = name;
+            page.open = None;
+            page.search.update(cx, |s, cx| s.set_text("", cx));
+        }
+        cx.notify();
+    }
+
+    /// A button on the page: close it and do what the command does.
+    fn settings_button(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match key {
+            "providers" => self.show_settings_section("Providers", window, cx),
+            // These only say what happened, so the page stays.
+            "reload" | "trust-hooks" | "export-memory" => {
+                self.run_command(key, "", window, cx);
+            }
+            _ => {
+                self.close_settings_page(window, cx);
+                self.run_command(key, "", window, cx);
+            }
+        }
+    }
+
+    fn settings_rows(&self, window: &Window, cx: &gpui::App) -> Vec<Row> {
         let sandbox = crate::policy::Sandbox::resolve(&self.ws.config.permissions);
         let state = crate::state::State::load();
         let choices = |key: &str| self.setting_choices(key, cx);
         let mut rows = vec![
+            Row {
+                key: "providers",
+                section: "Providers",
+                title: "Providers",
+                help: "Connect model providers: API keys, cloud sign-in (Bedrock, Vertex, Azure) and local servers.",
+                control: Control::Button("Open"),
+            },
+            Row {
+                key: "sidebar",
+                section: "Appearance",
+                title: "Sidebar",
+                help: "The panel beside the conversation: the session's files, todos, context and costs. ctrl-x b also toggles it.",
+                control: Control::Switch(self.sidebar_visible(window)),
+            },
             Row {
                 key: "theme",
                 section: "Appearance",
@@ -128,6 +191,20 @@ impl CrackView {
         });
         rows.extend([
             Row {
+                key: "model",
+                section: "Agent",
+                title: "Model",
+                help: "The model this tab uses. Connect more providers in Providers; ctrl-x m switches from the prompt.",
+                control: Control::List(choices("model")),
+            },
+            Row {
+                key: "agent",
+                section: "Agent",
+                title: "Agent",
+                help: "Build has every tool; Plan only reads, to investigate and plan. Tab switches from the prompt.",
+                control: Control::Choices(choices("agent")),
+            },
+            Row {
                 key: "effort",
                 section: "Agent",
                 title: "Reasoning effort",
@@ -138,7 +215,7 @@ impl CrackView {
                 key: "mode",
                 section: "Agent",
                 title: "Mode",
-                help: "How much crack does before asking you. Shift-tab cycles it from the prompt.",
+                help: "How much crack does before asking you. /normal, /accept-edits, /review-edits and /yolo switch from the prompt.",
                 control: Control::Choices(choices("mode")),
             },
             Row {
@@ -215,6 +292,87 @@ impl CrackView {
             help: "Reads every answer aloud. ctrl-x v talks to crack; /voice on starts the hands-free assistant. [voice] in the config picks the voices.",
             control: Control::Switch(state.speak_replies.unwrap_or(false)),
         });
+        rows.push(Row {
+            key: "voice_assistant",
+            section: "Voice",
+            title: "Voice assistant",
+            help: "Hands-free: say the wake word (\"hey crack\"), pause, then ask; the answer is read aloud. Listens on this machine only.",
+            control: Control::Switch(self.voice.assistant.is_some()),
+        });
+        rows.extend([
+            Row {
+                key: "mcp",
+                section: "Extensions",
+                title: "MCP servers",
+                help: "The tool servers crack is connected to: their status, their tools, and reconnecting one.",
+                control: Control::Button("Manage…"),
+            },
+            Row {
+                key: "extensions",
+                section: "Extensions",
+                title: "Extensions and plugins",
+                help: "Install, update and remove skill packs, plugins and MCP servers from marketplaces.",
+                control: Control::Button("Browse…"),
+            },
+            Row {
+                key: "skills",
+                section: "Extensions",
+                title: "Skills",
+                help: "The skills crack has for this project, to read or run one.",
+                control: Control::Button("Browse…"),
+            },
+            Row {
+                key: "init",
+                section: "Project",
+                title: "AGENTS.md",
+                help: "Has the model write or update this project's instructions file, read at the start of every session.",
+                control: Control::Button("Create or update"),
+            },
+            Row {
+                key: "reload",
+                section: "Project",
+                title: "Reload",
+                help: "Rereads AGENTS.md, skills and the config after you've changed them outside crack.",
+                control: Control::Button("Reload"),
+            },
+            Row {
+                key: "trust-hooks",
+                section: "Project",
+                title: "Project hooks",
+                help: "Hooks this project's own config defines stay off until you trust them.",
+                control: Control::Button("Trust"),
+            },
+            Row {
+                key: "memory",
+                section: "Project",
+                title: "Memory",
+                help: "What crack remembers about this project: review, pin, edit or delete each memory.",
+                control: Control::Button("Open"),
+            },
+            Row {
+                key: "export-memory",
+                section: "Project",
+                title: "Export memories",
+                help: "Writes them to .crack/MEMORY.md, for your team to review and commit.",
+                control: Control::Button("Export"),
+            },
+            Row {
+                key: "stats",
+                section: "Usage",
+                title: "Usage dashboard",
+                help: "Spending and tokens by day, model and project, over 7, 30 or 90 days.",
+                control: Control::Button("Open"),
+            },
+        ]);
+        for (keys, what) in super::KEYMAP {
+            rows.push(Row {
+                key: "keymap",
+                section: "Keyboard",
+                title: what,
+                help: "",
+                control: Control::Info(keys),
+            });
+        }
         #[cfg(feature = "web-ui")]
         rows.push(Row {
             key: "web_ui",
@@ -242,7 +400,8 @@ impl CrackView {
             page.scroll.clone(),
         );
         let query = search.read(cx).text().trim().to_lowercase();
-        let all = self.settings_rows(cx);
+        let providers = self.providers.as_ref().map(|(dialog, _)| dialog.clone());
+        let all = self.settings_rows(window, cx);
         // Only sections this build has settings in.
         let sections: Vec<&(&str, &str)> = SECTIONS
             .iter()
@@ -263,8 +422,11 @@ impl CrackView {
 
         // The sections, down the left.
         let mut nav = div()
+            .id("settings-nav")
             .flex_none()
-            .w(px(200.))
+            .w(px(190.))
+            .h_full()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -272,13 +434,13 @@ impl CrackView {
             .px(px(8.))
             .border_r_1()
             .border_color(theme::border());
-        for (name, about) in sections {
+        for (name, _) in &sections {
             let chosen = query.is_empty() && *name == section;
             nav = nav.child(
                 div()
                     .id(SharedString::from(format!("settings-section-{name}")))
                     .px(px(12.))
-                    .py(px(8.))
+                    .py(px(6.))
                     .cursor_pointer()
                     .border_l_2()
                     .border_color(if chosen {
@@ -292,13 +454,8 @@ impl CrackView {
                         theme::raised()
                     })
                     .hover(|d| d.bg(theme::raised_high()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(page) = this.settings_page.as_mut() {
-                            page.section = name;
-                            page.open = None;
-                            page.search.update(cx, |s, cx| s.set_text("", cx));
-                        }
-                        cx.notify();
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_settings_section(name, window, cx)
                     }))
                     .child(
                         div()
@@ -313,12 +470,6 @@ impl CrackView {
                                 FontWeight::NORMAL
                             })
                             .child(*name),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme::SMALL_SIZE)
-                            .text_color(theme::muted())
-                            .child(*about),
                     ),
             );
         }
@@ -329,16 +480,30 @@ impl CrackView {
         } else {
             format!("Settings matching “{}”", search.read(cx).text().trim())
         };
-        let mut list = div().flex().flex_col().child(
-            div()
-                .px(px(24.))
-                .pt(px(20.))
-                .pb(px(8.))
-                .text_size(px(18.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme::text())
-                .child(heading),
-        );
+        // Under the section's name, what it's about.
+        let about = sections
+            .iter()
+            .find(|(name, _)| query.is_empty() && *name == section)
+            .map(|(_, about)| *about);
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(24.))
+                    .pt(px(20.))
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme::text())
+                    .child(heading),
+            )
+            .child(
+                div()
+                    .px(px(24.))
+                    .pb(px(8.))
+                    .text_color(theme::muted())
+                    .child(about.unwrap_or("")),
+            );
         if rows.is_empty() {
             list = list.child(
                 div()
@@ -447,13 +612,21 @@ impl CrackView {
                     .child(header)
                     .child(
                         div().flex_1().min_h_0().flex().flex_row().child(nav).child(
-                            div()
-                                .id("settings-list")
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_y_scroll()
-                                .track_scroll(&scroll)
-                                .child(list),
+                            match providers.filter(|_| query.is_empty() && section == "Providers") {
+                                Some(dialog) => div()
+                                    .id("settings-providers")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .child(dialog),
+                                None => div()
+                                    .id("settings-list")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&scroll)
+                                    .child(list),
+                            },
                         ),
                     ),
             )
@@ -462,6 +635,7 @@ impl CrackView {
 
     pub(super) fn close_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_page = None;
+        self.providers = None;
         self.focus_prompt(window, cx);
         cx.notify();
     }
@@ -485,12 +659,15 @@ impl CrackView {
                     .font_weight(FontWeight::BOLD)
                     .child(row.title),
             )
-            .child(
-                div()
-                    .text_size(theme::SMALL_SIZE)
-                    .text_color(theme::muted())
-                    .child(row.help),
-            );
+            .when(!row.help.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(theme::SMALL_SIZE)
+                        .text_color(theme::muted())
+                        .child(row.help),
+                )
+            });
+        let compact = row.help.is_empty();
         let control: AnyElement = match &row.control {
             Control::Switch(on) => {
                 let on = *on;
@@ -524,6 +701,10 @@ impl CrackView {
                     .on_click(cx.listener(move |this, _, window, cx| match key {
                         "sandbox" | "network" | "server_compaction" | "clear_tool_results" => {
                             this.toggle_setting(key, cx)
+                        }
+                        "sidebar" => this.toggle_sidebar(window, cx),
+                        "voice_assistant" => {
+                            this.voice_command(if on { "off" } else { "on" }, window, cx)
                         }
                         _ => this.set_setting(key, if on { "off" } else { "on" }, window, cx),
                     }))
@@ -576,6 +757,28 @@ impl CrackView {
                 }
                 group.into_any_element()
             }
+            Control::Button(label) => div()
+                .id(SharedString::from(format!("setting-{key}")))
+                .flex_none()
+                .px(px(14.))
+                .py(px(5.))
+                .cursor_pointer()
+                .bg(theme::selected_bg())
+                .text_color(theme::text())
+                .hover(|d| d.bg(theme::raised_high()))
+                .child(*label)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.settings_button(key, window, cx)),
+                )
+                .into_any_element(),
+            Control::Info(text) => div()
+                .flex_none()
+                .px(px(8.))
+                .py(px(2.))
+                .bg(theme::raised_high())
+                .text_color(theme::text_soft())
+                .child(*text)
+                .into_any_element(),
             Control::List(items) => {
                 let current = items
                     .iter()
@@ -629,7 +832,7 @@ impl CrackView {
         let mut block = div()
             .mx(px(16.))
             .px(px(8.))
-            .py(px(14.))
+            .py(px(if compact { 7. } else { 14. }))
             .border_b_1()
             .border_color(theme::border())
             .flex()

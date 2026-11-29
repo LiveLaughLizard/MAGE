@@ -18,7 +18,7 @@ const SAMPLES: [&str; 3] = [
 ];
 
 const KEYS: [(&str, &str); 5] = [
-    ("ctrl-p", "every command"),
+    ("ctrl-,", "settings: providers, models and more"),
     ("tab", "switch Build / Plan (read-only)"),
     ("esc esc", "stop a running turn"),
     ("ctrl-x l", "your sessions"),

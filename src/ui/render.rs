@@ -451,14 +451,9 @@ impl CrackView {
                             key("tab", "agents")
                                 .on_click(cx.listener(|this, _, _, cx| this.cycle_agent(cx))),
                         )
-                        .child(key("ctrl+x p", "providers").on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_providers(None, window, cx)
-                            }),
-                        ))
-                        .child(key("ctrl+p", "commands").on_click(cx.listener(
-                            |this, _, window, cx| this.open_picker(PickerKind::Command, window, cx),
-                        ))),
+                        .child(key("ctrl+,", "settings").on_click(
+                            cx.listener(|this, _, window, cx| this.open_settings_page(window, cx)),
+                        )),
                 ),
         );
         let _ = window;
@@ -1725,11 +1720,6 @@ impl Render for CrackView {
             .font_family(theme::font())
             .text_size(theme::TEXT_SIZE)
             .line_height(theme::LINE_HEIGHT)
-            .on_action(
-                cx.listener(|this, _: &Providers, window, cx| {
-                    this.open_providers(None, window, cx)
-                }),
-            )
             .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                 this.new_tab(window, cx);
             }))
@@ -1753,9 +1743,6 @@ impl Render for CrackView {
             .on_action(cx.listener(|this, _: &OpenRecent3, w, cx| this.open_recent(2, w, cx)))
             .on_action(cx.listener(|this, _: &OpenRecent4, w, cx| this.open_recent(3, w, cx)))
             .on_action(cx.listener(|this, _: &OpenRecent5, w, cx| this.open_recent(4, w, cx)))
-            .on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
-                this.open_picker(PickerKind::Command, window, cx)
-            }))
             .on_action(cx.listener(|this, _: &ModelPicker, window, cx| {
                 this.open_picker(PickerKind::Model, window, cx)
             }))
@@ -1873,33 +1860,6 @@ impl Render for CrackView {
         }
         if self.settings_page.is_some() {
             root = root.child(self.render_settings_page(window, cx));
-        }
-
-        if let Some((dialog, _)) = &self.providers {
-            root = root.child(
-                div()
-                    .id("providers-backdrop")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .bg(theme::backdrop())
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .px(px(16.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.close_providers(window, cx)),
-                    )
-                    .child(
-                        div()
-                            .id("providers-frame")
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(dialog.clone()),
-                    ),
-            );
         }
 
         if let Some((text, _, error)) = &self.toast {

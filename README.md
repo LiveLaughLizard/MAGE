@@ -125,8 +125,8 @@ GitHub release.
 ## Providers
 
 The easiest way to connect one is in the app. Click **Connect a provider** on the home
-screen, or press `ctrl-x p` (also `/connect`, the command palette, or a "Connect…" row
-in the model picker). The Providers dialog lists every provider with its status.
+screen, or open Settings (`ctrl-,`) and its **Providers** section (also `/connect`, or a
+"Connect…" row in the model picker). It lists every provider with its status.
 Pick one to see:
 
 - links to its key or console page, which open in your browser;
@@ -247,8 +247,7 @@ that issued it.
 | `enter` / `shift-enter`, `ctrl-j` | Send / new line |
 | `ctrl-enter` (`cmd-enter` on macOS) | Tell the running turn now, same as `/btw` |
 | `tab`, `shift-tab` | Cycle agent: Build (all tools) and Plan (read-only) |
-| `ctrl-p` | Command palette |
-| `ctrl-x p` | Providers: connect API keys, cloud accounts and local servers |
+| `ctrl-,` | Settings: providers, models and everything else |
 | `ctrl-x m`, `f2` | Model picker, cycle recent models |
 | `ctrl-t`, `ctrl-x e` | Cycle effort, effort picker |
 | `ctrl-x n`, `ctrl-x l` | New session in this tab, sessions |
@@ -1006,7 +1005,7 @@ preferences, how the project works, decisions and why, and gotchas that cost tim
 - **Before each request,** the relevant ones (pinned, plus the best matches for what you
   asked) go to the model with your message. The system prompt doesn't change, so the
   prompt cache keeps working. The model can also search them with `recall`.
-- **The Memory panel** (`/memory` or the command palette) lists them, newest unreviewed
+- **The Memory panel** (`/memory`, or Settings → Project) lists them, newest unreviewed
   first. Enter opens the actions: keep, pin, edit, open the session it came from, or
   delete; ctrl-d twice also deletes.
 - **`/export-memory`** writes `.crack/MEMORY.md` for your team to review and commit.
@@ -1113,18 +1112,27 @@ servers off, or `lsp_wait_ms` to change how long crack waits for diagnostics aft
 
 ## Settings
 
-The Settings page (ctrl-, , `/settings`, or Settings in the ctrl-p palette) lists
-every setting by section, with what it does and a control to change it: a switch, a
-row of choices, or a list for long ones like fonts and models. The search box at the
-top finds a setting by name; esc closes the page.
+Settings (`ctrl-,` or `/settings`) is where everything about crack is set up. Each
+setting says what it does and has a control to change it: a switch, a row of choices,
+a list for long ones like fonts and models, or a button for things that open or run.
+The search box at the top finds a setting by name; esc closes the page.
 
-- **Appearance:** theme, font, and the kanban bar.
-- **Agent:** reasoning effort, mode, the explorer model, and Claude's server-side
-  compaction and clearing of old tool results.
+- **Providers:** connect providers with API keys, cloud sign-in or local servers.
+- **Agent:** the model, Build or Plan, reasoning effort, mode, the explorer model, and
+  Claude's server-side compaction and clearing of old tool results.
+- **Appearance:** theme, font, the sidebar and the kanban bar.
 - **Permissions:** file edits, shell commands not on the safe list, web fetches.
 - **Sandbox:** the sandbox, and whether commands in it can reach the network.
-- **Voice:** reading answers aloud.
+- **Extensions:** MCP servers, extensions and plugins, skills.
+- **Project:** AGENTS.md, reloading the config, trusting project hooks, memory.
+- **Voice:** reading answers aloud, and the voice assistant.
 - **Access:** the web UI.
+- **Usage:** the spending dashboard.
+- **Keyboard:** every shortcut.
+
+Things you do in a conversation are slash commands typed in the prompt (`/` lists them
+as you type): `/goal`, `/loop`, `/btw`, `/review`, `/commit`, `/compact`, `/export`,
+`/branch`, `/undo` and the rest.
 
 Changes apply at once. Theme and font are remembered; the rest is saved to your own
 `~/.config/crack/config.toml` ("Open config file" on the page opens it).
@@ -1313,7 +1321,7 @@ write (a project's, a plugin's) is size-limited before it reaches the model; you
 isn't.
 
 Hooks run in parallel with a 60-second timeout by default (`timeout`, up to 600). Hooks from a project's own config don't run
-until you trust them, by running `crack hooks trust` or from the command palette. `crack
+until you trust them, by running `crack hooks trust` or from Settings → Project. `crack
 hooks` lists them all.
 
 ## Web search
@@ -1387,7 +1395,7 @@ edits = "allow"           # or "ask"
 bash  = "ask"             # or "allow" for commands on neither list
 ```
 
-**Modes** are in the command palette (`ctrl-p`) and as slash commands:
+**Modes** are in Settings → Agent (`ctrl-,`) and are slash commands too:
 - **Normal**
 - **Accept edits:** file edits in the project never ask.
 - **Review edits** (`/review-edits`): every file change asks first, and the card shows it hunk
@@ -1424,7 +1432,8 @@ time (that label stays on those folders). It's weaker than on Linux and macOS:
 crack checks once at startup that the sandbox works; if it doesn't, it asks before
 commands outside the safe list.
 
-Because the sandbox confines them, unknown commands don't need to ask. `ctrl-p` has:
+Because the sandbox confines them, unknown commands don't need to ask. Settings →
+Sandbox has:
 - **Sandbox: on / off**
 - **Sandbox: allow / block network access.** Network is allowed by default so builds
   can fetch dependencies.
@@ -1495,7 +1504,7 @@ headers.
   Its contents go along with your message. The model can also read resources itself
   with the `read_mcp_resource` tool, which Plan gets too, since reading changes nothing.
 - **Prompts:** a server's prompts are slash commands, `/server:prompt`. They're
-  suggested as you type `/` and listed in the command palette. Arguments go after the
+  suggested as you type `/`. Arguments go after the
   command, as `name=value` or as plain text for the first one:
   `/github:review focus=security`.
 - **Live updates:** when a server announces that its tools, resources or prompts

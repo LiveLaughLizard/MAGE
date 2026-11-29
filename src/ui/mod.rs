@@ -33,8 +33,6 @@ use gpui::{
 actions!(
     crack,
     [
-        CommandPalette,
-        Providers,
         ModelPicker,
         EffortPicker,
         AgentPicker,
@@ -91,8 +89,7 @@ actions!(
 );
 
 pub(crate) const KEYMAP: &[(&str, &str)] = &[
-    ("ctrl-p", "Command palette"),
-    ("ctrl-x p", "Providers: connect API keys and cloud accounts"),
+    ("ctrl-,", "Settings: providers, models and everything else"),
     ("ctrl-x m", "Switch model"),
     ("f2", "Cycle recent models"),
     ("ctrl-t", "Cycle reasoning effort"),
@@ -134,12 +131,10 @@ fn bind_keys(cx: &mut App) {
     let ws = Some("Workspace");
     let prompt = Some("Prompt");
     cx.bind_keys([
-        KeyBinding::new("ctrl-p", CommandPalette, ws),
         KeyBinding::new("ctrl-,", OpenSettings, ws),
         KeyBinding::new("ctrl-x u", Undo, ws),
         KeyBinding::new("ctrl-x r", Redo, ws),
         KeyBinding::new("ctrl-x d", ShowDiff, ws),
-        KeyBinding::new("ctrl-x p", Providers, ws),
         KeyBinding::new("ctrl-x m", ModelPicker, ws),
         KeyBinding::new("ctrl-x e", EffortPicker, ws),
         KeyBinding::new("ctrl-x a", AgentPicker, ws),

@@ -731,7 +731,7 @@ pub fn run(writable: &[PathBuf], network: bool, program: &[String]) -> io::Resul
 
 /// Why `--no-network` is refused.
 pub const NO_NETWORK_BLOCKING: &str = "Windows can't block a sandboxed command's network without \
-     administrator rights; allow sandbox network (ctrl-p), or turn the sandbox off";
+     administrator rights; allow sandbox network (Settings, ctrl-, \u{2192} Sandbox), or turn the sandbox off";
 
 fn launch(token: &Handle, temp: Option<&Path>, program: &[String]) -> io::Result<u32> {
     // The command shares the helper's stdin, stdout and stderr.

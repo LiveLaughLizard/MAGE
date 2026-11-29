@@ -167,6 +167,15 @@ impl CrackView {
         let choice = |id: &str, title: &str, current: bool| item(id, title, String::new(), current);
         match Some(key) {
             Some("effort") => self.effort_items(),
+            Some("agent") => self.agent_items(),
+            // The models of connected providers (Providers connects more).
+            Some("model") => self
+                .model_items()
+                .into_iter()
+                .filter(|m| {
+                    m.category.as_deref() != Some("Recent") && !m.id.starts_with("connect:")
+                })
+                .collect(),
             Some("theme") => {
                 let current = theme::theme_name();
                 [
@@ -347,6 +356,12 @@ impl CrackView {
                     self.set_effort(effort, cx);
                 }
             }
+            "agent" => {
+                if let Some(agent) = crate::tools::Agent::parse(value) {
+                    self.selection.agent = agent;
+                }
+            }
+            "model" => self.set_model(value.to_owned(), cx),
             "theme" => {
                 theme::set_theme(value);
                 crate::state::State::update(|s| s.theme = Some(value.to_owned()));

@@ -65,7 +65,7 @@ pub fn run(workspace: &mut Workspace, selection: &Selection) -> i32 {
         .map(|p| p.id.as_str())
         .collect();
     if available.is_empty() {
-        r.fail("providers", "none configured: set an API key (e.g. ANTHROPIC_API_KEY) or run crack and press ctrl-x p");
+        r.fail("providers", "none configured: set an API key (e.g. ANTHROPIC_API_KEY) or run crack and open Settings (ctrl-,) \u{2192} Providers");
     } else {
         r.ok("providers", available.join(", "));
     }
@@ -154,7 +154,7 @@ pub fn run(workspace: &mut Workspace, selection: &Selection) -> i32 {
             r.fail(
                 "sandbox",
                 format!(
-                    "{} couldn't run a command; turn it off in ctrl-p or check user namespaces",
+                    "{} couldn't run a command; turn it off in Settings (ctrl-,) \u{2192} Sandbox or check user namespaces",
                     sandbox.backend()
                 ),
             );

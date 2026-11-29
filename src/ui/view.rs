@@ -975,7 +975,7 @@ impl CrackView {
     }
 
     /// Runs a slash command. Returns false when `name` isn't one (it may be a skill).
-    fn run_command(
+    pub(super) fn run_command(
         &mut self,
         name: &str,
         args: &str,
@@ -1244,7 +1244,7 @@ impl CrackView {
                 if !config.hooks.untrusted().is_empty() && !self.hooks_warned {
                     self.hooks_warned = true;
                     self.show_toast(
-                        "This project has hooks that won't run until you trust them: ctrl-p \u{2192} Trust project hooks",
+                        "This project has hooks that won't run until you trust them: Settings (ctrl-,) \u{2192} Project \u{2192} Project hooks",
                         true,
                         cx,
                     );
@@ -2106,7 +2106,7 @@ impl CrackView {
         cx.notify();
     }
 
-    fn set_model(&mut self, model: String, cx: &mut Context<Self>) {
+    pub(super) fn set_model(&mut self, model: String, cx: &mut Context<Self>) {
         self.recent_models.retain(|m| m != &model);
         self.recent_models.insert(0, model.clone());
         self.recent_models.truncate(8);
@@ -2162,7 +2162,6 @@ impl CrackView {
             PickerKind::Agent => ("Select agent", self.agent_items(), false),
             PickerKind::Session => ("Sessions", self.session_items(), true),
             PickerKind::Skill => ("Skills", self.skill_items(), true),
-            PickerKind::Command => ("Commands", self.command_items(), false),
             PickerKind::Help => ("Keybindings", help_items(), false),
             PickerKind::Mcp => ("MCP servers", self.mcp_items(), true),
             PickerKind::Undo => ("Undo", self.undo_items(), true),
@@ -2271,9 +2270,6 @@ impl CrackView {
                     .update(cx, |input, cx| input.set_text(format!("/{id} "), cx));
                 self.autocomplete.clear();
             }
-            PickerKind::Command => {
-                self.submit_text(format!("/{id}"), window, cx);
-            }
             PickerKind::Help => {}
             PickerKind::Undo => self.confirm_rewind(&id, cx),
             PickerKind::Memory => self.open_memory(&id, window, cx),
@@ -2359,7 +2355,7 @@ impl CrackView {
             title: "Manage providers…".into(),
             description: Some("API keys, cloud sign-in, local servers".into()),
             category: Some("Connect a provider".into()),
-            footer: Some("ctrl-x p".into()),
+            footer: Some("ctrl-,".into()),
             ..Default::default()
         });
         items
@@ -2371,10 +2367,11 @@ impl CrackView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.picker = None;
+        // Providers is a section of the Settings page.
+        self.open_settings_page(window, cx);
         let ws = &self.ws;
         let dialog = cx.new(|cx| {
-            ProvidersDialog::new(
+            let mut dialog = ProvidersDialog::new(
                 ws.cwd.clone(),
                 ws.config.clone(),
                 ws.registry.clone(),
@@ -2382,16 +2379,15 @@ impl CrackView {
                 initial,
                 window,
                 cx,
-            )
+            );
+            dialog.embedded = true;
+            dialog
         });
         let subscription = cx.subscribe_in(&dialog, window, Self::on_providers_event);
         self.providers = Some((dialog, subscription));
-        cx.notify();
-    }
-
-    pub(super) fn close_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.providers = None;
-        self.focus_prompt(window, cx);
+        if let Some(page) = self.settings_page.as_mut() {
+            page.section = "Providers";
+        }
         cx.notify();
     }
 
@@ -2403,7 +2399,7 @@ impl CrackView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ProvidersEvent::Dismiss => self.close_providers(window, cx),
+            ProvidersEvent::Dismiss => self.close_settings_page(window, cx),
             ProvidersEvent::Changed {
                 config,
                 registry,
@@ -2455,7 +2451,7 @@ impl CrackView {
             .collect()
     }
 
-    fn agent_items(&self) -> Vec<PickerItem> {
+    pub(super) fn agent_items(&self) -> Vec<PickerItem> {
         [
             (Agent::Build, "Full tools: edit files, run commands"),
             (Agent::Plan, "Read-only: investigate and plan"),
@@ -2491,78 +2487,6 @@ impl CrackView {
                 ..Default::default()
             })
             .collect()
-    }
-
-    fn command_items(&self) -> Vec<PickerItem> {
-        let keys: HashMap<&str, &str> = [
-            ("new", "ctrl-x n"),
-            ("sessions", "ctrl-x l"),
-            ("models", "ctrl-x m"),
-            ("connect", "ctrl-x p"),
-            ("tab", "ctrl-x t"),
-            ("close", "ctrl-x w"),
-            ("effort", "ctrl-t"),
-            ("agents", "tab"),
-            ("skills", "ctrl-x k"),
-            ("copy", "ctrl-x y"),
-            ("sidebar", "ctrl-x b"),
-            ("undo", "ctrl-x u"),
-            ("redo", "ctrl-x r"),
-            ("diff", "ctrl-x d"),
-            ("settings", "ctrl-,"),
-            ("help", "ctrl-x h"),
-            ("exit", "ctrl-x q"),
-        ]
-        .into_iter()
-        .collect();
-        let group = |name: &str| match name {
-            "new" | "sessions" | "rename" | "pin" | "branch" | "copy" | "tab" | "close"
-            | "goal" | "loop" | "btw" => "Session",
-            "settings" => "System",
-            "models" | "effort" | "agents" | "connect" => "Agent",
-            "skills" | "init" | "reload" | "cd" | "compact" | "undo" | "redo" | "diff"
-            | "trust-hooks" | "commit" | "learn" | "memory" | "remember" | "export-memory"
-            | "usage" | "extensions" | "plugin" | "export" | "import" | "move" => "Session",
-            "yolo" | "accept-edits" | "review-edits" | "normal" | "sandbox" | "sandbox-network" => {
-                "Safety"
-            }
-            _ => "System",
-        };
-        let mut items: Vec<PickerItem> = COMMANDS
-            .iter()
-            .filter(|(name, _, _)| {
-                !matches!(*name, "rename" | "cd" | "btw") && command_available(name)
-            })
-            .map(|(name, description, _)| PickerItem {
-                id: name.to_string(),
-                title: description.to_string(),
-                description: Some(format!("/{name}")),
-                category: Some(group(name).into()),
-                footer: keys.get(name).map(|k| k.to_string()),
-                ..Default::default()
-            })
-            .collect();
-        // MCP prompts run as `/server:prompt`.
-        for prompt in self.ws.mcp.prompts() {
-            let command = prompt.command();
-            items.push(PickerItem {
-                title: if prompt.description.is_empty() {
-                    format!("{} prompt from {}", prompt.name, prompt.server)
-                } else {
-                    prompt.description.lines().next().unwrap_or("").to_owned()
-                },
-                description: Some(format!("/{command}")),
-                id: command,
-                category: Some("MCP".into()),
-                ..Default::default()
-            });
-        }
-        items.sort_by_key(|i| {
-            ["Session", "Agent", "Safety", "Project", "MCP", "System"]
-                .iter()
-                .position(|g| Some(*g) == i.category.as_deref())
-        });
-        items
     }
 }
 
