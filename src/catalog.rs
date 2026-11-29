@@ -355,6 +355,7 @@ fn install_skills(entry: &Entry, repo: &str, paths: &[&str]) -> anyhow::Result<S
 
     // Only the skill folders (and the repository's top-level files, for the license).
     let url = format!("https://github.com/{repo}.git");
+    crate::workspace::ensure_network(&url, "downloading extensions")?;
     git(
         &scratch.0,
         &[

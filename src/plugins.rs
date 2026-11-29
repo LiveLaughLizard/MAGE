@@ -158,6 +158,7 @@ fn scratch(label: &str) -> anyhow::Result<Scratch> {
 
 /// A shallow clone of `url` (at `reference`, a branch or tag, when given).
 fn clone(url: &str, reference: Option<&str>, into: &Path) -> anyhow::Result<String> {
+    crate::workspace::ensure_network(url, "downloading plugins")?;
     let parent = into.parent().expect("clone target has a parent");
     let name = into.file_name().unwrap().to_string_lossy().into_owned();
     let mut args = vec!["clone", "--depth=1", "--no-tags", "--quiet"];

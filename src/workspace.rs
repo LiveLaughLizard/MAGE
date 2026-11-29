@@ -296,6 +296,31 @@ impl Workspace {
     }
 }
 
+/// Refuses `what` when it would fetch `source` from the network and this build has no
+/// network access (built without `cloud`). Local paths and `file://` URLs are fine.
+pub fn ensure_network(source: &str, what: &str) -> anyhow::Result<()> {
+    let remote =
+        source.contains("://") && !source.starts_with("file://") || source.starts_with("git@");
+    if remote && !cfg!(feature = "cloud") {
+        anyhow::bail!(
+            "{what} needs the network, and this build has none (it's built without `cloud`); \
+             use a local copy instead"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod network_tests {
+    #[test]
+    fn local_sources_never_need_the_network() {
+        assert!(super::ensure_network("/srv/plugins/x", "x").is_ok());
+        assert!(super::ensure_network("file:///srv/plugins/x.git", "x").is_ok());
+        let remote = super::ensure_network("https://github.com/a/b.git", "downloading plugins");
+        assert_eq!(remote.is_ok(), cfg!(feature = "cloud"));
+    }
+}
+
 impl Workspace {
     /// `@<agent> task` when `<agent>` names a subagent: the request to hand it the task.
     pub fn agent_mention(&self, input: &str) -> Option<String> {

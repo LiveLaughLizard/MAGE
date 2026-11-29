@@ -231,8 +231,10 @@ The features are `cloud` (hosted providers and `webfetch`), `china` (the Chinese
 model clouds and Z.ai's web search; it requires `cloud`), `intl` (services based outside
 the USA and China: Mistral; it requires `cloud`), `yolo` (YOLO mode), `force-sandbox` and `languages`
 (the tree-sitter grammars). `crack providers` and the home screen show which
-build is running. An air-gapped build still uses whatever `base_url` you configure, so
-point it only at servers inside your network.
+build is running. An air-gapped build never reaches out on its own: no web tools,
+browser, update check, or plugin and extension downloads (install those from a local
+copy). It still uses whatever you configure (a provider's `base_url`, an MCP server's
+`url`, an HTTP hook), so point those only at servers inside your network.
 
 The Chinese providers switch region (international or China mainland, plus Z.ai's
 Coding Plan) with buttons in the Providers dialog. A key only works in the region
