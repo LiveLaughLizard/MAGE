@@ -6,23 +6,23 @@ use crate::error::{bad, AppError, Res};
 use crate::ops::{self, clean_name};
 use crate::perm::{board_access, project_access, require};
 use crate::AppState;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct LabelView {
     pub id: i64,
     pub name: String,
     pub color: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct PersonView {
     pub id: i64,
     pub username: String,
     pub display_name: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct CardView {
     pub id: i64,
     pub column_id: i64,
@@ -39,7 +39,7 @@ pub struct CardView {
     pub editable: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ColumnView {
     pub id: i64,
     pub name: String,
@@ -48,7 +48,7 @@ pub struct ColumnView {
     pub agent_target: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BoardView {
     pub id: i64,
     pub name: String,
@@ -195,7 +195,7 @@ pub async fn delete_column(state: &AppState, user: &User, id: i64) -> Res<()> {
     Ok(())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SyncView {
     pub provider: String,
     pub base_url: String,
@@ -205,13 +205,13 @@ pub struct SyncView {
     pub last_error: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BoardSettings {
     pub id: i64,
     pub name: String,
     pub agent_system_prompt: String,
     pub labels: Vec<LabelView>,
-    /// The colours a label can have: (id, name).
+    /// The colours a label can have: (id, a name to show).
     pub label_colors: Vec<(String, String)>,
     /// Linking needs a team admin.
     pub can_link: bool,
@@ -233,7 +233,11 @@ pub async fn settings(db: &Db, user: &User, id: i64) -> Res<BoardSettings> {
         labels: labels.iter().map(label).collect(),
         label_colors: crate::views::LABEL_COLORS
             .iter()
-            .map(|(c, n)| (c.to_string(), n.to_string()))
+            .map(|(c, _)| {
+                let mut name = c.to_string();
+                name[..1].make_ascii_uppercase();
+                (c.to_string(), name)
+            })
             .collect(),
         can_link: access.team_admin,
         sync: link.map(|l| SyncView {

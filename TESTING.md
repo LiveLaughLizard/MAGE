@@ -164,6 +164,17 @@ and how it feels to use.
   screenshot.
 - [ ] **Language-server errors after `apply_patch`** with a real language server
   installed.
+- [ ] **The kanban in the window**: turn it on in Settings, switch with the left bar,
+  drag cards between columns and columns to reorder, open a card and change its
+  labels, assignees, description and comments, add and delete cards, and "Send to
+  agent" on a column. The home, team, board and card pages are checked by screenshot
+  (weston, with the debug hook); the clicking and dragging aren't.
+- [ ] **Kanban project, board settings and admin pages**: save each form (sign-in
+  methods, roles and mappings, agent services, Jira, board sync) and check the server
+  kept it. The JSON API behind them is tested (`crates/autokan/tests/api.rs`); the
+  forms aren't.
+- [ ] **Signing in to a shared kanban server**: set `kanban_server`, sign in with a
+  password, LDAP, and single sign-on through the browser (the localhost callback).
 
 ## Platforms (needs the hardware)
 

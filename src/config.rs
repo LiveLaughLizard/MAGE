@@ -103,6 +103,9 @@ pub struct Config {
     pub video_model: Option<String>,
     /// Where shell commands run (`[shell]`, from the user's own config only).
     pub shell: crate::remote::ShellConfig,
+    /// A shared kanban server (`crack kanban serve` elsewhere) the window's kanban uses
+    /// instead of this computer's own boards.
+    pub kanban_server: Option<String>,
     /// Models the `mixture` tool asks (`[mixture] models`, `aggregator`).
     pub mixture: crate::mixture::Settings,
     /// In a profile: share the main sessions, memory and usage (read when choosing the
@@ -392,6 +395,9 @@ impl Config {
         }
         if !layer.mixture.models.is_empty() {
             self.mixture = layer.mixture;
+        }
+        if layer.kanban_server.is_some() {
+            self.kanban_server = layer.kanban_server;
         }
         if layer.shell.backend.is_some() {
             self.shell = layer.shell;

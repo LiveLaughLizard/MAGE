@@ -62,6 +62,17 @@ impl CrackView {
                 false,
             ),
         ];
+        #[cfg(feature = "kanban")]
+        items.push(item(
+            "kanban",
+            "Kanban (a left bar to switch between crack and your boards)",
+            if self.kanban_bar() {
+                "on".into()
+            } else {
+                "off".into()
+            },
+            false,
+        ));
         #[cfg(feature = "web-ui")]
         items.push(item(
             "web_ui",
@@ -122,6 +133,7 @@ impl CrackView {
             i.category = Some(match i.id.as_str() {
                 "theme" | "font" => "Appearance".into(),
                 "web_ui" => "Access".into(),
+                "kanban" => "Appearance".into(),
                 "effort" | "explorer_model" | "mode" | "server_compaction"
                 | "clear_tool_results" => "Agent".into(),
                 _ => "Permissions".into(),
@@ -144,6 +156,15 @@ impl CrackView {
                 .map(|(id, title)| choice(&id, &title, current == id))
                 .collect()
             }
+            #[cfg(feature = "kanban")]
+            Some("kanban") => vec![
+                choice("off", "Off", !self.kanban_bar()),
+                choice(
+                    "on",
+                    "On: a left bar with crack and the kanban",
+                    self.kanban_bar(),
+                ),
+            ],
             #[cfg(feature = "web-ui")]
             Some("web_ui") => vec![
                 choice("off", "Off", self.web.is_none()),
@@ -282,6 +303,15 @@ impl CrackView {
                 theme::set_theme(value);
                 crate::state::State::update(|s| s.theme = Some(value.to_owned()));
                 cx.refresh_windows();
+            }
+            #[cfg(feature = "kanban")]
+            "kanban" => {
+                let on = value == "on";
+                crate::state::State::update(|s| s.kanban = Some(on));
+                if !on {
+                    self.show_kanban(false, window, cx);
+                }
+                cx.notify();
             }
             #[cfg(feature = "web-ui")]
             "web_ui" => {

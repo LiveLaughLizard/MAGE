@@ -6,16 +6,16 @@ use crate::db::{query, query_as, Db};
 use crate::error::{bad, AppError, Res};
 use crate::ops::{unique_name, Named};
 use crate::perm::{project_access, require, team_access};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BoardSummary {
     pub id: i64,
     pub name: String,
     pub cards: i64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ProjectSummary {
     pub id: i64,
     pub name: String,
@@ -23,21 +23,21 @@ pub struct ProjectSummary {
     pub boards: Vec<BoardSummary>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct TeamSummary {
     pub id: i64,
     pub name: String,
     pub projects: Vec<ProjectSummary>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Person {
     pub id: i64,
     pub username: String,
     pub display_name: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct TeamMember {
     pub id: i64,
     pub username: String,
@@ -46,7 +46,7 @@ pub struct TeamMember {
     pub role: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct TeamDetail {
     pub id: i64,
     pub name: String,
@@ -57,7 +57,7 @@ pub struct TeamDetail {
     pub candidates: Vec<Person>,
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Switches {
     pub manage: bool,
     pub create_cards: bool,
@@ -66,7 +66,7 @@ pub struct Switches {
     pub edit_all: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ProjectMember {
     pub id: i64,
     pub username: String,
@@ -74,7 +74,7 @@ pub struct ProjectMember {
     pub switches: Switches,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct MyAccess {
     pub team_admin: bool,
     pub member: bool,
@@ -99,7 +99,7 @@ impl From<&crate::perm::Access> for MyAccess {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ProjectDetail {
     pub id: i64,
     pub name: String,

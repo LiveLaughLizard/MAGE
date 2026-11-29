@@ -536,6 +536,18 @@ sent back, since signatures don't carry over.
 
 Crack includes autokan, a kanban with single sign-on, group-based roles, board agents
 and GitHub, GitLab and Jira sync (its own guide: [crates/autokan/README.md](crates/autokan/README.md)).
+
+In the window, turn on **Kanban** in Settings (Appearance): a bar down the left side
+switches between crack and the kanban. Teams, projects, boards and cards are all
+there, drawn natively. Drag cards between columns, drag columns to reorder them, and
+click a card to edit its title, labels, assignees, description (Markdown) and comments.
+"Send to agent" on a column starts a crack session for each of its cards in this
+window. Admins get the Admin page (sign-in methods, roles, users, agent services and
+Jira). By default the boards are this computer's own, used as the break glass account.
+To use a shared server instead, set `kanban_server` in the config (for example
+`kanban_server = "https://kanban.example.com"`) and sign in from the kanban page, with a
+password, the directory (LDAP) or single sign-on in the browser.
+
 To share boards with other people, run the server:
 
 ```

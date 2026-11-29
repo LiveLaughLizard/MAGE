@@ -17,7 +17,7 @@ pub const HEIGHT: f32 = 38.;
 /// How far from the edge a press starts a resize (client-side decorations only).
 const GRIP: f32 = 6.;
 
-fn icon() -> std::sync::Arc<gpui::Image> {
+pub(super) fn icon() -> std::sync::Arc<gpui::Image> {
     static ICON: std::sync::LazyLock<std::sync::Arc<gpui::Image>> =
         std::sync::LazyLock::new(|| {
             std::sync::Arc::new(gpui::Image::from_bytes(

@@ -8,7 +8,7 @@ use crate::jira::{self, Client};
 use crate::ops::{self, Card};
 use crate::perm::{board_access, require, Access};
 use crate::AppState;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 async fn ctx(state: &AppState, user: &User, card_id: i64) -> Res<(Card, Access)> {
     let card = ops::get_card(&state.db, card_id).await?;
@@ -22,7 +22,7 @@ async fn editable(state: &AppState, user: &User, card_id: i64) -> Res<(Card, Acc
     Ok((card, access))
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct CommentView {
     pub id: i64,
     pub author_id: Option<i64>,
@@ -35,7 +35,7 @@ pub struct CommentView {
     pub can_delete: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct CardDetail {
     pub id: i64,
     pub board_id: i64,
@@ -262,14 +262,14 @@ pub async fn delete_comment(state: &AppState, user: &User, id: i64) -> Res<i64> 
     Ok(card_id)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct JiraMove {
     pub id: String,
     pub name: String,
     pub to: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct JiraPanel {
     /// Jira is set up for the card's project.
     pub enabled: bool,

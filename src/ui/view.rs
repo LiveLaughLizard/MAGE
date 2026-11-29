@@ -266,6 +266,10 @@ pub struct CrackView {
     pub(super) terminal_open: bool,
     /// The analytics view, while it's open.
     pub(super) stats: Option<super::stats::Stats>,
+    /// The kanban view (made the first time it's shown), and whether it's showing.
+    #[cfg(feature = "kanban")]
+    pub(super) kanban: Option<Entity<super::kanban::KanbanView>>,
+    pub(super) showing_kanban: bool,
     /// The board, while it's open.
     pub(super) board: Option<Vec<crate::board::Card>>,
     /// Players for the videos in the transcript, by file.
@@ -427,6 +431,9 @@ impl CrackView {
             terminal: None,
             terminal_open: false,
             stats: None,
+            #[cfg(feature = "kanban")]
+            kanban: None,
+            showing_kanban: false,
             board: None,
             players: Default::default(),
             #[cfg(feature = "web-ui")]
@@ -1633,6 +1640,47 @@ impl CrackView {
             }
             None => self.set_web_ui(true, true, cx),
         }
+    }
+
+    /// Whether the left bar (crack / kanban) shows.
+    pub(super) fn kanban_bar(&self) -> bool {
+        cfg!(feature = "kanban") && crate::state::State::load().kanban == Some(true)
+    }
+
+    /// Switches between crack and the kanban (from the left bar).
+    #[cfg(feature = "kanban")]
+    pub(super) fn show_kanban(&mut self, show: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.showing_kanban = show;
+        if show {
+            let server = self.ws.config.kanban_server.clone();
+            let workspace = cx.entity().downgrade();
+            let view = self
+                .kanban
+                .get_or_insert_with(|| {
+                    cx.new(|cx| super::kanban::KanbanView::new(workspace, server, cx))
+                })
+                .clone();
+            window.focus(&view.focus_handle(cx));
+        } else {
+            self.focus_prompt(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Send To Agent from the kanban: crack takes the column's cards in a new tab.
+    #[cfg(feature = "kanban")]
+    pub(crate) fn start_from_kanban(
+        &mut self,
+        prompt: String,
+        _board_id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_kanban(false, window, cx);
+        if !self.session.is_empty() && !self.new_tab(window, cx) {
+            return;
+        }
+        self.submit_text(prompt, window, cx);
     }
 
     /// ctrl-x o: opens the prompt in the user's editor and takes back what they save.
@@ -4035,5 +4083,22 @@ mod history_tests {
         assert_eq!(step(1, "second").as_deref(), Some("my long unsent text"));
         // Down again does nothing.
         assert_eq!(step(1, "my long unsent text"), None);
+    }
+}
+
+/// A left-bar button's tooltip.
+pub(super) struct BarTip(pub gpui::SharedString);
+
+impl gpui::Render for BarTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{ParentElement as _, Styled as _};
+        gpui::div()
+            .px(px(8.))
+            .py(px(4.))
+            .bg(theme::raised_high())
+            .border_1()
+            .border_color(theme::border())
+            .text_color(theme::text())
+            .child(self.0.clone())
     }
 }

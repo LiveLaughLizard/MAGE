@@ -78,6 +78,8 @@ axum = { version = "0.8", optional = true, default-features = false, features = 
 axum-server = { version = "0.9", optional = true, features = ["tls-rustls"] }
 # The kanban (crates/autokan).
 autokan = { path = "crates/autokan", optional = true, default-features = false }
+# Sending the window's kanban requests to autokan's router in process.
+tower = { version = "0.5", optional = true, features = ["util"] }
 # Scheduled jobs: cron expressions.
 croner = "2"
 # The browser tool: the Chrome DevTools protocol over a local WebSocket.
@@ -152,7 +154,7 @@ china = ["cloud"]
 # build only talks to US services.
 intl = ["cloud"]
 # Autokan, the kanban: boards in the window, and `crack kanban serve` for sharing them.
-kanban = ["dep:autokan"]
+kanban = ["dep:autokan", "dep:tower", "dep:axum"]
 # Autokan's SAML sign-in (needs the libxml2 and xmlsec1 C libraries to build).
 kanban-saml = ["kanban", "autokan/saml"]
 # The web UI: crack in a browser, served by crack itself (off until turned on).

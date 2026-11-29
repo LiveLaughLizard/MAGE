@@ -29,6 +29,9 @@ pub struct State {
     /// Chosen in Settings: serve the web UI while the window is open.
     #[serde(default)]
     pub web_ui: Option<bool>,
+    /// Chosen in Settings: the left bar that switches between crack and the kanban.
+    #[serde(default)]
+    pub kanban: Option<bool>,
 }
 
 /// The state as last loaded or saved by this process. Saves go through the store's

@@ -6,6 +6,8 @@ mod attach;
 mod board;
 mod extensions;
 mod input;
+#[cfg(feature = "kanban")]
+mod kanban;
 mod markdown;
 mod memory;
 mod picker;

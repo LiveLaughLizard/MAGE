@@ -1779,15 +1779,25 @@ impl Render for CrackView {
                 cx.listener(|this, _: &CloseTabArmed, window, cx| this.close_tab_armed(window, cx)),
             )
             .child(self.render_title_bar(window, cx));
-        // Below the title bar: the conversation, and the sidebar beside it.
-        let mut body = div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_row()
-            .child(div().flex_1().min_w_0().h_full().child(main));
-        if sidebar {
-            body = body.child(self.render_sidebar(cx));
+        // Below the title bar: the conversation, and the sidebar beside it (or the kanban),
+        // with the left bar when it's on.
+        let mut body = div().flex_1().min_h_0().flex().flex_row();
+        if self.kanban_bar() {
+            body = body.child(self.render_app_bar(cx));
+        }
+        #[cfg(feature = "kanban")]
+        let kanban = self.showing_kanban.then(|| self.kanban.clone()).flatten();
+        #[cfg(not(feature = "kanban"))]
+        let kanban: Option<()> = None;
+        match kanban {
+            #[cfg(feature = "kanban")]
+            Some(view) => body = body.child(div().flex_1().min_w_0().h_full().child(view)),
+            _ => {
+                body = body.child(div().flex_1().min_w_0().h_full().child(main));
+                if sidebar {
+                    body = body.child(self.render_sidebar(cx));
+                }
+            }
         }
         root = root.child(body);
         if self.terminal_open
@@ -2598,6 +2608,69 @@ impl CrackView {
 
 impl CrackView {
     /// The `/diff` viewer: a scrollable, colored unified diff over the transcript.
+    /// The left bar: crack, and the kanban, one above the other.
+    fn render_app_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let item =
+            |id: &'static str, image: std::sync::Arc<gpui::Image>, on: bool, tip: &'static str| {
+                div()
+                    .id(id)
+                    .w(px(36.))
+                    .h(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .border_l_2()
+                    .border_color(if on { theme::primary() } else { theme::bg() })
+                    .bg(if on {
+                        theme::raised_high()
+                    } else {
+                        theme::bg()
+                    })
+                    .hover(|d| d.bg(theme::raised_high()))
+                    .tooltip(move |_, cx| cx.new(|_| super::view::BarTip(tip.into())).into())
+                    .child(gpui::img(image).size(px(22.)))
+            };
+        let mut bar = div()
+            .w(px(44.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.))
+            .pt(px(8.))
+            .bg(theme::raised())
+            .border_r_1()
+            .border_color(theme::border());
+        bar = bar.child(
+            item(
+                "bar-crack",
+                super::titlebar::icon(),
+                !self.showing_kanban,
+                "crack",
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                #[cfg(feature = "kanban")]
+                this.show_kanban(false, window, cx);
+                let _ = (this, window, cx);
+            })),
+        );
+        #[cfg(feature = "kanban")]
+        {
+            bar = bar.child(
+                item(
+                    "bar-kanban",
+                    super::kanban::icon(),
+                    self.showing_kanban,
+                    "Kanban (autokan)",
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.show_kanban(true, window, cx))),
+            );
+        }
+        bar
+    }
+
     fn render_diff_view(
         &self,
         view: &super::undo::DiffView,
