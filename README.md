@@ -472,6 +472,13 @@ sent back, since signatures don't carry over.
 - **ctrl-x s** (`/stash`) puts the prompt aside; on an empty prompt (or `/stash pop`) it
   comes back. `/stash list` shows what's stashed.
 
+### Terminal pane
+
+**ctrl-`** opens a terminal at the bottom of the window: your shell, in the project
+directory, with colors, full-screen programs and scrollback (the mouse wheel). While it
+has focus every key goes to the shell (ctrl-c, esc, tab, ctrl-d) except crack's ctrl-x
+chords; ctrl-` again hides it (the shell keeps running) and goes back to the prompt.
+
 ### Keybindings
 
 `~/.config/crack/keybindings.toml` rebinds or unbinds any key, by action name (as in

@@ -103,6 +103,10 @@ and how it feels to use.
   model finding what it needs. Checked with the mock MCP server and mock model: only
   `mcp_search` at first, the matches in the next request.
 
+- [ ] **Terminal pane with full-screen programs** (vim, htop, less: application
+  cursor keys, the alternate screen), on macOS and Windows, and with a person typing.
+  Checked in a window on Linux: bash, colors, ctrl-c, the width fit, hide and refocus.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

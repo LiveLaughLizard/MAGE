@@ -1700,6 +1700,9 @@ impl Render for CrackView {
             .on_action(cx.listener(|this, _: &CopyLast, _, cx| this.copy_last(cx)))
             .on_action(cx.listener(|this, _: &super::OpenEditor, _, cx| this.open_editor(cx)))
             .on_action(cx.listener(|this, _: &super::StashPrompt, _, cx| this.stash_prompt("", cx)))
+            .on_action(cx.listener(|this, _: &super::ToggleTerminal, window, cx| {
+                this.toggle_terminal(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_by(1., cx)))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_by(-1., cx)))
             .on_action(cx.listener(|this, _: &ScrollTop, _, cx| this.scroll_by(1_000., cx)))
@@ -1726,6 +1729,11 @@ impl Render for CrackView {
             body = body.child(self.render_sidebar(cx));
         }
         root = root.child(body);
+        if self.terminal_open
+            && let Some(terminal) = &self.terminal
+        {
+            root = root.child(terminal.clone());
+        }
 
         if let Some((picker, _)) = &self.picker {
             root = root.child(

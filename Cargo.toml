@@ -109,6 +109,7 @@ async-trait = "0.1"
 
 # Markdown in assistant messages.
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
+alacritty_terminal = "0.26.0"
 
 [profile.release]
 codegen-units = 1

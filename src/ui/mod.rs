@@ -11,6 +11,7 @@ mod picker;
 mod providers;
 pub mod render;
 mod settings;
+mod terminal;
 mod theme;
 mod titlebar;
 mod undo;
@@ -73,6 +74,7 @@ actions!(
         OpenRecent5,
         OpenEditor,
         StashPrompt,
+        ToggleTerminal,
         ApproveOnce,
         ApproveSession,
         ApprovePartial,
@@ -100,6 +102,7 @@ pub(crate) const KEYMAP: &[(&str, &str)] = &[
     ("ctrl-x b", "Toggle sidebar"),
     ("ctrl-x y", "Copy last response"),
     ("ctrl-x o", "Write the prompt in your editor ($EDITOR)"),
+    ("ctrl-`", "Terminal pane: open, focus, hide"),
     (
         "ctrl-x s",
         "Stash the prompt (again on an empty prompt: get it back)",
@@ -159,6 +162,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-x q", Quit, ws),
         KeyBinding::new("ctrl-x o", OpenEditor, ws),
         KeyBinding::new("ctrl-x s", StashPrompt, ws),
+        KeyBinding::new("ctrl-`", ToggleTerminal, ws),
+        KeyBinding::new("ctrl-x `", ToggleTerminal, ws),
         KeyBinding::new("ctrl-t", CycleEffort, ws),
         KeyBinding::new("f2", CycleRecentModel, ws),
         KeyBinding::new("shift-tab", CycleAgent, ws),
@@ -179,6 +184,32 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("n", DenyApproval, Some("Approval")),
         KeyBinding::new("escape", DenyApproval, Some("Approval")),
     ]);
+    // In the terminal these keys are the shell's, not crack's.
+    let terminal = Some("Terminal");
+    cx.bind_keys(
+        [
+            "escape",
+            "ctrl-c",
+            "ctrl-d",
+            "tab",
+            "shift-tab",
+            "ctrl-t",
+            "pageup",
+            "pagedown",
+            "ctrl-g",
+            "ctrl-alt-g",
+            "ctrl-p",
+            "f2",
+            "ctrl-enter",
+            "alt-1",
+            "alt-2",
+            "alt-3",
+            "alt-4",
+            "alt-5",
+            "ctrl-,",
+        ]
+        .map(|key| KeyBinding::new(key, gpui::NoAction, terminal)),
+    );
     load_user_keybindings(cx);
 }
 

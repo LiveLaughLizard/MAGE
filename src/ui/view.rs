@@ -245,6 +245,9 @@ pub struct CrackView {
     pub(super) running: Option<Running>,
     /// Bumped whenever a turn starts, which stops cache warming for the last one.
     pub(super) warm_generation: u64,
+    /// The terminal pane, and whether it shows.
+    pub(super) terminal: Option<Entity<super::terminal::TerminalPane>>,
+    pub(super) terminal_open: bool,
     pub(super) esc_armed: Option<Instant>,
     /// ctrl-d was pressed once; a second press within 2s closes the tab.
     pub(super) close_armed: Option<Instant>,
@@ -395,6 +398,8 @@ impl CrackView {
             goals: HashMap::new(),
             stash: Vec::new(),
             warm_generation: 0,
+            terminal: None,
+            terminal_open: false,
             shell_context: Vec::new(),
             loops: HashMap::new(),
             approval_focus: cx.focus_handle(),
@@ -1492,6 +1497,30 @@ impl CrackView {
             }
         })
         .detach();
+    }
+
+    /// ctrl-`: opens the terminal pane (a new shell if there's none or it exited),
+    /// focuses it when it's open but not focused, and hides it when it is.
+    pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self
+            .terminal
+            .as_ref()
+            .is_some_and(|t| t.focus_handle(cx).is_focused(window));
+        if self.terminal_open && focused {
+            self.terminal_open = false;
+            self.focus_prompt(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.terminal.as_ref().is_none_or(|t| t.read(cx).exited) {
+            let cwd = self.ws.cwd.clone();
+            self.terminal = Some(cx.new(|cx| super::terminal::TerminalPane::new(&cwd, cx)));
+        }
+        self.terminal_open = true;
+        if let Some(terminal) = &self.terminal {
+            window.focus(&terminal.focus_handle(cx));
+        }
+        cx.notify();
     }
 
     /// ctrl-x o: opens the prompt in the user's editor and takes back what they save.
