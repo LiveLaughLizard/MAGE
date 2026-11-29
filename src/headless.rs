@@ -105,7 +105,6 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
             }
         }
         // A code review only reads: it runs as the Plan agent.
-        let mut selection = selection;
         if workspace.reads_only(&options.prompt) {
             selection.agent = crate::tools::Agent::Plan;
         }
