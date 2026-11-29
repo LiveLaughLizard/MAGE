@@ -870,12 +870,17 @@ impl Element for TextElement {
         style.size.width = gpui::relative(1.).into();
         // The height depends on how many rows the text wraps to, which is only
         // known once the width is.
+        // The text style here is the prompt's own; the measuring below runs later, outside
+        // it, where the window's default (a bigger font) would give the wrong row count
+        // and row height.
+        let text_style = window.text_style();
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let line_height = window.line_height();
         let layout_id = window.request_measured_layout(style, {
             let input = self.input.clone();
             move |known, available, window, cx| {
                 let input = input.read(cx);
-                let style = window.text_style();
-                let font_size = style.font_size.to_pixels(window.rem_size());
+                let style = &text_style;
                 let offered = known.width.or(match available.width {
                     gpui::AvailableSpace::Definite(width) => Some(width),
                     // Unknown until layout: go by the width it was last drawn at.
@@ -884,13 +889,13 @@ impl Element for TextElement {
                 let rows = row_ranges(
                     &input.drawn_text(),
                     input.wrap_width(offered),
-                    &style,
+                    style,
                     font_size,
                     window,
                 );
                 size(
                     known.width.unwrap_or_default(),
-                    window.line_height() * rows.len().min(MAX_ROWS) as f32,
+                    line_height * rows.len().min(MAX_ROWS) as f32,
                 )
             }
         });
@@ -1136,11 +1141,15 @@ impl Render for TextInput {
             element.into_any_element()
         };
 
-        div()
-            .id("text-input")
-            .flex()
-            .flex_1()
-            .min_w_0()
+        let root = div().id("text-input").flex();
+        // The prompt is as tall as its rows (up to MAX_ROWS) and never squeezed by what's
+        // around it; a one-line field takes the width it's given in its row.
+        let root = if self.multiline {
+            root.w_full().flex_none()
+        } else {
+            root.flex_1()
+        };
+        root.min_w_0()
             .overflow_hidden()
             .key_context("TextInput")
             .track_focus(&self.focus_handle)
