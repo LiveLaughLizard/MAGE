@@ -277,6 +277,7 @@ async fn review(
     let mut changes = Vec::new();
     // Skills the review has looked at (or made): it patches only those.
     let mut seen: HashSet<String> = HashSet::new();
+    let mut spent = crate::providers::Usage::default();
     for _ in 0..MAX_REVIEW_STEPS {
         let mut sink = |_| {};
         let completion = config
@@ -305,6 +306,7 @@ async fn review(
         let cost = crate::agent::log_usage(config, &ctx.session_id, &ctx.cwd, &completion.usage);
         let _ = events.send(AgentEvent::SubagentUsage(completion.usage));
         let _ = events.send(AgentEvent::Cost(cost.unwrap_or(0.0)));
+        spent.add(completion.usage);
         history.push(completion.message.clone());
         let calls: Vec<(String, String, Value)> = completion
             .message
@@ -318,6 +320,16 @@ async fn review(
             })
             .collect();
         if calls.is_empty() {
+            // Its last word, for the log: what it changed, or why nothing.
+            let said = completion.message.text();
+            tracing::info!(
+                session = %ctx.session_id,
+                input = spent.input_tokens,
+                cached = spent.cache_read_tokens,
+                output = spent.output_tokens,
+                "learning review said: {}",
+                said.trim().chars().take(300).collect::<String>()
+            );
             break;
         }
         let mut results = Vec::new();
@@ -462,6 +474,8 @@ In this order of preference:
 description says when to use it. Use scope `global` only when it applies outside this project.
 Load a skill with the `skill` tool before patching it, and copy the text to replace exactly. Don't delete skills.
 How to write it:
+- a skill stands on its own: include the commands and paths it needs rather than pointing at memories, \
+other skills or this conversation;
 - the procedure first: the steps that work, in order;
 - a pitfall is a general rule plus one clause of why;
 - no dates, issue numbers, quotes or story of this session; the same lesson twice is one rule; fix a wrong sentence \

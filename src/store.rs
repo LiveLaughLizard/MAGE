@@ -492,7 +492,7 @@ impl Store {
         let rows: rusqlite::Result<Vec<(SessionSummary, MessageHit)>> = connection
             .prepare(
                 "SELECT s.id, s.title, s.cwd, s.updated, s.pinned, t.seq, t.role,
-                        snippet(message_fts, 0, '>>', '<<', ' … ', 24)
+                        snippet(message_fts, 0, '>>', '<<', ' … ', 64)
                  FROM message_fts f JOIN message_text t ON t.id = f.rowid
                  JOIN sessions s ON s.id = t.session
                  WHERE message_fts MATCH ?3 AND (s.project = ?1 OR s.cwd LIKE ?2 ESCAPE '\\')
