@@ -760,7 +760,7 @@ impl Policy {
             return Decision::Ask("review mode: you approve each change".into());
         }
         // Commits are never automatic, not even in YOLO mode.
-        if tool == "git_commit" {
+        if matches!(tool, "git_commit" | "hg_commit") {
             return Decision::Ask("commits always ask first".into());
         }
         // Generating media costs money: ask, unless a rule allows it (or in YOLO mode).

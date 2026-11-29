@@ -178,6 +178,10 @@ const READ_ONLY: &[&str] = &[
     "git_diff",
     "git_log",
     "git_show",
+    "hg_status",
+    "hg_diff",
+    "hg_log",
+    "hg_show",
     "symbols",
     "find_symbol",
     "read_symbol",
@@ -359,7 +363,9 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
             }),
         ),
     ];
-    if ctx.cwd.ancestors().any(|d| d.join(".git").exists()) {
+    if crate::hg::is_hg_repo(&ctx.cwd) {
+        all.extend(crate::hg::specs());
+    } else if ctx.cwd.ancestors().any(|d| d.join(".git").exists()) {
         all.extend(crate::git::specs());
     }
     all.extend(crate::code_index::specs());
@@ -736,7 +742,11 @@ pub fn title(name: &str, input: &Value) -> String {
         "git_diff" => format!("git diff {}", arg("path")).trim_end().to_owned(),
         "git_log" => format!("git log {}", arg("path")).trim_end().to_owned(),
         "git_show" => format!("git show {}", arg("ref")).trim_end().to_owned(),
-        "git_commit" => format!("Commit: {}", arg("message")),
+        "git_commit" | "hg_commit" => format!("Commit: {}", arg("message")),
+        "hg_status" => "hg status".into(),
+        "hg_diff" => format!("hg diff {}", arg("path")).trim_end().to_owned(),
+        "hg_log" => format!("hg log {}", arg("path")).trim_end().to_owned(),
+        "hg_show" => format!("hg show {}", arg("ref")).trim_end().to_owned(),
         "glob" => format!("Glob \"{}\"", arg("pattern")),
         "grep" => format!("Grep \"{}\"", arg("pattern")),
         "list" => format!(
@@ -944,6 +954,7 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
         #[cfg(feature = "cloud")]
         "websearch" => websearch(input, ctx).await,
         git if git.starts_with("git_") => crate::git::tool(git, input, ctx).await,
+        hg if hg.starts_with("hg_") => crate::hg::tool(hg, input, ctx).await,
         "definition" | "references" | "hover" | "rename_symbol" => {
             if name == "rename_symbol" {
                 let tracker = ctx.checkpoint.clone();

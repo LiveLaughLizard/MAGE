@@ -595,12 +595,16 @@ impl CrackView {
     /// Reads the branch and changed files for the sidebar, in the background.
     pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
         let cwd = self.ws.cwd.clone();
-        if !cwd.ancestors().any(|d| d.join(".git").exists()) {
+        let hg = crate::hg::is_hg_repo(&cwd);
+        if !hg && !cwd.ancestors().any(|d| d.join(".git").exists()) {
             return;
         }
         let sandbox = crate::policy::Sandbox::resolve(&self.ws.config.permissions);
         let task = crate::runtime::spawn(async move {
             let sandbox = sandbox.active().then_some(sandbox);
+            if hg {
+                return crate::hg::status_in(&cwd, sandbox.as_ref()).await;
+            }
             crate::git::run_in(
                 &cwd,
                 sandbox.as_ref(),

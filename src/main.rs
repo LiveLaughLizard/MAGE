@@ -29,6 +29,7 @@ mod git;
 mod goal;
 mod guard;
 mod headless;
+mod hg;
 mod highlight;
 mod hooks;
 mod learn;

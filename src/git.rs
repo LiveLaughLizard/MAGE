@@ -178,7 +178,7 @@ impl Status {
         paths.len()
     }
 
-    fn render(&self) -> String {
+    pub(crate) fn render(&self) -> String {
         let mut out = format!("branch: {}", self.branch);
         match &self.upstream {
             Some(upstream) => out.push_str(&format!(

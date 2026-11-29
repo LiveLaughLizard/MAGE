@@ -54,7 +54,7 @@ requirements are ambiguous. The user will switch to Build mode to carry the plan
 /// The nearest directory above `cwd` that holds `.git`, or `cwd` itself.
 pub fn project_root(cwd: &Path) -> PathBuf {
     cwd.ancestors()
-        .find(|dir| dir.join(".git").exists())
+        .find(|dir| dir.join(".git").exists() || dir.join(".hg").is_dir())
         .unwrap_or(cwd)
         .to_owned()
 }
@@ -280,6 +280,9 @@ impl SystemPrompt<'_> {
         ));
         if let Some(branch) = git_branch(self.cwd) {
             out.push_str(&format!("Git branch: {branch}\n"));
+        }
+        if crate::hg::is_hg_repo(self.cwd) {
+            out.push_str("Is a Mercurial repository: yes (use the hg_ tools)\n");
         }
         out.push_str(&format!(
             "Platform: {} ({})\n",

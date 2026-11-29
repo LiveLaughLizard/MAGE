@@ -771,6 +771,11 @@ They run in the sandbox with the repository's command-running settings switched 
 (fsmonitor, hooks, external diff), so reading an untrusted repository can't run its code.
 The sidebar shows the branch, commits ahead and behind, and the number of changed files.
 
+**Mercurial.** In an `hg` repository the model gets `hg_status`, `hg_diff`, `hg_log`
+and `hg_show` instead (read-only, Plan too), and `hg_commit`, which always asks; they
+run in the sandbox with `HGPLAIN` set. The sidebar shows the branch and changes, and
+the project root is where `.hg` is.
+
 **`/review`** asks for a code review, read-only (it runs as the Plan agent): the
 uncommitted changes by default, or `/review branch [base]`, `/review commit <ref>`,
 `/review pr <number>` (needs `gh`). Findings come most serious first, with `path:line`,

@@ -1400,7 +1400,11 @@ impl CrackView {
                     .flex()
                     .flex_col()
                     .text_color(theme::muted())
-                    .child(section("Git"))
+                    .child(section(if crate::hg::is_hg_repo(&self.ws.cwd) {
+                        "Mercurial"
+                    } else {
+                        "Git"
+                    }))
                     .child(line),
             );
         }

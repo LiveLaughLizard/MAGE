@@ -29,6 +29,8 @@ pkgs.mkShell {
     git
     ripgrep
     ffmpeg
+    # The Mercurial tools' tests.
+    mercurial
     just
   ] ++ runtimeLibs;
 

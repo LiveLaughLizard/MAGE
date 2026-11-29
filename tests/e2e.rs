@@ -1299,3 +1299,59 @@ fn a_batch_runs_every_prompt_and_keeps_transcripts_and_patches() {
         assert!(!env.project.join(format!("{name}.txt")).exists());
     }
 }
+
+#[test]
+fn mercurial_projects_get_the_hg_tools() {
+    if Command::new("hg").arg("--version").output().is_err() {
+        eprintln!("skipped: no hg");
+        return;
+    }
+    let env = Env::new("hg");
+    let hg = |args: &[&str]| {
+        let out = Command::new("hg")
+            .arg("--cwd")
+            .arg(&env.project)
+            .args(args)
+            .env("HGUSER", "t <t@t>")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    // A plain hg repository, not git.
+    let _ = std::fs::remove_dir_all(env.project.join(".git"));
+    hg(&["init"]);
+    std::fs::write(env.project.join("a.txt"), "one\n").unwrap();
+    hg(&["add", "a.txt"]);
+    hg(&["commit", "-m", "first commit"]);
+    std::fs::write(env.project.join("a.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(env.project.join("new.txt"), "x\n").unwrap();
+    let events = env.run(
+        &steps(json!([["hg_status", {}], ["hg_diff", {}], ["hg_log", {}]])),
+        &[],
+    );
+    let outputs: Vec<&str> = events
+        .iter()
+        .filter(|e| e["type"] == "tool_result")
+        .map(|e| e["output"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(outputs.len(), 3, "{events:#?}");
+    assert!(
+        outputs[0].contains("branch default") || outputs[0].contains("default"),
+        "{}",
+        outputs[0]
+    );
+    assert!(
+        outputs[0].contains("a.txt") && outputs[0].contains("new.txt"),
+        "{}",
+        outputs[0]
+    );
+    assert!(outputs[1].contains("+two"), "{}", outputs[1]);
+    assert!(outputs[2].contains("first commit"), "{}", outputs[2]);
+    // The git tools aren't offered here.
+    let tools = env.requests()[0].clone();
+    assert!(tools.contains("hg_commit") && !tools.contains("git_status"));
+}
