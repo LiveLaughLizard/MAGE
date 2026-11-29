@@ -541,6 +541,8 @@ In the window, turn on **Kanban** in Settings (Appearance): a bar down the left 
 switches between crack and the kanban. Teams, projects, boards and cards are all
 there, drawn natively. Drag cards between columns, drag columns to reorder them, and
 click a card to edit its title, labels, assignees, description (Markdown) and comments.
+"Attach files…" adds images, videos and documents to a description or comment; images
+show as previews, and clicking any attachment opens it.
 "Send to agent" on a column starts a crack session in a new tab with its cards and the
 column's instructions; the session works through them with the `kanban` tool, moving
 cards and commenting as it goes. `/kanban` opens the kanban too. Admins get the Admin page (sign-in methods, roles, users, agent services and

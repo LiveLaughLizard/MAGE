@@ -5,6 +5,7 @@
 mod admin;
 mod board;
 mod card;
+mod files;
 mod form;
 mod org;
 
@@ -58,6 +59,8 @@ pub struct KanbanView {
     pub(crate) project_jira_editable: bool,
     /// A card asked for before the client was ready, opened once it is.
     pub(crate) pending_card: Option<i64>,
+    /// Attached images, fetched as cards show them.
+    pub(crate) previews: files::Previews,
     focus: FocusHandle,
 }
 
@@ -87,6 +90,7 @@ impl KanbanView {
             services: Vec::new(),
             project_jira_editable: false,
             pending_card: None,
+            previews: Default::default(),
             focus: cx.focus_handle(),
         };
         view.connect(cx);

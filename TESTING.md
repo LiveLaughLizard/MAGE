@@ -169,6 +169,10 @@ and how it feels to use.
   labels, assignees, description and comments, add and delete cards, and "Send to
   agent" on a column. The home, team, board and card pages are checked by screenshot
   (weston, with the debug hook); the clicking and dragging aren't.
+- [ ] **Kanban attachments**: "Attach files…" on a comment and on the description
+  (the file picker, several files at once), clicking an image and a document to open
+  them, and a large video. Previews are checked by screenshot and the upload and
+  download by a unit test; the picker and opening aren't.
 - [ ] **Kanban project, board settings and admin pages**: save each form (sign-in
   methods, roles and mappings, agent services, Jira, board sync) and check the server
   kept it. The JSON API behind them is tested (`crates/autokan/tests/api.rs`); the

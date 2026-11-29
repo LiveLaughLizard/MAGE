@@ -131,6 +131,51 @@ impl Client {
         path: &str,
         body: Option<Value>,
     ) -> anyhow::Result<T> {
+        let body = body.map(|b| ("application/json".to_owned(), b.to_string().into_bytes()));
+        Ok(serde_json::from_slice(
+            &self.raw(method, path, body).await?,
+        )?)
+    }
+
+    /// A file attached to a card (`id` from its `/uploads/<id>` link).
+    pub async fn file(&self, id: &str) -> anyhow::Result<Vec<u8>> {
+        self.raw("GET", &format!("/uploads/{id}"), None).await
+    }
+
+    /// Attaches a file to `board`; returns the Markdown that shows or links it.
+    pub async fn upload(
+        &self,
+        board: i64,
+        filename: &str,
+        bytes: Vec<u8>,
+    ) -> anyhow::Result<String> {
+        let boundary = format!("crack-{}", uuid::Uuid::new_v4().simple());
+        let name = filename.replace(['"', '\r', '\n'], "_");
+        let mut body = format!(
+            "--{boundary}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"{name}\"\r\ncontent-type: application/octet-stream\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(&bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let answer = self
+            .raw(
+                "POST",
+                &format!("/boards/{board}/uploads"),
+                Some((format!("multipart/form-data; boundary={boundary}"), body)),
+            )
+            .await?;
+        let answer: Value = serde_json::from_slice(&answer)?;
+        Ok(answer["markdown"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Sends a request with an optional (content type, body); the answer's bytes, or its
+    /// error.
+    async fn raw(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<(String, Vec<u8>)>,
+    ) -> anyhow::Result<Vec<u8>> {
         let (status, bytes) = match &self.kind {
             Kind::Local { app, token } => {
                 use tower::ServiceExt;
@@ -138,17 +183,18 @@ impl Client {
                     .method(method)
                     .uri(path)
                     .header("authorization", format!("Bearer {token}"));
-                if body.is_some() {
-                    request = request.header("content-type", "application/json");
-                }
-                let body = body
-                    .map(|b| axum::body::Body::from(b.to_string()))
-                    .unwrap_or_else(axum::body::Body::empty);
+                let body = match body {
+                    Some((kind, bytes)) => {
+                        request = request.header("content-type", kind);
+                        axum::body::Body::from(bytes)
+                    }
+                    None => axum::body::Body::empty(),
+                };
                 let response = app.clone().oneshot(request.body(body)?).await?;
                 let status = response.status().as_u16();
                 (
                     status,
-                    axum::body::to_bytes(response.into_body(), 64 << 20)
+                    axum::body::to_bytes(response.into_body(), 256 << 20)
                         .await?
                         .to_vec(),
                 )
@@ -158,11 +204,11 @@ impl Client {
                 let mut request = http
                     .request(method, format!("{}{path}", self.base))
                     .bearer_auth(token);
-                if let Some(body) = body {
-                    request = request.json(&body);
+                if let Some((kind, bytes)) = body {
+                    request = request.header("content-type", kind).body(bytes);
                 }
                 let response = request
-                    .timeout(std::time::Duration::from_secs(60))
+                    .timeout(std::time::Duration::from_secs(300))
                     .send()
                     .await?;
                 let status = response.status().as_u16();
@@ -183,7 +229,7 @@ impl Client {
                 _ => text,
             });
         }
-        Ok(serde_json::from_slice(&bytes)?)
+        Ok(bytes)
     }
 }
 
@@ -530,6 +576,56 @@ mod tests {
             base: String::new(),
         };
         (client, dir)
+    }
+
+    #[tokio::test]
+    async fn files_go_up_and_come_back() {
+        let (client, dir) = fresh().await;
+        let team: Value = client
+            .send("POST", "/api/v1/teams", json!({"name": "T"}))
+            .await
+            .unwrap();
+        let project: Value = client
+            .send(
+                "POST",
+                &format!("/api/v1/teams/{}/projects", team["id"]),
+                json!({"name": "P"}),
+            )
+            .await
+            .unwrap();
+        let board: Value = client
+            .send(
+                "POST",
+                &format!("/api/v1/projects/{}/boards", project["id"]),
+                json!({"name": "B"}),
+            )
+            .await
+            .unwrap();
+        let png = b"\x89PNG\r\n\x1a\nnot really".to_vec();
+        let markdown = client
+            .upload(board["id"].as_i64().unwrap(), "shot.png", png.clone())
+            .await
+            .unwrap();
+        assert!(
+            markdown.starts_with("![shot.png](/uploads/") && markdown.ends_with(".png)"),
+            "{markdown}"
+        );
+        let id = markdown
+            .split("/uploads/")
+            .nth(1)
+            .unwrap()
+            .trim_end_matches(')');
+        assert_eq!(client.file(id).await.unwrap(), png);
+        // Unknown kinds of file are refused with the reason.
+        let refused = client
+            .upload(board["id"].as_i64().unwrap(), "tool.exe", vec![1])
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("Unsupported file type"),
+            "{refused}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -305,6 +305,7 @@ impl KanbanView {
         );
         if card.editing_description {
             let description = card.description.clone();
+            let attach_to = description.clone();
             body = body.child(super::field_block(&description)).child(
                 div()
                     .flex()
@@ -326,6 +327,12 @@ impl KanbanView {
                             },
                         )),
                     )
+                    .child({
+                        let (board, input) = (d.board_id, attach_to);
+                        link("card-attach-description", "Attach files…").on_click(cx.listener(
+                            move |this, _, _, cx| this.attach_files(board, input.clone(), cx),
+                        ))
+                    })
                     .child(
                         link("card-cancel-description", "Cancel").on_click(cx.listener(
                             |this, _, _, cx| {
@@ -341,9 +348,12 @@ impl KanbanView {
             body = body.child(div().text_color(theme::muted()).child("No description."));
         } else {
             body = body.child(crate::ui::markdown::render(
-                &crate::ui::markdown::parse(&d.description),
+                &crate::ui::markdown::parse(&super::files::without_media(&d.description)),
                 theme::text(),
             ));
+            if let Some(files) = self.render_attachments("description", &d.description, cx) {
+                body = body.child(files);
+            }
         }
 
         // Comments.
@@ -436,9 +446,14 @@ impl KanbanView {
                 }
                 None => {
                     block = block.child(crate::ui::markdown::render(
-                        &crate::ui::markdown::parse(&comment.body),
+                        &crate::ui::markdown::parse(&super::files::without_media(&comment.body)),
                         theme::text(),
-                    ))
+                    ));
+                    if let Some(files) =
+                        self.render_attachments(&format!("comment-{cid}"), &comment.body, cx)
+                    {
+                        block = block.child(files);
+                    }
                 }
             }
             body = body.child(block);
@@ -448,20 +463,33 @@ impl KanbanView {
         }
         if d.can_comment {
             let comment = card.comment.clone();
-            body = body.child(super::field_block(&comment)).child(div().child(
-                button("comment-add", "Comment").on_click(cx.listener(move |this, _, _, cx| {
-                    let text = comment.read(cx).text().trim().to_owned();
-                    if !text.is_empty() {
-                        comment.update(cx, |i, cx| i.set_text("", cx));
-                        this.act(
-                            "POST",
-                            format!("/api/v1/cards/{id}/comments"),
-                            json!({"body": text}),
-                            cx,
-                        );
-                    }
-                })),
-            ));
+            let (board, attach_to) = (d.board_id, comment.clone());
+            body = body.child(super::field_block(&comment)).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        link("comment-attach", "Attach files…").on_click(cx.listener(
+                            move |this, _, _, cx| this.attach_files(board, attach_to.clone(), cx),
+                        )),
+                    )
+                    .child(button("comment-add", "Comment").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let text = comment.read(cx).text().trim().to_owned();
+                            if !text.is_empty() {
+                                comment.update(cx, |i, cx| i.set_text("", cx));
+                                this.act(
+                                    "POST",
+                                    format!("/api/v1/cards/{id}/comments"),
+                                    json!({"body": text}),
+                                    cx,
+                                );
+                            }
+                        },
+                    ))),
+            );
         }
         if d.can_edit {
             body = body.child(
