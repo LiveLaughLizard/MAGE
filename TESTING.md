@@ -1,0 +1,100 @@
+# What still needs testing
+
+Features that shipped with unit tests and end-to-end runs against the mock provider
+(or fake local servers), but haven't been checked against the real thing: a real
+provider's API, real hardware, or a person using the window. The mock proves the
+mechanics; only the real thing catches wrong field names, different error wording,
+and how it feels to use.
+
+**Keeping this file current:**
+- When you ship something you couldn't fully check, add it under the right heading:
+  what it is, why it's unchecked, and how to check it.
+- When you check something, move it to **Checked** with the date and how. If it
+  failed, fix it, or leave it here with what went wrong.
+- Remove nothing silently: an item leaves the list only by being checked or by the
+  feature being removed.
+
+## Providers (needs an account or key)
+
+- [ ] **OpenAI Responses API** (GPT-5, Codex on api.openai.com). Mock and e2e only.
+  Check: a few turns with tool calls and an `apply_patch` edit. The second request
+  should carry the first reply's `reasoning` item, `apply_patch` should arrive as a
+  `custom_tool_call`, and usage should show cached tokens. The streaming event names
+  are the most likely thing to differ from the mock.
+- [ ] **GPT-5 over chat completions** (Azure, or `responses = false`): `developer`
+  role, `verbosity: low`, `strict: false`, `prompt_cache_key`. Check that a turn works
+  and nothing is refused.
+- [ ] **DeepSeek**: `reasoning_content` on every assistant turn (a space when empty)
+  in thinking mode with tool calls; images replaced by a note. Check: a tool-using
+  turn with thinking on, then another turn.
+- [ ] **Kimi**: on Moonshot's API, temperature 0.6 (1.0 for thinking models) and the
+  schema rules; on the Kimi Code plan, no temperature. Check: an MCP tool with a
+  complex schema, and a tool-using turn on each endpoint.
+- [ ] **Mistral / Devstral**: nine-character tool call ids, and an assistant "Done."
+  between tool results and the next user text. Check: two tool-using turns.
+- [ ] **Gemini** (OpenAI-compatible API): its schema subset including inlined `$ref`,
+  `max_tokens` 65,535, temperature 1.0 / top_p 0.95. Check: an MCP server whose schema
+  uses `$ref`, and high effort on a long answer. Also note whether Gemini 3 needs its
+  thought signatures sent back: crack doesn't send them yet.
+- [ ] **OpenRouter**: cache markers for Claude, Kimi and Qwen. Check that `crack
+  usage` shows cache reads on the second request.
+- [ ] **Older Claude** (4.5 and earlier): the interleaved-thinking beta with budget
+  thinking. Check: a tool-using turn at high effort.
+- [ ] **Switching Claude models mid-session**: thinking signed by one model isn't
+  sent to the other. Check: a few turns on Sonnet, switch to Opus, continue.
+- [ ] **Claude web search** (`web_search = "anthropic"`), including a long search that
+  pauses (`pause_turn`).
+- [ ] **Learned refusals against real servers**: crack drops a field a server refuses
+  and retries. The error wording is matched loosely; check with a server that
+  refuses `temperature` or `reasoning_content` (some vLLM and LiteLLM setups do).
+- [ ] **Quota and billing errors**: the message that retrying won't help. Check with
+  an exhausted or unfunded key on OpenAI, Anthropic and Z.ai (codes 1113 and 1305).
+- [ ] **Stalled streams**: the idle timeout and the resend when nothing had arrived.
+  Hard to provoke; watch the log on a slow reasoning model.
+- [ ] **Context overflow**: compact and retry when a provider says the prompt is too
+  long. Check by setting a model's `context` higher than it really is and filling it.
+
+## Learning
+
+- [ ] **Background review on Claude**: what it saves, and the share of the replay read
+  from the prompt cache (checked on GLM only: about 95%).
+- [ ] **Session titles from a small model**: Claude should pick Haiku and OpenAI a
+  mini model. Checked on GLM, which has no smaller model configured.
+
+## The window (needs a person clicking)
+
+- [ ] **Patch review, hunk by hunk**: review mode with a GPT model, untick some hunks
+  in a multi-file patch, check only the kept ones are written. The partial write is
+  unit-tested; the clicking isn't.
+- [ ] **Memory panel actions on learned skills**: Keep, Open SKILL.md, Open the session
+  it came from, Archive, and ctrl-d. Rendering is checked by screenshot; the actions
+  aren't.
+- [ ] **Prompt history keeps your draft**: type, press up past several prompts, press
+  down back to the draft. Unit-tested.
+- [ ] **Prompt box**: dragging the scroll bar thumb, clicking the track, the mouse
+  wheel, and typing with an input method (IME). Growth to three rows is checked by
+  screenshot.
+- [ ] **Language-server errors after `apply_patch`** with a real language server
+  installed.
+
+## Platforms (needs the hardware)
+
+- [ ] **macOS**: CI builds only. The Seatbelt sandbox, the window, and the release
+  archive on a real Mac.
+- [ ] **Windows**: CI builds only. Git Bash and PowerShell, `taskkill` process cleanup,
+  the window, and the release zip.
+- [ ] **Self-update with a real signed release**: needs the release signing secret set
+  in GitHub Actions.
+
+## Checked
+
+- 2026-11-28: **GLM on Z.ai** (`glm-5.4`): `clear_thinking: false`, `tool_stream`,
+  temperature 1.0 and `reasoning_effort` together; `thinking: disabled` on GLM 5.2,
+  5.3 and 5.4.
+- 2026-11-28: **Learning review on GLM**: wrote a release skill and two memories from a
+  real session; a later session loaded the skill and the review patched it.
+- 2026-11-28: **`search_sessions` on real sessions** (GLM): found an earlier bug fix
+  and a stated preference.
+- 2026-11-28: **Prompt box grows with wrapped text** in an open session, capped at
+  three rows with the scroll bar (screenshots in the isolated display).
+- 2026-11-28: **Session title from the model** (GLM): "Rename most_common to mode".
