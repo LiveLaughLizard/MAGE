@@ -909,3 +909,183 @@ fn jobs_are_scheduled_listed_run_and_removed() {
         String::from_utf8_lossy(&crack(&["schedule", "list"]).stdout).contains("No scheduled jobs")
     );
 }
+
+/// One HTTP/1.1 request to the web UI; returns the status line, headers and body.
+fn http(
+    port: u16,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: Option<&str>,
+) -> (String, String) {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .unwrap();
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n");
+    if let Some(cookie) = cookie {
+        request.push_str(&format!("cookie: {cookie}\r\n"));
+    }
+    let body = body.unwrap_or("");
+    if method == "POST" {
+        request.push_str(&format!(
+            "content-type: application/json\r\ncontent-length: {}\r\n",
+            body.len()
+        ));
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    let (head, rest) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    (head.to_owned(), rest.to_owned())
+}
+
+#[cfg(feature = "web-ui")]
+#[test]
+fn the_web_ui_runs_turns_and_relays_approvals() {
+    let env = Env::new("web");
+    std::fs::write(env.root.join("config/config.toml"), "auto_title = false\n").unwrap();
+    let port = 17_000 + (std::process::id() % 2000) as u16;
+    let mut serve = env.command("", &[]);
+    // `command` builds `crack run`; serve is its own subcommand with the same environment.
+    let mut server = Command::new(env!("CARGO_BIN_EXE_crack"));
+    for (k, v) in serve.get_envs() {
+        if let Some(v) = v {
+            server.env(k, v);
+        }
+    }
+    let _ = &mut serve;
+    let mut child = server
+        .arg("-C")
+        .arg(&env.project)
+        .args(["-m", "custom/mock", "serve", "--port", &port.to_string()])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Stopped however the test ends.
+    struct Stop(std::process::Child);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+        }
+    }
+    let stdout = child.stdout.take().unwrap();
+    let _server = Stop(child);
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(stdout));
+    let url = lines
+        .find_map(|l| l.ok().filter(|l| l.starts_with("http://")))
+        .unwrap();
+    let token = url.split("token=").nth(1).unwrap().to_owned();
+
+    // Nothing without the token; the link swaps it for a cookie.
+    assert!(
+        http(port, "GET", "/api/state", None, None)
+            .0
+            .contains(" 401 ")
+    );
+    let (head, _) = http(port, "GET", &format!("/?token={token}"), None, None);
+    assert!(
+        head.contains(" 303 ") && head.contains("crack_token="),
+        "{head}"
+    );
+    assert!(
+        http(port, "GET", "/?token=wrong", None, None)
+            .0
+            .contains(" 401 ")
+    );
+    let cookie = format!("crack_token={token}");
+
+    // A turn that needs approval: the request comes through, the answer goes back.
+    let steps =
+        r#"steps: [[\"schedule\", {\"when\": \"in 2h\", \"prompt\": \"check the build\"}]]"#;
+    let (_, body) = http(
+        port,
+        "POST",
+        "/api/turns",
+        Some(&cookie),
+        Some(&format!(r#"{{"prompt": "{steps}"}}"#)),
+    );
+    let turn = serde_json::from_str::<Value>(&body).unwrap()["turn"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut answered = false;
+    let events = loop {
+        // The event stream ends at the turn's exit; until then, read what's there so far.
+        let events_path = format!("/api/turns/{turn}/events");
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        use std::io::{Read, Write};
+        stream
+            .write_all(
+                format!("GET {events_path} HTTP/1.1\r\nhost: x\r\ncookie: {cookie}\r\n\r\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let mut text = Vec::new();
+        let mut buffer = [0u8; 8192];
+        while let Ok(n) = stream.read(&mut buffer) {
+            if n == 0 {
+                break;
+            }
+            text.extend_from_slice(&buffer[..n]);
+        }
+        let text = String::from_utf8_lossy(&text).to_string();
+        if !answered && let Some(at) = text.find(r#""type":"permission_request""#) {
+            let id = text[at..]
+                .split(r#""id":""#)
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .to_owned();
+            let (head, _) = http(
+                port,
+                "POST",
+                &format!("/api/turns/{turn}/reply"),
+                Some(&cookie),
+                Some(&format!(r#"{{"id": "{id}", "decision": "allow"}}"#)),
+            );
+            assert!(head.contains(" 204 "), "{head}");
+            answered = true;
+        }
+        if text.contains(r#""type":"exit""#) {
+            break text;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the turn didn't finish: {text}"
+        );
+    };
+    assert!(answered, "{events}");
+    assert!(
+        events.contains(r#""type":"session""#) && events.contains("Scheduled j1"),
+        "{events}"
+    );
+    let session = events
+        .split(r#""type":"session","id":""#)
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let (_, state) = http(port, "GET", "/api/state", Some(&cookie), None);
+    assert!(state.contains(session), "the session is listed: {state}");
+    let (_, saved) = http(
+        port,
+        "GET",
+        &format!("/api/sessions/{session}"),
+        Some(&cookie),
+        None,
+    );
+    assert!(saved.contains("Scheduled j1"), "{saved}");
+}

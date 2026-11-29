@@ -107,6 +107,13 @@ and how it feels to use.
   cursor keys, the alternate screen), on macOS and Windows, and with a person typing.
   Checked in a window on Linux: bash, colors, ctrl-c, the width fit, hide and refocus.
 
+- [ ] **Web UI by a person**: a phone on the same network over HTTPS (a real
+  certificate), a long turn with a browser reconnecting midway, the question card with
+  options, Stop, and the Settings switch. Checked: the e2e test (token, cookie,
+  approval round trip), headless Chromium driven through send → approval card → allow
+  → result, desktop and phone-width layouts, `/web` starting it from the window, and
+  HTTPS with a self-signed certificate.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

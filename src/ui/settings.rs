@@ -62,6 +62,17 @@ impl CrackView {
                 false,
             ),
         ];
+        #[cfg(feature = "web-ui")]
+        items.push(item(
+            "web_ui",
+            "Web UI (crack in a browser, on this machine)",
+            if self.web.is_some() {
+                "on".into()
+            } else {
+                "off".into()
+            },
+            false,
+        ));
         if cfg!(feature = "cloud") {
             items.push(item(
                 "webfetch",
@@ -110,6 +121,7 @@ impl CrackView {
         for i in &mut items {
             i.category = Some(match i.id.as_str() {
                 "theme" | "font" => "Appearance".into(),
+                "web_ui" => "Access".into(),
                 "effort" | "explorer_model" | "mode" | "server_compaction"
                 | "clear_tool_results" => "Agent".into(),
                 _ => "Permissions".into(),
@@ -132,6 +144,15 @@ impl CrackView {
                 .map(|(id, title)| choice(&id, &title, current == id))
                 .collect()
             }
+            #[cfg(feature = "web-ui")]
+            Some("web_ui") => vec![
+                choice("off", "Off", self.web.is_none()),
+                choice(
+                    "on",
+                    "On: serve it on this machine while the window is open",
+                    self.web.is_some(),
+                ),
+            ],
             Some("font") => {
                 let installed = cx.text_system().all_font_names();
                 let current = theme::font();
@@ -261,6 +282,12 @@ impl CrackView {
                 theme::set_theme(value);
                 crate::state::State::update(|s| s.theme = Some(value.to_owned()));
                 cx.refresh_windows();
+            }
+            #[cfg(feature = "web-ui")]
+            "web_ui" => {
+                let on = value == "on";
+                crate::state::State::update(|s| s.web_ui = Some(on));
+                self.set_web_ui(on, true, cx);
             }
             "font" => {
                 theme::set_font(value);

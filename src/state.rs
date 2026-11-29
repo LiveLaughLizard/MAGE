@@ -26,6 +26,9 @@ pub struct State {
     /// The first-run welcome was dismissed.
     #[serde(default)]
     pub welcomed: bool,
+    /// Chosen in Settings: serve the web UI while the window is open.
+    #[serde(default)]
+    pub web_ui: Option<bool>,
 }
 
 /// The state as last loaded or saved by this process. Saves go through the store's

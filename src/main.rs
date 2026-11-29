@@ -60,6 +60,8 @@ mod transfer;
 mod ui;
 mod update;
 mod usage;
+#[cfg(feature = "web-ui")]
+mod web;
 mod websearch;
 mod workspace;
 
@@ -110,6 +112,13 @@ enum Mode {
     },
     Sessions {
         common: Common,
+    },
+    #[cfg(feature = "web-ui")]
+    Serve {
+        common: Common,
+        host: String,
+        port: u16,
+        tls: Option<(PathBuf, PathBuf)>,
     },
     Schedule {
         common: Common,
@@ -224,6 +233,8 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
     let providers_mode = mode.clone();
     let skills_mode = mode.clone();
     let sessions_mode = mode.clone();
+    #[cfg(feature = "web-ui")]
+    let serve_mode = mode.clone();
     let schedule_mode = mode.clone();
     let mcp_mode = mode.clone();
     let hooks_mode = mode.clone();
@@ -562,6 +573,35 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                         Mode::Schedule {
                             common: common(ctx)?,
                             args: ctx.args().to_vec(),
+                        },
+                    );
+                    Ok(())
+                })
+                .build(),
+            #[cfg(feature = "web-ui")]
+            CommandBuilder::new("serve")
+                .short("Open crack in a browser: serves the web UI for this project and prints its link")
+                .flag(Flag::string("host").usage("Address to listen on (default 127.0.0.1; others need --tls-cert and --tls-key)"))
+                .flag(Flag::string("port").usage("Port (default 7420)"))
+                .flag(Flag::string("tls-cert").usage("PEM certificate, for HTTPS"))
+                .flag(Flag::string("tls-key").usage("PEM private key, for HTTPS"))
+                .run(move |ctx| {
+                    let port = match ctx.flag("port") {
+                        Some(p) => p.parse().map_err(|_| flag_rs::Error::Validation(format!("--port: not a port: {p}")))?,
+                        None => 7420,
+                    };
+                    let tls = match (ctx.flag("tls-cert"), ctx.flag("tls-key")) {
+                        (Some(c), Some(k)) => Some((PathBuf::from(c), PathBuf::from(k))),
+                        (None, None) => None,
+                        _ => return Err(flag_rs::Error::Validation("--tls-cert and --tls-key go together".into())),
+                    };
+                    set(
+                        &serve_mode,
+                        Mode::Serve {
+                            common: common(ctx)?,
+                            host: ctx.flag("host").cloned().unwrap_or_else(|| "127.0.0.1".into()),
+                            port,
+                            tls,
                         },
                     );
                     Ok(())
@@ -1167,6 +1207,38 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                 session.title,
                 dir.display()
             );
+            Ok(0)
+        }
+        #[cfg(feature = "web-ui")]
+        Mode::Serve {
+            common,
+            host,
+            port,
+            tls,
+        } => {
+            let (workspace, _) = load_workspace(&common)?;
+            let addr: std::net::SocketAddr = format!("{host}:{port}")
+                .parse()
+                .or_else(|_| format!("[{host}]:{port}").parse())
+                .map_err(|_| anyhow::anyhow!("--host: not an address: {host}"))?;
+            let options = web::Options {
+                project: context::project_root(&workspace.cwd),
+                addr,
+                model: common.model.clone(),
+                tls,
+            };
+            runtime::block_on(async move {
+                let server = web::start(options).await?;
+                println!(
+                    "crack's web UI for {}:\n{}",
+                    workspace.cwd.display(),
+                    server.url
+                );
+                println!("(ctrl-c stops it)");
+                let _ = tokio::signal::ctrl_c().await;
+                server.stop();
+                anyhow::Ok(())
+            })?;
             Ok(0)
         }
         Mode::Sessions { common } => {

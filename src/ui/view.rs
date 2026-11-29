@@ -69,6 +69,12 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
     ("init", "Create or update AGENTS.md for this project", &[]),
     ("reload", "Reload AGENTS.md, skills and config", &[]),
     ("copy", "Copy the last response", &[]),
+    #[cfg(feature = "web-ui")]
+    (
+        "web",
+        "The web UI: copy its link (it starts if it's off; Settings turns it off)",
+        &["browser-ui", "serve"],
+    ),
     ("rename", "Rename the session: /rename <title>", &[]),
     (
         "editor",
@@ -248,6 +254,9 @@ pub struct CrackView {
     /// The terminal pane, and whether it shows.
     pub(super) terminal: Option<Entity<super::terminal::TerminalPane>>,
     pub(super) terminal_open: bool,
+    /// The web UI server, while it runs.
+    #[cfg(feature = "web-ui")]
+    pub(super) web: Option<crate::web::Server>,
     pub(super) esc_armed: Option<Instant>,
     /// ctrl-d was pressed once; a second press within 2s closes the tab.
     pub(super) close_armed: Option<Instant>,
@@ -400,6 +409,8 @@ impl CrackView {
             warm_generation: 0,
             terminal: None,
             terminal_open: false,
+            #[cfg(feature = "web-ui")]
+            web: None,
             shell_context: Vec::new(),
             loops: HashMap::new(),
             approval_focus: cx.focus_handle(),
@@ -445,6 +456,10 @@ impl CrackView {
         view.check_for_update(cx);
         view.refresh_git(cx);
         view.run_scheduled_jobs(cx);
+        #[cfg(feature = "web-ui")]
+        if crate::state::State::load().web_ui.or(view.ws.config.web_ui) == Some(true) {
+            view.set_web_ui(true, false, cx);
+        }
         // Build the symbol index in the background so the first lookup is quick.
         let cwd = view.ws.cwd.clone();
         crate::runtime::spawn(async move {
@@ -993,6 +1008,8 @@ impl CrackView {
             }
             Some("btw") => self.send_aside(args.to_owned(), cx),
             Some("goal") => self.goal_command(args, cx),
+            #[cfg(feature = "web-ui")]
+            Some("web") => self.web_command(cx),
             Some("editor") => self.open_editor(cx),
             Some("stash") => self.stash_prompt(args, cx),
             Some("loop") => self.loop_command(args, cx),
@@ -1521,6 +1538,65 @@ impl CrackView {
             window.focus(&terminal.focus_handle(cx));
         }
         cx.notify();
+    }
+
+    /// Starts or stops the web UI; when it starts, `announce` copies its link.
+    #[cfg(feature = "web-ui")]
+    pub(super) fn set_web_ui(&mut self, on: bool, announce: bool, cx: &mut Context<Self>) {
+        if !on {
+            if let Some(server) = self.web.take() {
+                server.stop();
+            }
+            self.show_toast("The web UI is off.", false, cx);
+            return;
+        }
+        if self.web.is_some() {
+            return;
+        }
+        let port = self.ws.config.web_ui_port.unwrap_or(7420);
+        let options = crate::web::Options {
+            project: crate::context::project_root(&self.ws.cwd),
+            addr: std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            model: None,
+            tls: None,
+        };
+        let task = crate::runtime::spawn(crate::web::start(options));
+        cx.spawn(async move |this, cx| {
+            let started = task.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let _ = this.update(cx, |view, cx| match started {
+                Ok(server) => {
+                    if announce {
+                        cx.write_to_clipboard(ClipboardItem::new_string(server.url.clone()));
+                        view.show_toast(
+                            format!("The web UI is on; its link is copied: {}", server.url),
+                            false,
+                            cx,
+                        );
+                    }
+                    view.web = Some(server);
+                }
+                Err(error) => {
+                    view.show_toast(format!("Couldn't start the web UI: {error:#}"), true, cx)
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// `/web`: copies the web UI's link, starting it first when it's off.
+    #[cfg(feature = "web-ui")]
+    fn web_command(&mut self, cx: &mut Context<Self>) {
+        match &self.web {
+            Some(server) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(server.url.clone()));
+                self.show_toast(
+                    format!("Copied the web UI's link: {}", server.url),
+                    false,
+                    cx,
+                );
+            }
+            None => self.set_web_ui(true, true, cx),
+        }
     }
 
     /// ctrl-x o: opens the prompt in the user's editor and takes back what they save.

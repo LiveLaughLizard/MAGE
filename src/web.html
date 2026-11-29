@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crack</title>
+<style>
+  :root {
+    --bg: #15121E; --raised: #1F182C; --high: #2B243D; --border: #312A43; --selected: #4C3F73;
+    --primary: #C4A9FF; --secondary: #9ED3FF; --text: #E8E6F2; --soft: #D7CCF4; --muted: #A29EC0;
+    --error: #FF6B6B; --warning: #FFB74D; --success: #3DDC84; --code: #A4F0C1;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.5 "Fira Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; }
+  button, textarea, input { font: inherit; color: inherit; }
+  #app { display: flex; height: 100%; }
+  #side { width: 280px; flex: none; background: var(--raised); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; min-height: 0; }
+  #side header { padding: 14px 16px; border-bottom: 1px solid var(--border); }
+  #side header b { color: var(--primary); }
+  #project { color: var(--muted); font-size: 12px; word-break: break-all; margin-top: 4px; }
+  #new { margin: 12px 16px 6px; padding: 6px 10px; background: var(--selected); border: 0; cursor: pointer; text-align: left; }
+  #sessions { overflow-y: auto; flex: 1; padding-bottom: 12px; }
+  .session { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 7px 16px;
+    cursor: pointer; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .session:hover { background: var(--high); }
+  .session.current { background: var(--selected); color: var(--text); }
+  .session small { display: block; color: var(--muted); font-size: 11px; }
+  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #transcript { flex: 1; overflow-y: auto; padding: 20px 28px; }
+  #transcript > * { max-width: 920px; margin: 0 auto 12px; }
+  .user { background: var(--raised); border-left: 2px solid var(--primary); padding: 10px 14px; white-space: pre-wrap; }
+  .text { word-wrap: break-word; }
+  .text pre, .tool pre { background: var(--raised); padding: 10px 12px; overflow-x: auto; margin: 6px 0; }
+  .text code { color: var(--code); }
+  .text h1, .text h2, .text h3 { color: var(--primary); font-size: 1em; margin: 10px 0 4px; }
+  .text a { color: var(--secondary); }
+  .thinking { color: var(--muted); font-style: italic; white-space: pre-wrap; }
+  .thinking summary { cursor: pointer; font-style: normal; }
+  .tool { color: var(--soft); }
+  .tool .mark { display: inline-block; width: 1.4em; }
+  .tool.running .mark, .tool.pending .mark { color: var(--warning); }
+  .tool.done .mark { color: var(--success); }
+  .tool.error .mark, .tool.error { color: var(--error); }
+  .tool details summary { cursor: pointer; list-style: none; }
+  .tool pre { max-height: 300px; color: var(--muted); font-size: 12px; white-space: pre-wrap; }
+  .notice, .footer { color: var(--muted); font-size: 12px; }
+  .error-line { color: var(--error); white-space: pre-wrap; }
+  .card { background: var(--raised); border: 1px solid var(--selected); padding: 12px 14px; }
+  .card h4 { margin: 0 0 6px; color: var(--warning); font-size: 1em; }
+  .card pre { background: var(--bg); padding: 8px; overflow-x: auto; max-height: 240px; white-space: pre-wrap; }
+  .card .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .card button, #send, #stop { padding: 6px 12px; border: 0; cursor: pointer; background: var(--selected); }
+  .card button.allow { background: #623DA6; }
+  .card button.deny { background: var(--high); }
+  .option { display: block; width: 100%; text-align: left; margin: 4px 0; padding: 6px 10px; background: var(--high); border: 1px solid transparent; cursor: pointer; }
+  .option.picked { border-color: var(--primary); }
+  .option small { color: var(--muted); }
+  #composer { border-top: 1px solid var(--border); padding: 12px 28px 16px; }
+  #composer form { max-width: 920px; margin: 0 auto; display: flex; gap: 10px; align-items: flex-end; }
+  #prompt { flex: 1; resize: none; min-height: 44px; overflow-y: auto; scrollbar-width: thin; max-height: 200px; background: var(--high); border: 0;
+    border-left: 2px solid var(--primary); padding: 11px 14px; outline: none; }
+  #status { max-width: 920px; margin: 6px auto 0; color: var(--muted); font-size: 12px; min-height: 18px; }
+  #stop { display: none; background: var(--high); }
+  .running #stop { display: inline-block; }
+  .running #send { display: none; }
+  @media (max-width: 760px) {
+    #side { display: none; }
+    #side.open { display: flex; position: fixed; inset: 0 30% 0 0; z-index: 2; }
+    #menu { display: inline-block !important; }
+    #transcript, #composer { padding-left: 16px; padding-right: 16px; }
+  }
+  #menu { display: none; background: none; border: 0; color: var(--primary); cursor: pointer; padding: 10px 16px 0; text-align: left; }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <header><b>crack</b><div id="project"></div></header>
+    <button id="new">+ New session</button>
+    <nav id="sessions"></nav>
+  </aside>
+  <main id="main">
+    <button id="menu">☰ Sessions</button>
+    <section id="transcript"></section>
+    <div id="composer">
+      <form id="form">
+        <textarea id="prompt" rows="1" placeholder="Ask anything…" title="enter sends, shift-enter starts a new line"></textarea>
+        <button id="send" type="submit">Send</button>
+        <button id="stop" type="button">Stop</button>
+      </form>
+      <div id="status"></div>
+    </div>
+  </main>
+</div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const transcript = $("transcript");
+let current = location.hash.slice(1) || null;
+let turn = null;
+let source = null;
+let liveText = null;
+let liveThinking = null;
+const tools = new Map();
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  };
+  const response = await fetch(path, { credentials: "same-origin", ...options });
+  if (response.status === 401) { status("Not signed in: open the link crack printed."); throw new Error("401"); }
+  if (!response.ok) throw new Error(await response.text());
+  return response.status === 204 ? null : response.json();
+}
+
+function status(text) { $("status").textContent = text || ""; }
+
+function escape(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// Enough Markdown for answers: code blocks, inline code, bold, headings, links, lists.
+function markdown(text) {
+  const parts = String(text).split(/```[^\n]*\n?/);
+  return parts.map((part, i) => {
+    if (i % 2) return `<pre><code>${escape(part.replace(/\n$/, ""))}</code></pre>`;
+    return escape(part)
+      .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+      .replace(/^#{1,6} (.*)$/gm, "<h3>$1</h3>")
+      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+      .replace(/^[-*] (.*)$/gm, "• $1")
+      .replace(/\n/g, "<br>");
+  }).join("");
+}
+
+function add(html, cls) {
+  const div = document.createElement("div");
+  if (cls) div.className = cls;
+  div.innerHTML = html;
+  const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 80;
+  transcript.appendChild(div);
+  if (atBottom) transcript.scrollTop = transcript.scrollHeight;
+  return div;
+}
+
+function toolRow(id, title, state, detail) {
+  let row = tools.get(id);
+  if (!row) { row = add("", "tool"); tools.set(id, row); }
+  row.className = "tool " + state;
+  const mark = { done: "✓", error: "✗", running: "…", pending: "…", waiting: "?" }[state] || "·";
+  row.innerHTML = detail
+    ? `<details><summary><span class="mark">${mark}</span>${escape(title)}</summary><pre>${escape(detail)}</pre></details>`
+    : `<span class="mark">${mark}</span>${escape(title)}`;
+  return row;
+}
+
+function renderEntry(e) {
+  switch (e.type) {
+    case "user": add(escape(e.text), "user"); break;
+    case "text": add(markdown(e.text), "text"); break;
+    case "thinking": add(`<details><summary>Thinking</summary>${escape(e.text)}</details>`, "thinking"); break;
+    case "tool": toolRow(e.id, (e.meta && e.meta.title) || e.name, e.state, e.meta && e.meta.detail); break;
+    case "footer": add(`${escape(e.model)} · ${Number(e.seconds).toFixed(1)}s${e.interrupted ? " · interrupted" : ""}`, "footer"); break;
+    case "notice": add(escape(e.text), "notice"); break;
+    case "aside": add("btw: " + escape(e.text), "user"); break;
+    case "error": add(escape(e.text), "error-line"); break;
+  }
+}
+
+async function refresh() {
+  const state = await api("/api/state");
+  $("project").textContent = state.project;
+  const list = $("sessions");
+  list.innerHTML = "";
+  for (const s of state.sessions) {
+    const b = document.createElement("button");
+    b.className = "session" + (s.id === current ? " current" : "");
+    const when = new Date(s.updated * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    b.innerHTML = `${escape(s.title)}<small>${when}</small>`;
+    b.onclick = () => { $("side").classList.remove("open"); open(s.id); };
+    list.appendChild(b);
+  }
+}
+
+async function open(id) {
+  if (turn) return status("A turn is running; stop it or wait.");
+  current = id;
+  history.replaceState(null, "", id ? "#" + id : location.pathname);
+  transcript.innerHTML = "";
+  tools.clear();
+  liveText = liveThinking = null;
+  if (id) {
+    try {
+      const session = await api("/api/sessions/" + encodeURIComponent(id));
+      document.title = session.title + " · crack";
+      session.entries.forEach(renderEntry);
+      transcript.scrollTop = transcript.scrollHeight;
+    } catch (error) { status("Couldn't open the session: " + error.message); }
+  } else {
+    document.title = "crack";
+  }
+  refresh().catch(() => {});
+  $("prompt").focus();
+}
+
+function permissionCard(request) {
+  const card = add("", "card");
+  const answer = (body) => api(`/api/turns/${turn}/reply`, { id: request.id, ...body })
+    .then(() => { card.remove(); status("Running…"); })
+    .catch((error) => status("Couldn't answer: " + error.message));
+  if (request.tool === "question") {
+    const questions = (request.input && request.input.questions) || [];
+    const picks = questions.map(() => new Set());
+    card.innerHTML = "<h4>The model is asking</h4>";
+    questions.forEach((q, i) => {
+      const block = document.createElement("div");
+      block.innerHTML = `<p>${escape(q.question || "")}</p>`;
+      (q.options || []).forEach((o) => {
+        const b = document.createElement("button");
+        b.className = "option";
+        b.innerHTML = `${escape(o.label)}${o.description ? ` <small>${escape(o.description)}</small>` : ""}`;
+        b.onclick = () => {
+          if (!q.multiple) { picks[i].clear(); block.querySelectorAll(".option").forEach((x) => x.classList.remove("picked")); }
+          picks[i].has(o.label) ? picks[i].delete(o.label) : picks[i].add(o.label);
+          b.classList.toggle("picked", picks[i].has(o.label));
+        };
+        block.appendChild(b);
+      });
+      card.appendChild(block);
+    });
+    const typed = document.createElement("textarea");
+    typed.placeholder = "Anything else to say (optional)";
+    typed.style.cssText = "width:100%;margin-top:8px;background:var(--high);border:0;padding:8px";
+    card.appendChild(typed);
+    const row = document.createElement("div");
+    row.className = "row";
+    row.innerHTML = '<button class="allow">Answer</button><button class="deny">Skip</button>';
+    row.children[0].onclick = () => {
+      let text = questions.map((q, i) => `Q: ${q.question}\nA: ${[...picks[i]].join(", ") || "(no option picked)"}`).join("\n\n");
+      if (typed.value.trim()) text += `\n\nThe user also wrote: ${typed.value.trim()}`;
+      answer({ answer: text });
+    };
+    row.children[1].onclick = () => answer({ decision: "deny" });
+    card.appendChild(row);
+  } else {
+    card.innerHTML = `<h4>Allow ${escape(request.tool)}?</h4>
+      ${request.reason ? `<p>${escape(request.reason)}</p>` : ""}
+      <pre>${escape(JSON.stringify(request.input, null, 2))}</pre>
+      <div class="row"><button class="allow">Allow once</button><button>Allow for this session</button><button class="deny">Deny</button></div>`;
+    const [once, session, deny] = card.querySelectorAll("button");
+    once.onclick = () => answer({ decision: "allow" });
+    session.onclick = () => answer({ decision: "allow_session" });
+    deny.onclick = () => answer({ decision: "deny" });
+  }
+  status("Waiting for you.");
+  transcript.scrollTop = transcript.scrollHeight;
+}
+
+function handle(event) {
+  if (event.type !== "text") liveText = null;
+  if (event.type !== "thinking") liveThinking = null;
+  switch (event.type) {
+    case "session":
+      if (current !== event.id) { current = event.id; history.replaceState(null, "", "#" + event.id); refresh().catch(() => {}); }
+      break;
+    case "text":
+      if (!liveText) { liveText = add("", "text"); liveText.raw = ""; }
+      liveText.raw += event.text;
+      liveText.innerHTML = markdown(liveText.raw);
+      break;
+    case "thinking":
+      if (!liveThinking) { liveThinking = add("", "thinking"); liveThinking.raw = ""; }
+      liveThinking.raw += event.text;
+      liveThinking.textContent = liveThinking.raw;
+      break;
+    case "tool_call": toolRow(event.id, event.name, "running"); break;
+    case "tool_result": toolRow(event.id, event.title || "", event.is_error ? "error" : "done", event.output); break;
+    case "permission_request": permissionCard(event); break;
+    case "notice": add(escape(event.text), "notice"); break;
+    case "error": add(escape(event.text), "error-line"); break;
+    case "done":
+      status(`Done in ${Number(event.seconds).toFixed(1)}s${event.cost ? ` · $${event.cost.toFixed(4)}` : ""}`);
+      break;
+    case "exit": finish(); break;
+  }
+}
+
+function finish() {
+  if (source) source.close();
+  source = null;
+  turn = null;
+  document.body.classList.remove("running");
+  // The saved session is the record: show it as stored.
+  const done = $("status").textContent;
+  open(current).then(() => status(done));
+}
+
+async function send(text) {
+  if (!text.trim() || turn) return;
+  $("prompt").value = "";
+  autosize();
+  add(escape(text), "user");
+  transcript.scrollTop = transcript.scrollHeight;
+  try {
+    const started = await api("/api/turns", { prompt: text, session: current });
+    turn = started.turn;
+  } catch (error) { return status("Couldn't start the turn: " + error.message); }
+  document.body.classList.add("running");
+  status("Running…");
+  source = new EventSource(`/api/turns/${turn}/events`);
+  source.onmessage = (message) => { try { handle(JSON.parse(message.data)); } catch (_) {} };
+  source.onerror = () => { if (turn) status("Reconnecting…"); };
+}
+
+function autosize() {
+  const p = $("prompt");
+  p.style.height = "auto";
+  p.style.height = Math.min(p.scrollHeight, 200) + "px";
+}
+
+$("form").onsubmit = (e) => { e.preventDefault(); send($("prompt").value); };
+$("prompt").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send($("prompt").value); }
+});
+$("prompt").addEventListener("input", autosize);
+$("stop").onclick = () => turn && api(`/api/turns/${turn}/stop`, {}).then(() => status("Stopping…")).catch(() => {});
+$("new").onclick = () => { $("side").classList.remove("open"); open(null); };
+$("menu").onclick = () => $("side").classList.toggle("open");
+open(current);
+</script>
+</body>
+</html>

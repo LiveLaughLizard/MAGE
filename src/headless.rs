@@ -299,6 +299,15 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
         let mut interrupted = false;
         let mut stdout = std::io::stdout();
         let mut stderr = std::io::stderr();
+        // JSON runs say first which session they're in (the web UI follows new ones).
+        if options.format == Format::Json {
+            writeln!(
+                stdout,
+                "{}",
+                json!({"type": "session", "id": session.id, "title": session.title})
+            )?;
+            stdout.flush()?;
+        }
         let color = stderr.is_terminal() && std::env::var_os("NO_COLOR").is_none();
         let dim = |s: &str| {
             if color {

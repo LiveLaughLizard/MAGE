@@ -90,6 +90,10 @@ pub struct Config {
     /// Offer MCP tools through a search instead of all at once: `true`, `false`, or
     /// unset for when there are more than 30 of them.
     pub mcp_on_demand: Option<bool>,
+    /// Serve the web UI while the window is open (Settings can turn it on too), on
+    /// `web_ui_port` (default 7420), on this machine only.
+    pub web_ui: Option<bool>,
+    pub web_ui_port: Option<u16>,
     /// Models to carry a turn on with when the chosen one fails (`provider/model`).
     pub fallback: Vec<String>,
     /// The browser for the `browser` tool (default: the first Chrome, Chromium, Brave or
@@ -335,6 +339,12 @@ impl Config {
         }
         if layer.auto_title.is_some() {
             self.auto_title = layer.auto_title;
+        }
+        if layer.web_ui.is_some() {
+            self.web_ui = layer.web_ui;
+        }
+        if layer.web_ui_port.is_some() {
+            self.web_ui_port = layer.web_ui_port;
         }
         if layer.mcp_on_demand.is_some() {
             self.mcp_on_demand = layer.mcp_on_demand;

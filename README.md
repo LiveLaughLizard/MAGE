@@ -450,6 +450,28 @@ formatter = false
 formatter = { rs = "cargo fmt -- {file}", py = "ruff format {file}" }
 ```
 
+## Web UI
+
+crack can serve itself to a browser, for using it from another room or a phone:
+
+```
+crack serve                     # prints a link: http://127.0.0.1:7420/?token=…
+crack serve --port 8000
+crack serve --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem
+```
+
+or turn on **Web UI** in Settings (ctrl-,), which serves it while the window is open;
+`/web` copies the link. It's off until you turn it on. The page lists this project's
+sessions (the same ones the window has), shows their transcripts, and runs turns:
+answers stream in, and approvals and the model's questions come up as cards to answer.
+Each turn runs as `crack run` would, with the project's settings.
+
+Only the link opens it: it carries a random token (new each start), which becomes a
+cookie (HttpOnly, SameSite=Strict), and every request needs it. It listens on this
+machine only, unless it has a certificate to serve HTTPS with; to reach it from
+elsewhere without one, use an SSH tunnel (`ssh -L 7420:localhost:7420 host`). Builds
+without the `web-ui` feature leave it out.
+
 ## Moving sessions
 
 ```
