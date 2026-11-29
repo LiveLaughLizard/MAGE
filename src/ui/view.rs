@@ -232,6 +232,9 @@ pub struct CrackView {
     pub(super) sidebar: Option<bool>,
     history: Vec<String>,
     history_pos: Option<usize>,
+    /// What was in the prompt when up first went into the history: it comes back when
+    /// down goes past the newest entry.
+    history_draft: Option<String>,
     pub(super) autocomplete: Vec<SlashItem>,
     pub(super) ac_selected: usize,
     pub(super) expanded: HashSet<String>,
@@ -349,6 +352,7 @@ impl CrackView {
             sidebar: None,
             history,
             history_pos: None,
+            history_draft: None,
             autocomplete: Vec::new(),
             ac_selected: 0,
             expanded: HashSet::new(),
@@ -644,24 +648,16 @@ impl CrackView {
     }
 
     fn history_step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.history.is_empty() {
-            return;
+        let current = self.input.read(cx).text().to_owned();
+        if let Some(text) = history_step(
+            &self.history,
+            &mut self.history_pos,
+            &mut self.history_draft,
+            delta,
+            current,
+        ) {
+            self.input.update(cx, |input, cx| input.set_text(text, cx));
         }
-        let len = self.history.len() as isize;
-        let next = match self.history_pos {
-            None if delta < 0 => len - 1,
-            None => return,
-            Some(pos) => pos as isize + delta,
-        };
-        if next >= len {
-            self.history_pos = None;
-            self.input.update(cx, |input, cx| input.set_text("", cx));
-            return;
-        }
-        let next = next.clamp(0, len - 1) as usize;
-        self.history_pos = Some(next);
-        let text = self.history[next].clone();
-        self.input.update(cx, |input, cx| input.set_text(text, cx));
     }
 
     fn update_autocomplete(&mut self, cx: &mut Context<Self>) {
@@ -825,6 +821,7 @@ impl CrackView {
             return;
         }
         self.history_pos = None;
+        self.history_draft = None;
         if self.history.last() != Some(&text) {
             self.history.push(text.clone());
             save_history(&self.history);
@@ -1842,6 +1839,37 @@ fn session_picker_items(
             }
         })
         .collect()
+}
+
+/// One step through the prompt history (`delta` -1 is up, to older prompts). Returns
+/// the text to put in the prompt, if it changes. Going up from the prompt itself keeps
+/// what was being typed in `draft`; coming back down past the newest prompt restores it.
+fn history_step(
+    history: &[String],
+    pos: &mut Option<usize>,
+    draft: &mut Option<String>,
+    delta: isize,
+    current: String,
+) -> Option<String> {
+    if history.is_empty() {
+        return None;
+    }
+    let len = history.len() as isize;
+    let next = match *pos {
+        None if delta < 0 => {
+            *draft = Some(current);
+            len - 1
+        }
+        None => return None,
+        Some(at) => at as isize + delta,
+    };
+    if next >= len {
+        *pos = None;
+        return Some(draft.take().unwrap_or_default());
+    }
+    let next = next.clamp(0, len - 1) as usize;
+    *pos = Some(next);
+    Some(history[next].clone())
 }
 
 /// Prompt history (up / down in the prompt), the last 200, in the database.
@@ -2980,5 +3008,26 @@ impl CrackView {
             let id = s.id.clone();
             self.open_session(&id, window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    #[test]
+    fn going_back_down_past_the_history_restores_the_draft() {
+        let history: Vec<String> = ["first".into(), "second".into()].into();
+        let (mut pos, mut draft) = (None, None);
+        let mut step = |delta, current: &str| {
+            super::history_step(&history, &mut pos, &mut draft, delta, current.to_owned())
+        };
+        // Up twice, one too many, past the start (stays on the oldest).
+        assert_eq!(step(-1, "my long unsent text").as_deref(), Some("second"));
+        assert_eq!(step(-1, "second").as_deref(), Some("first"));
+        assert_eq!(step(-1, "first").as_deref(), Some("first"));
+        // Back down: the prompts, then the text being typed.
+        assert_eq!(step(1, "first").as_deref(), Some("second"));
+        assert_eq!(step(1, "second").as_deref(), Some("my long unsent text"));
+        // Down again does nothing.
+        assert_eq!(step(1, "my long unsent text"), None);
     }
 }
