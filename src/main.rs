@@ -44,6 +44,7 @@ mod skills;
 mod state;
 mod store;
 mod subagents;
+mod title;
 mod tools;
 mod ui;
 mod update;

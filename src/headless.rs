@@ -111,6 +111,8 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
         if !options.learn {
             config.learning = None;
         }
+        // Naming the session would hold the run open for another request.
+        config.titles = false;
         if options.host_permissions {
             config.approvals = Some(host_approvals());
         }
@@ -305,7 +307,9 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
                             failed = true;
                             json!({"type": "error", "text": format!("A hook blocked this prompt: {reason}")})
                         }
-                        AgentEvent::UserContext(_) | AgentEvent::Injected { .. } => continue,
+                        AgentEvent::UserContext(_)
+                        | AgentEvent::Injected { .. }
+                        | AgentEvent::Title(_) => continue,
                         AgentEvent::SubagentUsage(_) | AgentEvent::Cost(_) => continue,
                         AgentEvent::SubagentStatus { id, text } => {
                             json!({"type": "subagent_status", "id": id, "text": text})

@@ -110,6 +110,10 @@ pub struct Session {
     /// The first entry changed since the last save (`entries.len()` when clean).
     #[serde(skip)]
     dirty_from: usize,
+    /// The title is the automatic one (the start of the first prompt), which a
+    /// model-written title may replace.
+    #[serde(skip)]
+    pub auto_title: bool,
 }
 
 fn now() -> i64 {
@@ -138,6 +142,7 @@ impl Session {
             model: String::new(),
             saved_messages: 0,
             dirty_from: 0,
+            auto_title: false,
             checkpoints: Vec::new(),
             turn_start: None,
             checkpoints_dirty: false,
@@ -215,6 +220,7 @@ impl Session {
                 .collect();
             if !title.trim().is_empty() {
                 self.title = title;
+                self.auto_title = true;
             }
         }
         self.entries.push(Entry::User {
@@ -383,6 +389,12 @@ impl Session {
                 self.entries.push(Entry::Error {
                     text: format!("A hook blocked this prompt: {reason}"),
                 });
+            }
+            AgentEvent::Title(title) => {
+                if self.auto_title {
+                    self.title = title.clone();
+                    self.auto_title = false;
+                }
             }
             AgentEvent::UserContext(text) => {
                 if let Some(last) = self.messages.last_mut() {
@@ -695,6 +707,7 @@ impl Session {
             updated: row.updated,
             saved_messages: messages.len(),
             dirty_from: entries.len(),
+            auto_title: false,
             messages,
             entries,
             usage: serde_json::from_str(&row.usage).unwrap_or_default(),
@@ -737,4 +750,40 @@ pub use store::SessionSummary;
 /// A part of the session as JSON text.
 fn to_json<T: serde::Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "null".into())
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    #[test]
+    fn a_model_title_replaces_only_the_automatic_one() {
+        let mut session = Session::new(&std::env::temp_dir());
+        session.push_user(
+            "fix the flaky login test please, it fails on CI",
+            "x".into(),
+            Agent::Build,
+            None,
+        );
+        assert!(session.title.starts_with("fix the flaky"));
+        session.apply(
+            &AgentEvent::Title("Fix flaky login test".into()),
+            Agent::Build,
+            "m",
+        );
+        assert_eq!(session.title, "Fix flaky login test");
+        // A later one (or one after /rename) doesn't replace it.
+        session.apply(
+            &AgentEvent::Title("Something else".into()),
+            Agent::Build,
+            "m",
+        );
+        assert_eq!(session.title, "Fix flaky login test");
+        let mut renamed = Session::new(&std::env::temp_dir());
+        renamed.push_user("hello", "hello".into(), Agent::Build, None);
+        renamed.title = "Mine".into();
+        renamed.auto_title = false;
+        renamed.apply(&AgentEvent::Title("Model's".into()), Agent::Build, "m");
+        assert_eq!(renamed.title, "Mine");
+    }
 }

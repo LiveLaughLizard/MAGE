@@ -177,6 +177,7 @@ impl Workspace {
             context_tokens: 0,
             team_link: None,
             learning: crate::learn::Settings::from_config(&self.config),
+            titles: self.config.auto_title.unwrap_or(true),
         })
     }
 

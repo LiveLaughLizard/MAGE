@@ -82,6 +82,8 @@ pub struct Config {
     pub learning_skill_steps: Option<u32>,
     /// Archive skills crack created when unused for this many days; 0 keeps them (default 30).
     pub skill_archive_days: Option<u64>,
+    /// Have a model name each new session after its first request (default true).
+    pub auto_title: Option<bool>,
     /// Use language servers when installed (default true).
     pub lsp: Option<bool>,
     /// How long to wait for diagnostics after an edit, in milliseconds (default 3000).
@@ -307,6 +309,9 @@ impl Config {
         }
         if layer.skill_archive_days.is_some() {
             self.skill_archive_days = layer.skill_archive_days;
+        }
+        if layer.auto_title.is_some() {
+            self.auto_title = layer.auto_title;
         }
         if layer.lsp.is_some() {
             self.lsp = layer.lsp;

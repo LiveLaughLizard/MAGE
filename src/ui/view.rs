@@ -916,6 +916,8 @@ impl CrackView {
             Some("rename") => {
                 if !args.is_empty() {
                     self.session.title = args.to_owned();
+                    // Yours stays, whatever a model would have called it.
+                    self.session.auto_title = false;
                     let _ = self.session.save();
                     cx.notify();
                 }

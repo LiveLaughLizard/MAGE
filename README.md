@@ -457,6 +457,14 @@ is Kimi), because models differ in what they're trained on and what their APIs a
 - **Output room.** The output limit asked for shrinks when the prompt leaves less
   room than that in the context window.
 
+## Session titles
+
+A new session is named by a model as soon as you send the first prompt: the provider's
+small model when it has one (the `explorer_model` if you set it), otherwise the
+session's own. Until then the title is the start of the prompt. `/rename <title>` sets
+your own, which is never replaced. `auto_title = false` turns it off; headless runs
+don't name sessions.
+
 ## Sharing a session
 
 `/export` copies the session as Markdown and saves it; `/export html` saves a

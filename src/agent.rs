@@ -66,6 +66,8 @@ pub enum AgentEvent {
     PromptBlocked(String),
     /// Hooks added context to the user's message.
     UserContext(String),
+    /// A model named the session (replaces an automatic title, never the user's).
+    Title(String),
     /// Text added to the history between steps (news from background work, or a
     /// note the user sent mid-turn, which `aside` holds as they typed it).
     Injected {
@@ -141,6 +143,8 @@ pub struct TurnConfig {
     pub context_tokens: u64,
     /// Review the conversation afterwards for memories and skills (`None`: don't).
     pub learning: Option<crate::learn::Settings>,
+    /// Have a model name the session after its first request.
+    pub titles: bool,
 }
 
 /// A tool call waiting for the user's yes or no.
@@ -167,6 +171,8 @@ pub async fn run_turn(
     tracing::info!(model = %config.model_ref, agent = config.agent.name(), session = %tools.session_id, "turn started");
     // The user's turn comes first: a review still going for this session stops.
     crate::learn::begin_turn(&tools.session_id);
+    // A new session gets a proper name while the first turn runs.
+    crate::title::spawn_if_first(&config, &history, &events, &tools.session_id);
     let mut failed = false;
     let interrupted = tokio::select! {
         result = turn_loop(&config, &mut history, &tools, &events) => {
