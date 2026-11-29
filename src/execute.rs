@@ -101,7 +101,17 @@ fn run(
                         }
                     })
                     .or_else(|| thrown.as_string().and_then(|s| s.to_string().ok()))
-                    .unwrap_or_else(|| THREW.into());
+                    .unwrap_or_else(|| {
+                        // Out of memory, QuickJS can't make an error and throws nothing.
+                        if thrown.is_null() || thrown.is_undefined() {
+                            format!(
+                                "the script ran out of memory, or threw nothing (its memory limit is {} MB)",
+                                MEMORY_LIMIT >> 20
+                            )
+                        } else {
+                            THREW.into()
+                        }
+                    });
                 if Instant::now() > deadline {
                     return format!("the script ran past its {}s limit", limit.as_secs().max(1));
                 }
@@ -223,6 +233,8 @@ mod tests {
         assert_eq!(out, "refused: Not allowed: denied by the rule\n");
         let error = run_with("throw new Error('boom');", |_, _| Ok(String::new())).unwrap_err();
         assert!(error.contains("boom"), "{error}");
+        let error = run_with("throw null;", |_, _| Ok(String::new())).unwrap_err();
+        assert!(error.contains("threw nothing"), "{error}");
         let error = run_with("this is not javascript", |_, _| Ok(String::new())).unwrap_err();
         assert!(
             error.to_lowercase().contains("syntax") || error.contains("expecting"),
