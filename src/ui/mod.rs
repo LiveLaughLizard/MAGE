@@ -71,6 +71,8 @@ actions!(
         OpenRecent3,
         OpenRecent4,
         OpenRecent5,
+        OpenEditor,
+        StashPrompt,
         ApproveOnce,
         ApproveSession,
         ApprovePartial,
@@ -97,6 +99,11 @@ pub(crate) const KEYMAP: &[(&str, &str)] = &[
     ("ctrl-x k", "Skills"),
     ("ctrl-x b", "Toggle sidebar"),
     ("ctrl-x y", "Copy last response"),
+    ("ctrl-x o", "Write the prompt in your editor ($EDITOR)"),
+    (
+        "ctrl-x s",
+        "Stash the prompt (again on an empty prompt: get it back)",
+    ),
     ("ctrl-x h", "Help"),
     ("esc esc", "Interrupt the running turn"),
     ("enter", "Send (queued while a turn runs)"),
@@ -150,6 +157,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-x b", ToggleSidebar, ws),
         KeyBinding::new("ctrl-x y", CopyLast, ws),
         KeyBinding::new("ctrl-x q", Quit, ws),
+        KeyBinding::new("ctrl-x o", OpenEditor, ws),
+        KeyBinding::new("ctrl-x s", StashPrompt, ws),
         KeyBinding::new("ctrl-t", CycleEffort, ws),
         KeyBinding::new("f2", CycleRecentModel, ws),
         KeyBinding::new("shift-tab", CycleAgent, ws),
@@ -170,6 +179,76 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("n", DenyApproval, Some("Approval")),
         KeyBinding::new("escape", DenyApproval, Some("Approval")),
     ]);
+    load_user_keybindings(cx);
+}
+
+/// `~/.config/crack/keybindings.toml` overrides any binding:
+///
+/// ```toml
+/// "ctrl-y" = "CopyLast"                                # an action by name
+/// "ctrl-g" = "none"                                    # unbind a key
+/// "space" = { action = "ApproveOnce", context = "Approval" }
+/// ```
+fn load_user_keybindings(cx: &mut App) {
+    let Some(path) = crate::config::global_dir().map(|d| d.join("keybindings.toml")) else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let table: toml::Table = match text.parse() {
+        Ok(table) => table,
+        Err(error) => {
+            eprintln!("warning: {}: {error}", path.display());
+            return;
+        }
+    };
+    let mut bindings = Vec::new();
+    for (keys, value) in table {
+        let (name, context) = match &value {
+            toml::Value::String(name) => (name.clone(), Some("Workspace".to_owned())),
+            toml::Value::Table(t) => (
+                t.get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                t.get("context").and_then(|v| v.as_str()).map(str::to_owned),
+            ),
+            _ => continue,
+        };
+        let action: Box<dyn gpui::Action> = if name == "none" {
+            Box::new(gpui::NoAction)
+        } else {
+            let full = if name.contains("::") {
+                name.clone()
+            } else {
+                format!("crack::{name}")
+            };
+            match cx.build_action(&full, None) {
+                Ok(action) => action,
+                Err(error) => {
+                    eprintln!("warning: {}: {keys}: {error}", path.display());
+                    continue;
+                }
+            }
+        };
+        let predicate = context
+            .as_deref()
+            .and_then(|c| gpui::KeyBindingContextPredicate::parse(c).ok())
+            .map(std::rc::Rc::new);
+        match KeyBinding::load(
+            &keys,
+            action,
+            predicate,
+            false,
+            None,
+            cx.keyboard_mapper().as_ref(),
+        ) {
+            Ok(binding) => bindings.push(binding),
+            Err(error) => eprintln!("warning: {}: {keys}: {error}", path.display()),
+        }
+    }
+    cx.bind_keys(bindings);
 }
 
 /// The smallest the window can be resized to.

@@ -1698,6 +1698,8 @@ impl Render for CrackView {
                 this.open_picker(PickerKind::Settings, window, cx)
             }))
             .on_action(cx.listener(|this, _: &CopyLast, _, cx| this.copy_last(cx)))
+            .on_action(cx.listener(|this, _: &super::OpenEditor, _, cx| this.open_editor(cx)))
+            .on_action(cx.listener(|this, _: &super::StashPrompt, _, cx| this.stash_prompt("", cx)))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_by(1., cx)))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_by(-1., cx)))
             .on_action(cx.listener(|this, _: &ScrollTop, _, cx| this.scroll_by(1_000., cx)))

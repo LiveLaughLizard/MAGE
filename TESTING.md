@@ -85,6 +85,11 @@ and how it feels to use.
   the model's `schedule` tool (the approval card). Checked: CLI add/list/run/remove,
   and a late one-off run when the window opened.
 
+- [ ] **ctrl-x o with real editors**: vim/nvim in each terminal crack knows (kitty,
+  alacritty, foot, konsole, gnome-terminal), and `code --wait`. Checked with a stand-in
+  editor script.
+- [ ] **keybindings.toml on macOS** (cmd- keys). Checked on Linux: a rebind and an unbind.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

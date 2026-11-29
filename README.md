@@ -446,6 +446,28 @@ formatter = false
 formatter = { rs = "cargo fmt -- {file}", py = "ruff format {file}" }
 ```
 
+## Prompt conveniences
+
+- `!command` runs a shell command right away (sandboxed, no approval: you typed it)
+  and shows it; its output goes with your next message.
+- `@explore where is auth handled?` hands the task to that subagent (any agent in
+  `/agents`).
+- **ctrl-x o** (`/editor`) writes the prompt in `$CRACK_EDITOR`, `$VISUAL` or `$EDITOR`;
+  terminal editors open in a terminal window, and GUI editors are waited for.
+- **ctrl-x s** (`/stash`) puts the prompt aside; on an empty prompt (or `/stash pop`) it
+  comes back. `/stash list` shows what's stashed.
+
+### Keybindings
+
+`~/.config/crack/keybindings.toml` rebinds or unbinds any key, by action name (as in
+the help list's actions: `CommandPalette`, `CopyLast`, `OpenEditor`, …):
+
+```toml
+"ctrl-y" = "CopyLast"
+"ctrl-x h" = "none"                                    # unbind
+"space" = { action = "ApproveOnce", context = "Approval" }
+```
+
 ## Scheduled jobs
 
 A prompt can run on a schedule, or once later, **while crack is open**:

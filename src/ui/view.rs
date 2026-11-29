@@ -71,6 +71,16 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
     ("copy", "Copy the last response", &[]),
     ("rename", "Rename the session: /rename <title>", &[]),
     (
+        "editor",
+        "Write the prompt in your editor ($VISUAL / $EDITOR), ctrl-x o",
+        &["edit-prompt"],
+    ),
+    (
+        "stash",
+        "Stash the prompt for later (ctrl-x s); /stash pop brings it back, /stash list",
+        &[],
+    ),
+    (
         "goal",
         "Goal: keep working until an objective is met: /goal <objective>, /goal pause|resume|clear",
         &[],
@@ -241,6 +251,10 @@ pub struct CrackView {
     pub(super) question_picks: HashMap<u64, Vec<Vec<usize>>>,
     /// Goals being worked toward, by tab.
     pub(super) goals: HashMap<u64, crate::goal::Goal>,
+    /// Prompts put aside for later, newest last.
+    pub(super) stash: Vec<String>,
+    /// Output of `!command`s, attached to the next message.
+    pub(super) shell_context: Vec<String>,
     /// Prompts sent on a schedule, by tab: every, the prompt, when it was last sent.
     pub(super) loops: HashMap<u64, (Duration, String, Instant)>,
     pub(super) approval_focus: gpui::FocusHandle,
@@ -367,6 +381,8 @@ impl CrackView {
             review_hunks: HashMap::new(),
             question_picks: HashMap::new(),
             goals: HashMap::new(),
+            stash: Vec::new(),
+            shell_context: Vec::new(),
             loops: HashMap::new(),
             approval_focus: cx.focus_handle(),
             focus_approval: false,
@@ -868,6 +884,15 @@ impl CrackView {
                 return;
             }
         }
+        // `!command`: run it now; its output goes with the next message.
+        if let Some(command) = text
+            .strip_prefix('!')
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
+            self.run_user_shell(command.to_owned(), cx);
+            return;
+        }
         if self.running.is_some() {
             // Sent when the turn ends; ctrl-enter tells the running turn instead.
             self.queued.push(text);
@@ -950,6 +975,8 @@ impl CrackView {
             }
             Some("btw") => self.send_aside(args.to_owned(), cx),
             Some("goal") => self.goal_command(args, cx),
+            Some("editor") => self.open_editor(cx),
+            Some("stash") => self.stash_prompt(args, cx),
             Some("loop") => self.loop_command(args, cx),
             Some("rename") => {
                 if !args.is_empty() {
@@ -1152,6 +1179,18 @@ impl CrackView {
             Some((expanded, name)) => (expanded, Some(name)),
             None => (text.clone(), None),
         };
+        // `@agent task`: hand the task to that subagent.
+        let model_text = match self.ws.agent_mention(&model_text) {
+            Some(text) => text,
+            None => model_text,
+        };
+        // Output of `!command`s run since the last message.
+        let model_text = if self.shell_context.is_empty() {
+            model_text
+        } else {
+            let shells = std::mem::take(&mut self.shell_context).join("\n\n");
+            format!("{shells}\n\n{model_text}")
+        };
         self.session
             .push_user(&text, model_text, self.selection.agent, skill);
         let images = std::mem::take(&mut self.attachments);
@@ -1348,6 +1387,161 @@ impl CrackView {
             }
         })
         .detach();
+    }
+
+    /// `!command`: runs it now (as the user's own command: no approval, but in the
+    /// sandbox), shows it, and keeps its output for the next message.
+    fn run_user_shell(&mut self, command: String, cx: &mut Context<Self>) {
+        let ctx = self
+            .ws
+            .tool_context(&self.session.id, self.todos.clone(), None);
+        let id = format!("user-shell-{}", uuid::Uuid::new_v4().simple());
+        let input = serde_json::json!({"command": command, "description": "run from the prompt"});
+        self.session.entries.push(Entry::Tool {
+            id: id.clone(),
+            name: "bash".into(),
+            input: input.clone(),
+            state: crate::session::ToolState::Running,
+            meta: Default::default(),
+        });
+        cx.notify();
+        let run_input = input.clone();
+        let task = crate::runtime::spawn(async move {
+            crate::tools::run("bash", &run_input, &ctx, Agent::Build).await
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(output) = task.await else { return };
+            let _ = this.update(cx, |view, cx| {
+                for entry in view.session.entries.iter_mut().rev() {
+                    if let Entry::Tool { id: entry_id, state, meta, .. } = entry
+                        && *entry_id == id
+                    {
+                        *state = if output.is_error {
+                            crate::session::ToolState::Error
+                        } else {
+                            crate::session::ToolState::Done
+                        };
+                        *meta = output.meta.clone();
+                        break;
+                    }
+                }
+                let body = crate::tools::truncate_middle(&output.content, 20_000);
+                view.shell_context.push(format!(
+                    "<user_shell command={:?}>\nThe user ran this themselves; its output:\n{body}\n</user_shell>",
+                    command
+                ));
+                view.show_toast("The output goes with your next message.", false, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// ctrl-x o: opens the prompt in the user's editor and takes back what they save.
+    pub(super) fn open_editor(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text().to_owned();
+        let path = std::env::temp_dir().join(format!("crack-prompt-{}.md", self.session.id));
+        if let Err(error) = std::fs::write(&path, &text) {
+            self.show_toast(
+                format!("Couldn't write {}: {error}", path.display()),
+                true,
+                cx,
+            );
+            return;
+        }
+        let Some(argv) = editor_command(&path) else {
+            self.show_toast(
+                "Set $VISUAL or $EDITOR to write prompts in your editor.",
+                true,
+                cx,
+            );
+            return;
+        };
+        self.show_toast(
+            "Editing the prompt; save and close the editor to bring it back.",
+            false,
+            cx,
+        );
+        let task = crate::runtime::spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                let status = std::process::Command::new(&argv[0])
+                    .args(&argv[1..])
+                    .status();
+                let text = std::fs::read_to_string(&path);
+                let _ = std::fs::remove_file(&path);
+                (status.map(|s| s.success()), text, argv[0].clone())
+            })
+            .await
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok((status, text, program))) = task.await else {
+                return;
+            };
+            let _ = this.update(cx, |view, cx| match (status, text) {
+                (Ok(_), Ok(text)) => {
+                    let text = text.trim_end().to_owned();
+                    view.input.update(cx, |input, cx| input.set_text(text, cx));
+                    cx.notify();
+                }
+                (Err(error), _) => {
+                    view.show_toast(format!("Couldn't start {program}: {error}"), true, cx)
+                }
+                (_, Err(error)) => {
+                    view.show_toast(format!("Couldn't read the prompt back: {error}"), true, cx)
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// ctrl-x s and `/stash`: puts the prompt aside, or (on an empty prompt, or
+    /// `/stash pop`) brings the last one back; `/stash list` shows them.
+    pub(super) fn stash_prompt(&mut self, args: &str, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text().trim().to_owned();
+        match args.trim() {
+            "list" => {
+                let listed = if self.stash.is_empty() {
+                    "Nothing stashed.".to_owned()
+                } else {
+                    self.stash
+                        .iter()
+                        .rev()
+                        .map(|t| {
+                            t.lines()
+                                .next()
+                                .unwrap_or("")
+                                .chars()
+                                .take(60)
+                                .collect::<String>()
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" \u{b7} ")
+                };
+                self.show_toast(listed, false, cx);
+            }
+            "pop" => self.unstash(cx),
+            _ if text.is_empty() => self.unstash(cx),
+            _ => {
+                self.stash.push(text);
+                self.input.update(cx, |input, cx| input.set_text("", cx));
+                self.show_toast(
+                    format!(
+                        "Stashed ({}); ctrl-x s on an empty prompt brings it back.",
+                        self.stash.len()
+                    ),
+                    false,
+                    cx,
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    fn unstash(&mut self, cx: &mut Context<Self>) {
+        match self.stash.pop() {
+            Some(text) => self.input.update(cx, |input, cx| input.set_text(text, cx)),
+            None => self.show_toast("Nothing stashed.", false, cx),
+        }
     }
 
     /// `/goal <objective> | pause | resume | clear`.
@@ -2167,6 +2361,89 @@ pub(super) fn humantime(every: Duration) -> String {
     } else {
         format!("{s}s")
     }
+}
+
+/// The command that edits `path` and returns when the editor closes: $CRACK_EDITOR,
+/// $VISUAL or $EDITOR, in a terminal window when it's a terminal editor.
+fn editor_command(path: &std::path::Path) -> Option<Vec<String>> {
+    let editor = ["CRACK_EDITOR", "VISUAL", "EDITOR"]
+        .iter()
+        .find_map(|v| std::env::var(v).ok().filter(|e| !e.trim().is_empty()))?;
+    let on_path = |name: &str| {
+        std::env::var_os("PATH")
+            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+    };
+    editor_argv(&editor, path, std::env::var("TERMINAL").ok(), &on_path)
+}
+
+fn editor_argv(
+    editor: &str,
+    path: &std::path::Path,
+    terminal_var: Option<String>,
+    on_path: &dyn Fn(&str) -> bool,
+) -> Option<Vec<String>> {
+    let mut argv: Vec<String> = editor.split_whitespace().map(str::to_owned).collect();
+    let program = std::path::Path::new(&argv[0])
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // GUI editors that return at once unless told to wait.
+    match program.as_str() {
+        "code" | "codium" | "cursor" | "zed" if !argv.iter().any(|a| a == "--wait") => {
+            argv.push("--wait".into())
+        }
+        "subl" | "mate" if !argv.iter().any(|a| a == "-w") => argv.push("-w".into()),
+        _ => {}
+    }
+    argv.push(path.display().to_string());
+    let in_terminal = matches!(
+        program.as_str(),
+        "vi" | "vim"
+            | "nvim"
+            | "nano"
+            | "micro"
+            | "hx"
+            | "helix"
+            | "kak"
+            | "joe"
+            | "ne"
+            | "mg"
+            | "ed"
+            | "emacs"
+    ) && !(program == "emacs" && !argv.iter().any(|a| a == "-nw" || a == "-t"));
+    if !in_terminal {
+        return Some(argv);
+    }
+    let terminal = terminal_var.filter(|t| on_path(t)).or_else(|| {
+        [
+            "kitty",
+            "alacritty",
+            "wezterm",
+            "foot",
+            "ghostty",
+            "konsole",
+            "gnome-terminal",
+            "xfce4-terminal",
+            "xterm",
+        ]
+        .into_iter()
+        .find(|t| on_path(t))
+        .map(str::to_owned)
+    })?;
+    let mut wrapped: Vec<String> = match terminal.as_str() {
+        "wezterm" => vec!["wezterm".into(), "start".into(), "--".into()],
+        "gnome-terminal" => vec!["gnome-terminal".into(), "--wait".into(), "--".into()],
+        "xfce4-terminal" => vec![
+            "xfce4-terminal".into(),
+            "--disable-server".into(),
+            "-x".into(),
+        ],
+        "kitty" | "foot" => vec![terminal.clone()],
+        "ghostty" => vec!["ghostty".into(), "-e".into()],
+        other => vec![other.to_owned(), "-e".into()],
+    };
+    wrapped.extend(argv);
+    Some(wrapped)
 }
 
 /// One step through the prompt history (`delta` -1 is up, to older prompts). Returns
@@ -3393,6 +3670,39 @@ impl CrackView {
             let id = s.id.clone();
             self.open_session(&id, window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod editor_tests {
+    use std::path::Path;
+
+    #[test]
+    fn editors_get_waited_for_and_terminals() {
+        let file = Path::new("/tmp/p.md");
+        let has = |names: &'static [&'static str]| move |n: &str| names.contains(&n);
+        assert_eq!(
+            super::editor_argv("code", file, None, &has(&[])).unwrap(),
+            ["code", "--wait", "/tmp/p.md"]
+        );
+        assert_eq!(
+            super::editor_argv("nvim", file, None, &has(&["alacritty"])).unwrap(),
+            ["alacritty", "-e", "nvim", "/tmp/p.md"]
+        );
+        assert_eq!(
+            super::editor_argv("vim", file, Some("kitty".into()), &has(&["kitty", "xterm"]))
+                .unwrap(),
+            ["kitty", "vim", "/tmp/p.md"]
+        );
+        assert_eq!(
+            super::editor_argv("nano", file, None, &has(&[])),
+            None,
+            "no terminal to run it in"
+        );
+        assert_eq!(
+            super::editor_argv("gedit", file, None, &has(&[])).unwrap(),
+            ["gedit", "/tmp/p.md"]
+        );
     }
 }
 

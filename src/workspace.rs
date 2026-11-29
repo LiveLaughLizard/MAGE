@@ -295,6 +295,43 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// `@<agent> task` when `<agent>` names a subagent: the request to hand it the task.
+    pub fn agent_mention(&self, input: &str) -> Option<String> {
+        let agents = crate::subagents::discover(&self.cwd);
+        mention(input, &|name| agents.iter().any(|d| d.name == name))
+    }
+}
+
+/// `@<agent> task` as a request to hand `task` to `<agent>`, when `known` says it's one.
+fn mention(input: &str, known: &dyn Fn(&str) -> bool) -> Option<String> {
+    let rest = input.strip_prefix('@')?;
+    let (name, task) = rest.split_once(char::is_whitespace)?;
+    if task.trim().is_empty() || !known(name) {
+        return None;
+    }
+    Some(format!(
+        "Hand this to the `{name}` agent (the task tool, subagent_type \"{name}\") and \
+         tell me what it finds:\n\n{}",
+        task.trim()
+    ))
+}
+
+#[cfg(test)]
+mod mention_tests {
+    #[test]
+    fn mentions_name_known_agents_only() {
+        let known = |n: &str| n == "explore";
+        let text = super::mention("@explore where is auth handled?", &known).unwrap();
+        assert!(
+            text.contains("subagent_type \"explore\"") && text.ends_with("where is auth handled?")
+        );
+        assert_eq!(super::mention("@someone hi", &known), None);
+        assert_eq!(super::mention("@explore", &known), None);
+        assert_eq!(super::mention("email me@explore later", &known), None);
+    }
+}
+
 /// Whether `input` is a built-in command that only reads (`/review`), so its turn runs
 /// as the Plan agent.
 impl Workspace {
