@@ -105,6 +105,55 @@ async fn handle(socket: &mut tokio::net::TcpStream) -> anyhow::Result<()> {
         socket.write_all(response.as_bytes()).await?;
         return Ok(());
     }
+    // Video generation, Sora's way: create a job, report it done, serve the clip.
+    if path.ends_with("/videos") && method == "POST" {
+        return reply_json(socket, json!({"id": "vid_mock", "status": "queued"})).await;
+    }
+    if path.contains("/videos/") && method == "GET" {
+        if !path.ends_with("/content") {
+            return reply_json(socket, json!({"id": "vid_mock", "status": "completed"})).await;
+        }
+        // A real two-second clip with sound when ffmpeg is there; otherwise bytes
+        // shaped like an MP4 header, enough to be saved.
+        let seconds = std::env::var("MOCK_VIDEO_SECONDS").unwrap_or_else(|_| "2".into());
+        let clip = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("testsrc=duration={seconds}:size=320x180:rate=15"),
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=frequency=440:duration={seconds}"),
+                "-shortest",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "frag_keyframe+empty_moov",
+                "-f",
+                "mp4",
+                "pipe:1",
+            ])
+            .output()
+            .ok()
+            .filter(|o| o.status.success() && !o.stdout.is_empty())
+            .map(|o| o.stdout)
+            .unwrap_or_else(|| {
+                let mut fake = b"\0\0\0\x18ftypmp42".to_vec();
+                fake.resize(4096, 0);
+                fake
+            });
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: video/mp4\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            clip.len()
+        );
+        socket.write_all(head.as_bytes()).await?;
+        socket.write_all(&clip).await?;
+        return Ok(());
+    }
     // Image generation: a gradient as big as asked for, `n` of them.
     if method == "POST" && path.ends_with("/images/generations") {
         let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -592,4 +641,14 @@ fn anthropic(request: &Value) -> Vec<String> {
     out.push(event("message_delta", json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 42}})));
     out.push(event("message_stop", json!({"type": "message_stop"})));
     out
+}
+
+async fn reply_json(socket: &mut tokio::net::TcpStream, value: Value) -> anyhow::Result<()> {
+    let body = value.to_string();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(response.as_bytes()).await?;
+    Ok(())
 }

@@ -375,6 +375,8 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     #[cfg(feature = "cloud")]
     all.push(crate::media::spec());
     #[cfg(feature = "cloud")]
+    all.push(crate::media::video_spec());
+    #[cfg(feature = "cloud")]
     all.push(crate::browser::spec());
     // Offered to the models trained on it (see `agent::turn_specs`).
     all.push(crate::patch::spec());
@@ -757,6 +759,7 @@ pub fn title(name: &str, input: &Value) -> String {
         }
         "schedule" => format!("Schedule ({}): {}", arg("when"), arg("prompt")),
         "generate_image" => format!("Generate an image: {}", arg("prompt")),
+        "generate_video" => format!("Generate a video: {}", arg("prompt")),
         "execute" => {
             let lines = input["code"].as_str().map_or(0, |c| c.lines().count());
             format!(
@@ -990,6 +993,57 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                 })
         }
         "todowrite" => todowrite(input, ctx),
+        #[cfg(feature = "cloud")]
+        "generate_video" => {
+            async {
+                let prompt = str_arg(input, "prompt").unwrap_or_default();
+                if prompt.trim().is_empty() {
+                    anyhow::bail!("missing prompt");
+                }
+                let seconds = input["seconds"].as_u64().unwrap_or(5).clamp(2, 20) as u32;
+                let size = str_arg(input, "size").unwrap_or("1280x720");
+                let out = crate::config::data_dir()
+                    .join("generated")
+                    .join(&ctx.session_id);
+                let (file, by) = crate::media::generate_video(
+                    &ctx.config,
+                    &ctx.http,
+                    prompt,
+                    seconds,
+                    size,
+                    &out,
+                )
+                .await?;
+                // The model sees its first frame, when ffmpeg can take one.
+                let frame_file = file.clone();
+                let frame =
+                    tokio::task::spawn_blocking(move || crate::media::first_frame(&frame_file))
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|png| crate::docs::image(&png).ok());
+                let mut output = ToolOutput::ok(
+                    format!(
+                        "Made a video with {by}: {}\n{}",
+                        file.display(),
+                        if frame.is_some() {
+                            "Its first frame is shown below."
+                        } else {
+                            "(No frame to show: ffmpeg isn't installed.)"
+                        }
+                    ),
+                    ToolMeta {
+                        kind: DisplayKind::Media,
+                        title: title.clone(),
+                        detail: Some(file.display().to_string()),
+                        ..Default::default()
+                    },
+                );
+                output.images = frame.map(|f| f.images).unwrap_or_default();
+                Ok(output)
+            }
+            .await
+        }
         #[cfg(feature = "cloud")]
         "generate_image" => {
             async {

@@ -119,6 +119,11 @@ and how it feels to use.
   their docs. Checked against the mock (OpenAI's shape): files saved, shown inline in
   the window and the web UI, and sent to the model.
 
+- [ ] **Video generation against each real service** (Sora, Veo, fal, Replicate,
+  Luma, Runway, MiniMax, Wan), and **sound** while a clip plays (`ffplay`). Checked:
+  the mock's Sora shape end to end; a clip playing in the window (frames advancing,
+  pause label), its poster frame, and the frame sent to the model.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

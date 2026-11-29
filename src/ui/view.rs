@@ -254,6 +254,9 @@ pub struct CrackView {
     /// The terminal pane, and whether it shows.
     pub(super) terminal: Option<Entity<super::terminal::TerminalPane>>,
     pub(super) terminal_open: bool,
+    /// Players for the videos in the transcript, by file.
+    pub(super) players:
+        std::cell::RefCell<HashMap<std::path::PathBuf, Entity<super::video::VideoPlayer>>>,
     /// The web UI server, while it runs.
     #[cfg(feature = "web-ui")]
     pub(super) web: Option<crate::web::Server>,
@@ -409,6 +412,7 @@ impl CrackView {
             warm_generation: 0,
             terminal: None,
             terminal_open: false,
+            players: Default::default(),
             #[cfg(feature = "web-ui")]
             web: None,
             shell_context: Vec::new(),

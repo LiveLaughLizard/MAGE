@@ -1124,3 +1124,45 @@ fn generated_images_are_saved_shown_and_sent_to_the_model() {
         "the image went back to the model"
     );
 }
+
+#[test]
+fn generated_videos_are_saved_and_their_first_frame_goes_to_the_model() {
+    let env = Env::new("videos");
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        format!("video_model = \"openai/sora-2\"\n[provider.openai]\nbase_url = \"{}\"\napi_key = \"k\"\n[permissions]\nallow = [\"generate_video\"]\n", mock_url()),
+    )
+    .unwrap();
+    let events = env.run(
+        &steps(json!([["generate_video", {"prompt": "a test pattern", "seconds": 3}]])),
+        &[],
+    );
+    let result = events
+        .iter()
+        .find(|e| e["type"] == "tool_result")
+        .unwrap_or_else(|| panic!("{events:#?}"));
+    assert_eq!(result["is_error"], false, "{result:#}");
+    let output = result["output"].as_str().unwrap();
+    assert!(
+        output.starts_with("Made a video with openai/sora-2: "),
+        "{output}"
+    );
+    let path = output.lines().next().unwrap().rsplit(": ").next().unwrap();
+    assert!(
+        path.ends_with(".mp4") && std::fs::metadata(path).unwrap().len() > 1000,
+        "{path}"
+    );
+    // With ffmpeg about, the model sees the first frame.
+    let has_ffmpeg = Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if has_ffmpeg {
+        assert!(output.contains("first frame is shown"), "{output}");
+        let last = env.requests().last().unwrap().to_string();
+        assert!(
+            last.contains("data:image/png;base64,"),
+            "the frame went to the model"
+        );
+    }
+}

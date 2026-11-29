@@ -97,6 +97,8 @@ pub struct Config {
     /// The image service for `generate_image` (`<backend>/<model>`); unset, the first
     /// with a key.
     pub image_model: Option<String>,
+    /// The video service for `generate_video`, the same way.
+    pub video_model: Option<String>,
     /// Models to carry a turn on with when the chosen one fails (`provider/model`).
     pub fallback: Vec<String>,
     /// The browser for the `browser` tool (default: the first Chrome, Chromium, Brave or
@@ -342,6 +344,9 @@ impl Config {
         }
         if layer.auto_title.is_some() {
             self.auto_title = layer.auto_title;
+        }
+        if layer.video_model.is_some() {
+            self.video_model = layer.video_model;
         }
         if layer.image_model.is_some() {
             self.image_model = layer.image_model;

@@ -15,6 +15,7 @@ mod terminal;
 mod theme;
 mod titlebar;
 mod undo;
+mod video;
 mod view;
 mod welcome;
 

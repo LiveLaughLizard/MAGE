@@ -693,6 +693,22 @@ impl CrackView {
                     .flex_wrap()
                     .gap(px(8.));
                 for (n, file) in files.lines().enumerate() {
+                    let path = std::path::PathBuf::from(file);
+                    if matches!(
+                        path.extension().and_then(|e| e.to_str()),
+                        Some("mp4" | "webm" | "mov")
+                    ) {
+                        let player = self
+                            .players
+                            .borrow_mut()
+                            .entry(path.clone())
+                            .or_insert_with(|| {
+                                cx.new(|cx| super::video::VideoPlayer::new(path, cx))
+                            })
+                            .clone();
+                        gallery = gallery.child(player);
+                        continue;
+                    }
                     let url = format!("file://{file}");
                     gallery = gallery.child(
                         div()

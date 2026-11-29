@@ -475,6 +475,24 @@ image_model = "openai/gpt-image-1"   # or leave it out: the first service with a
 Keys set in a provider's config (`[provider.openai] api_key`) count too; fal, Replicate
 and Black Forest Labs take `[provider.fal] api_key` and so on.
 
+### Videos
+
+`generate_video` makes a short clip the same way (`video_model = "<service>/<model>"`, or
+the first service with a key). It takes a minute or more; the clip plays in the chat
+(click it, or ▶ play), with sound, and in the web UI; the model sees its first frame.
+Playing needs ffmpeg (the Nix package brings it).
+
+| Service | Key | Default model | Build |
+|---|---|---|---|
+| OpenAI (Sora) | `OPENAI_API_KEY` | `sora-2` | `cloud` |
+| Google (Veo) | `GEMINI_API_KEY` | `veo-3.0-generate-001` | `cloud` |
+| fal | `FAL_KEY` | `fal-ai/veo3/fast` | `cloud` |
+| Replicate | `REPLICATE_API_TOKEN` | `google/veo-3-fast` | `cloud` |
+| Luma | `LUMAAI_API_KEY` | `ray-2` | `cloud` |
+| Runway | `RUNWAYML_API_SECRET` | `veo3` | `cloud` |
+| MiniMax (Hailuo) | `MINIMAX_API_KEY` | `MiniMax-Hailuo-02` | `china` |
+| Alibaba (Wan) | `DASHSCOPE_API_KEY` | `wan2.2-t2v-plus` | `china` |
+
 ## Web UI
 
 crack can serve itself to a browser, for using it from another room or a phone:

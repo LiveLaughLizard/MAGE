@@ -18,6 +18,7 @@
 , git
 , ripgrep
 , bubblewrap
+, ffmpeg
   # Cargo features; the default build has every provider and language.
 , features ? [ ]
 , noDefaultFeatures ? false
@@ -71,11 +72,12 @@ rustPlatform.buildRustPackage {
   '';
 
   # Libraries opened by name at runtime must be findable; shell commands get git,
-  # ripgrep and bubblewrap (the sandbox fallback on kernels without Landlock).
+  # ripgrep, bubblewrap (the sandbox fallback on kernels without Landlock) and ffmpeg
+  # (playing generated videos).
   postFixup = ''
     wrapProgram $out/bin/crack \
       --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs} \
-      --suffix PATH : ${lib.makeBinPath [ git ripgrep bubblewrap ]}
+      --suffix PATH : ${lib.makeBinPath [ git ripgrep bubblewrap ffmpeg ]}
   '';
 
   meta = {

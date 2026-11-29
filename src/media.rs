@@ -1,6 +1,7 @@
-//! Image generation: the `generate_image` tool. The picture is saved under crack's data
-//! directory, shown in the transcript, and sent to the model so it can see what it
-//! made.
+//! Image and video generation: the `generate_image` and `generate_video` tools. What
+//! they make is saved under crack's data directory and shown in the transcript (videos
+//! play there); images, and a video's first frame, are sent to the model so it can see
+//! what it made.
 //!
 //! Backends, by where they're based: OpenAI, xAI, Google, fal and Replicate (USA);
 //! Black Forest Labs (`intl`); MiniMax (`china`). `image_model = "<backend>/<model>"`
@@ -77,6 +78,22 @@ pub fn spec() -> crate::providers::ToolSpec {
 
 /// The backend, model and key to use: `image_model`, or the first backend with a key.
 fn choose(config: &crate::config::Config) -> anyhow::Result<(&'static Backend, String, String)> {
+    choose_from(
+        BACKENDS,
+        config.image_model.as_deref(),
+        config,
+        "image_model",
+    )
+}
+
+/// From `backends`: the one `chosen` names (`<backend>/<model>`, from the `setting`),
+/// else the first with a key.
+fn choose_from(
+    backends: &'static [Backend],
+    chosen: Option<&str>,
+    config: &crate::config::Config,
+    setting: &str,
+) -> anyhow::Result<(&'static Backend, String, String)> {
     let key = |backend: &Backend| -> Option<String> {
         let provider = crate::providers::registry::provider_config(config, backend.id);
         provider
@@ -91,16 +108,16 @@ fn choose(config: &crate::config::Config) -> anyhow::Result<(&'static Backend, S
             .or_else(|| backend.env.iter().find_map(|v| std::env::var(v).ok()))
             .filter(|k| !k.trim().is_empty())
     };
-    if let Some(chosen) = config.image_model.as_deref().filter(|m| !m.is_empty()) {
+    if let Some(chosen) = chosen.filter(|m| !m.is_empty()) {
         let (id, model) = chosen.split_once('/').unwrap_or((chosen, ""));
-        let backend = BACKENDS.iter().find(|b| b.id == id).ok_or_else(|| {
+        let backend = backends.iter().find(|b| b.id == id).ok_or_else(|| {
             anyhow::anyhow!(
-                "image_model {chosen:?}: no backend {id:?} in this build (there are: {})",
-                BACKENDS.iter().map(|b| b.id).collect::<Vec<_>>().join(", ")
+                "{setting} {chosen:?}: no backend {id:?} in this build (there are: {})",
+                backends.iter().map(|b| b.id).collect::<Vec<_>>().join(", ")
             )
         })?;
         let key = key(backend)
-            .ok_or_else(|| anyhow::anyhow!("image_model {chosen:?}: set a key for {id}"))?;
+            .ok_or_else(|| anyhow::anyhow!("{setting} {chosen:?}: set a key for {id}"))?;
         let model = if model.is_empty() {
             backend.default_model
         } else {
@@ -108,13 +125,13 @@ fn choose(config: &crate::config::Config) -> anyhow::Result<(&'static Backend, S
         };
         return Ok((backend, model.to_owned(), key));
     }
-    BACKENDS
+    backends
         .iter()
         .find_map(|b| key(b).map(|k| (b, b.default_model.to_owned(), k)))
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "no image service has a key: set one of {} (or image_model in the config)",
-                BACKENDS
+                "no service has a key: set one of {} (or {setting} in the config)",
+                backends
                     .iter()
                     .flat_map(|b| b.env.first())
                     .copied()
@@ -374,6 +391,408 @@ fn ratio(w: u32, h: u32) -> &'static str {
     .min_by(|a, b| (a.1 - r).abs().total_cmp(&(b.1 - r).abs()))
     .map(|(name, _)| name)
     .unwrap_or("1:1")
+}
+
+// --- Video ---
+
+const VIDEO_BACKENDS: &[Backend] = &[
+    Backend {
+        id: "openai",
+        default_model: "sora-2",
+        env: &["OPENAI_API_KEY"],
+    },
+    Backend {
+        id: "google",
+        default_model: "veo-3.0-generate-001",
+        env: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    },
+    Backend {
+        id: "fal",
+        default_model: "fal-ai/veo3/fast",
+        env: &["FAL_KEY", "FAL_API_KEY"],
+    },
+    Backend {
+        id: "replicate",
+        default_model: "google/veo-3-fast",
+        env: &["REPLICATE_API_TOKEN"],
+    },
+    Backend {
+        id: "luma",
+        default_model: "ray-2",
+        env: &["LUMAAI_API_KEY", "LUMA_API_KEY"],
+    },
+    Backend {
+        id: "runway",
+        default_model: "veo3",
+        env: &["RUNWAYML_API_SECRET", "RUNWAY_API_KEY"],
+    },
+    #[cfg(feature = "china")]
+    Backend {
+        id: "minimax",
+        default_model: "MiniMax-Hailuo-02",
+        env: &["MINIMAX_API_KEY"],
+    },
+    #[cfg(feature = "china")]
+    Backend {
+        id: "wan",
+        default_model: "wan2.2-t2v-plus",
+        env: &["DASHSCOPE_API_KEY"],
+    },
+];
+
+pub fn video_spec() -> crate::providers::ToolSpec {
+    crate::providers::ToolSpec {
+        name: "generate_video".into(),
+        description: "Generate a short video clip from a description. It takes a minute or more; the clip is \
+            saved to a file (its path comes back) and plays in the chat, and you see its first frame. Describe \
+            the scene, the motion, the camera and the style. It costs money (more than an image), so the user \
+            approves each one."
+            .into(),
+        schema: json!({"type": "object", "properties": {
+            "prompt": {"type": "string"},
+            "seconds": {"type": "integer", "description": "Length, about 4 to 10 (default 5; services round to what they offer)."},
+            "size": {"type": "string", "description": "WIDTHxHEIGHT: 1280x720 (default, landscape) or 720x1280 (portrait)."}
+        }, "required": ["prompt"]}),
+    }
+}
+
+/// Generates a clip; returns its file and who made it.
+pub async fn generate_video(
+    config: &crate::config::Config,
+    http: &reqwest::Client,
+    prompt: &str,
+    seconds: u32,
+    size: &str,
+    out_dir: &Path,
+) -> anyhow::Result<(PathBuf, String)> {
+    let (backend, model, key) = choose_from(
+        VIDEO_BACKENDS,
+        config.video_model.as_deref(),
+        config,
+        "video_model",
+    )?;
+    let (w, h) = dimensions(size);
+    let landscape = w >= h;
+    let aspect = if landscape { "16:9" } else { "9:16" };
+    let base = |default: &str| {
+        crate::providers::registry::provider_config(config, backend.id)
+            .base_url
+            .unwrap_or_else(|| default.to_owned())
+            .trim_end_matches('/')
+            .to_owned()
+    };
+    let url: String = match backend.id {
+        "openai" => {
+            let base = base("https://api.openai.com/v1");
+            let sizes = if landscape { "1280x720" } else { "720x1280" };
+            let seconds = [4u32, 8, 12]
+                .into_iter()
+                .min_by_key(|s| s.abs_diff(seconds))
+                .unwrap_or(4);
+            let form = reqwest::multipart::Form::new()
+                .text("model", model.clone())
+                .text("prompt", prompt.to_owned())
+                .text("seconds", seconds.to_string())
+                .text("size", sizes);
+            let job = post(
+                http.post(format!("{base}/videos"))
+                    .bearer_auth(&key)
+                    .multipart(form),
+            )
+            .await?;
+            let id = job["id"].as_str().unwrap_or_default().to_owned();
+            poll(
+                || async { post(http.get(format!("{base}/videos/{id}")).bearer_auth(&key)).await },
+                |v| match v["status"].as_str() {
+                    Some("completed") => Ok(Some(String::new())),
+                    Some("failed") => Err(anyhow::anyhow!(
+                        "Sora: {}",
+                        v["error"]["message"].as_str().unwrap_or("it failed")
+                    )),
+                    _ => Ok(None),
+                },
+            )
+            .await?;
+            // The finished clip comes from its own endpoint, with the key.
+            let bytes = http
+                .get(format!("{base}/videos/{id}/content"))
+                .bearer_auth(&key)
+                .timeout(Duration::from_secs(300))
+                .send()
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await?;
+            return save_video(&bytes, out_dir, &format!("{}/{model}", backend.id));
+        }
+        "google" => {
+            let root = "https://generativelanguage.googleapis.com/v1beta";
+            let body =
+                json!({"instances": [{"prompt": prompt}], "parameters": {"aspectRatio": aspect}});
+            let job = post(
+                http.post(format!("{root}/models/{model}:predictLongRunning"))
+                    .header("x-goog-api-key", &key)
+                    .json(&body),
+            )
+            .await?;
+            let name = job["name"].as_str().unwrap_or_default().to_owned();
+            let uri = poll(
+                || async {
+                    post(
+                        http.get(format!("{root}/{name}"))
+                            .header("x-goog-api-key", &key),
+                    )
+                    .await
+                },
+                |v| {
+                    if v["done"] != true {
+                        return Ok(None);
+                    }
+                    if let Some(error) = v["error"]["message"].as_str() {
+                        anyhow::bail!("Veo: {error}");
+                    }
+                    v["response"]["generateVideoResponse"]["generatedSamples"][0]["video"]["uri"]
+                        .as_str()
+                        .map(|u| Some(u.to_owned()))
+                        .ok_or_else(|| anyhow::anyhow!("Veo returned no video"))
+                },
+            )
+            .await?;
+            let bytes = http
+                .get(uri)
+                .header("x-goog-api-key", &key)
+                .timeout(Duration::from_secs(300))
+                .send()
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await?;
+            return save_video(&bytes, out_dir, &format!("{}/{model}", backend.id));
+        }
+        "fal" => {
+            let auth = format!("Key {key}");
+            let body = json!({"prompt": prompt, "aspect_ratio": aspect, "duration": format!("{seconds}s")});
+            let job = post(
+                http.post(format!("https://queue.fal.run/{model}"))
+                    .header("authorization", &auth)
+                    .json(&body),
+            )
+            .await?;
+            let status = job["status_url"].as_str().unwrap_or_default().to_owned();
+            let result = job["response_url"].as_str().unwrap_or_default().to_owned();
+            poll(
+                || async { post(http.get(&status).header("authorization", &auth)).await },
+                |v| match v["status"].as_str() {
+                    Some("COMPLETED") => Ok(Some(String::new())),
+                    Some("FAILED" | "ERROR") => Err(anyhow::anyhow!("fal: {v}")),
+                    _ => Ok(None),
+                },
+            )
+            .await?;
+            let done = post(http.get(&result).header("authorization", &auth)).await?;
+            done["video"]["url"].as_str().unwrap_or_default().to_owned()
+        }
+        "replicate" => {
+            let body =
+                json!({"input": {"prompt": prompt, "aspect_ratio": aspect, "duration": seconds}});
+            let job = post(
+                http.post(format!(
+                    "https://api.replicate.com/v1/models/{model}/predictions"
+                ))
+                .bearer_auth(&key)
+                .json(&body),
+            )
+            .await?;
+            let get = job["urls"]["get"].as_str().unwrap_or_default().to_owned();
+            poll(
+                || async { post(http.get(&get).bearer_auth(&key)).await },
+                |v| match v["status"].as_str() {
+                    Some("succeeded") => Ok(match &v["output"] {
+                        Value::String(u) => Some(u.clone()),
+                        Value::Array(a) => a.first().and_then(Value::as_str).map(str::to_owned),
+                        _ => None,
+                    }),
+                    Some("failed" | "canceled") => {
+                        Err(anyhow::anyhow!("Replicate: {}", v["error"]))
+                    }
+                    _ => Ok(None),
+                },
+            )
+            .await?
+        }
+        "luma" => {
+            let root = "https://api.lumalabs.ai/dream-machine/v1/generations";
+            let duration = if seconds > 7 { "9s" } else { "5s" };
+            let body = json!({"prompt": prompt, "model": model, "aspect_ratio": aspect, "duration": duration});
+            let job = post(http.post(root).bearer_auth(&key).json(&body)).await?;
+            let id = job["id"].as_str().unwrap_or_default().to_owned();
+            poll(
+                || async { post(http.get(format!("{root}/{id}")).bearer_auth(&key)).await },
+                |v| match v["state"].as_str() {
+                    Some("completed") => Ok(v["assets"]["video"].as_str().map(str::to_owned)),
+                    Some("failed") => Err(anyhow::anyhow!("Luma: {}", v["failure_reason"])),
+                    _ => Ok(None),
+                },
+            )
+            .await?
+        }
+        "runway" => {
+            let root = "https://api.dev.runwayml.com/v1";
+            let ratio = if landscape { "1280:720" } else { "720:1280" };
+            let body = json!({"model": model, "promptText": prompt, "ratio": ratio, "duration": seconds.clamp(4, 10)});
+            let job = post(
+                http.post(format!("{root}/text_to_video"))
+                    .bearer_auth(&key)
+                    .header("x-runway-version", "2024-11-06")
+                    .json(&body),
+            )
+            .await?;
+            let id = job["id"].as_str().unwrap_or_default().to_owned();
+            poll(
+                || async {
+                    post(
+                        http.get(format!("{root}/tasks/{id}"))
+                            .bearer_auth(&key)
+                            .header("x-runway-version", "2024-11-06"),
+                    )
+                    .await
+                },
+                |v| match v["status"].as_str() {
+                    Some("SUCCEEDED") => Ok(v["output"][0].as_str().map(str::to_owned)),
+                    Some("FAILED" | "CANCELLED") => {
+                        Err(anyhow::anyhow!("Runway: {}", v["failure"]))
+                    }
+                    _ => Ok(None),
+                },
+            )
+            .await?
+        }
+        #[cfg(feature = "china")]
+        "minimax" => {
+            let root = base("https://api.minimax.io/v1");
+            let body = json!({"model": model, "prompt": prompt, "duration": if seconds > 7 { 10 } else { 6 }});
+            let job = post(
+                http.post(format!("{root}/video_generation"))
+                    .bearer_auth(&key)
+                    .json(&body),
+            )
+            .await?;
+            let task = job["task_id"].as_str().unwrap_or_default().to_owned();
+            let file = poll(
+                || async {
+                    post(
+                        http.get(format!("{root}/query/video_generation?task_id={task}"))
+                            .bearer_auth(&key),
+                    )
+                    .await
+                },
+                |v| match v["status"].as_str() {
+                    Some("Success") => Ok(v["file_id"].as_str().map(str::to_owned)),
+                    Some("Fail") => {
+                        Err(anyhow::anyhow!("MiniMax: {}", v["base_resp"]["status_msg"]))
+                    }
+                    _ => Ok(None),
+                },
+            )
+            .await?;
+            let info = post(
+                http.get(format!("{root}/files/retrieve?file_id={file}"))
+                    .bearer_auth(&key),
+            )
+            .await?;
+            info["file"]["download_url"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        }
+        #[cfg(feature = "china")]
+        "wan" => {
+            let root = base("https://dashscope-intl.aliyuncs.com/api/v1");
+            let size = if landscape { "1920*1080" } else { "1080*1920" };
+            let body =
+                json!({"model": model, "input": {"prompt": prompt}, "parameters": {"size": size}});
+            let job = post(
+                http.post(format!(
+                    "{root}/services/aigc/video-generation/video-synthesis"
+                ))
+                .bearer_auth(&key)
+                .header("x-dashscope-async", "enable")
+                .json(&body),
+            )
+            .await?;
+            let task = job["output"]["task_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            poll(
+                || async { post(http.get(format!("{root}/tasks/{task}")).bearer_auth(&key)).await },
+                |v| match v["output"]["task_status"].as_str() {
+                    Some("SUCCEEDED") => Ok(v["output"]["video_url"].as_str().map(str::to_owned)),
+                    Some("FAILED" | "CANCELED") => {
+                        Err(anyhow::anyhow!("Wan: {}", v["output"]["message"]))
+                    }
+                    _ => Ok(None),
+                },
+            )
+            .await?
+        }
+        other => anyhow::bail!("no video backend {other}"),
+    };
+    if url.is_empty() {
+        anyhow::bail!("{} returned no video", backend.id);
+    }
+    let bytes = download(http, &url).await?;
+    save_video(&bytes, out_dir, &format!("{}/{model}", backend.id))
+}
+
+/// Polls `check` every five seconds, for up to fifteen minutes, until `done` says it
+/// finished (with its value) or failed.
+async fn poll<F, Fut>(
+    check: F,
+    done: impl Fn(&Value) -> anyhow::Result<Option<String>>,
+) -> anyhow::Result<String>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Value>>,
+{
+    for _ in 0..180 {
+        let status = check().await?;
+        if let Some(value) = done(&status)? {
+            return Ok(value);
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    anyhow::bail!("the video took longer than fifteen minutes")
+}
+
+fn save_video(bytes: &[u8], out_dir: &Path, by: &str) -> anyhow::Result<(PathBuf, String)> {
+    if bytes.len() < 1000 {
+        anyhow::bail!("the service returned {} bytes, not a video", bytes.len());
+    }
+    std::fs::create_dir_all(out_dir)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    // MP4 and QuickTime files have `ftyp` four bytes in; WebM starts 1A 45 DF A3.
+    let extension = if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        "webm"
+    } else {
+        "mp4"
+    };
+    let path = out_dir.join(format!("video-{stamp}.{extension}"));
+    std::fs::write(&path, bytes)?;
+    Ok((path, by.to_owned()))
+}
+
+/// The first frame of a video as PNG bytes (needs ffmpeg).
+pub fn first_frame(path: &Path) -> Option<Vec<u8>> {
+    let output = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-f", "image2", "-c:v", "png", "-"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    (output.status.success() && !output.stdout.is_empty()).then_some(output.stdout)
 }
 
 #[cfg(test)]

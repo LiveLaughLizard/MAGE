@@ -28,6 +28,7 @@ pkgs.mkShell {
     pkg-config
     git
     ripgrep
+    ffmpeg
     just
   ] ++ runtimeLibs;
 

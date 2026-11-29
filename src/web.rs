@@ -262,6 +262,8 @@ async fn generated(
         Some("png") => "image/png",
         Some("jpg") => "image/jpeg",
         Some("webp") => "image/webp",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     match tokio::fs::read(&path).await {
