@@ -76,6 +76,9 @@ pub struct ToolContext {
     pub review: bool,
     /// Formatting files after changes.
     pub format: Arc<crate::format::Settings>,
+    /// The browser the `browser` tool uses (unused in builds without it).
+    #[cfg_attr(not(feature = "cloud"), allow(dead_code))]
+    pub browser: Arc<BrowserSettings>,
     /// Use language servers: diagnostics after edits, and the LSP tools.
     pub lsp: bool,
     /// How long to wait for a language server's diagnostics after an edit.
@@ -360,6 +363,8 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     }
     all.push(question_spec());
     all.push(crate::execute::spec());
+    #[cfg(feature = "cloud")]
+    all.push(crate::browser::spec());
     // Offered to the models trained on it (see `agent::turn_specs`).
     all.push(crate::patch::spec());
     all.push(crate::skills::manage_spec());
@@ -556,6 +561,13 @@ fn changed_files(name: &str, input: &Value, cwd: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// Where the `browser` tool's browser comes from (`browser_path`, `browser_attach`).
+#[cfg(feature = "cloud")]
+pub type BrowserSettings = crate::browser::Settings;
+#[cfg(not(feature = "cloud"))]
+#[derive(Clone, Debug, Default)]
+pub struct BrowserSettings;
+
 /// Whether the model edits with `apply_patch` (GPT-5, Codex) rather than `edit`.
 pub fn uses_patch(model: &str) -> bool {
     crate::providers::family::of(model) == crate::providers::family::Family::OpenAiReasoning
@@ -631,6 +643,15 @@ pub fn title(name: &str, input: &Value) -> String {
         "websearch" => format!("Search \"{}\"", arg("query")),
         "read_mcp_resource" => format!("Read {}:{}", arg("server"), arg("uri")),
         "todowrite" => "Todos".into(),
+        "browser" => {
+            let action = arg("action");
+            match action.as_str() {
+                "navigate" => format!("Browser: open {}", arg("url")),
+                "click" | "type" | "select" => format!("Browser: {action} {}", arg("ref")),
+                "evaluate" => "Browser: run JavaScript".into(),
+                other => format!("Browser: {other}"),
+            }
+        }
         "execute" => {
             let lines = input["code"].as_str().map_or(0, |c| c.lines().count());
             format!(
@@ -830,6 +851,20 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                 })
         }
         "todowrite" => todowrite(input, ctx),
+        #[cfg(feature = "cloud")]
+        "browser" => crate::browser::run(input, &ctx.browser)
+            .await
+            .map(|(text, images)| {
+                let mut output = ToolOutput::ok(
+                    text,
+                    ToolMeta {
+                        title: title.clone(),
+                        ..Default::default()
+                    },
+                );
+                output.images = images;
+                output
+            }),
         "skill" => skill(input, ctx).await,
         mcp if mcp.starts_with("mcp__") => {
             // MCP servers can change files too.
@@ -1822,6 +1857,7 @@ pub(crate) mod tests {
             memory: false,
             review: false,
             format: Default::default(),
+            browser: Default::default(),
             lsp_wait: Duration::from_secs(3),
             web: Default::default(),
             trim_output: true,

@@ -392,6 +392,22 @@ warning and failure stays with a few lines of context, plus the summary at the e
 full output is saved and the note says where, so the model can read it if it needs to.
 Turn it off with `trim_output = false`.
 
+## Browser
+
+The `browser` tool drives a real browser: Chrome, Chromium, Brave or Edge, headless,
+started on first use with a profile of its own in crack's data folder. The model opens
+a page (your localhost dev server too), reads it as text with its buttons, links and
+fields labelled `e1`, `e2`…, clicks, types and selects by label, takes screenshots
+(shown to it as images), reads the console and network log, and runs JavaScript in the
+page. Opening a page follows the same permission rules as `webfetch`.
+
+```toml
+browser_path = "/usr/bin/chromium"          # when it isn't found on its own
+browser_attach = "http://127.0.0.1:9222"    # use one you started with --remote-debugging-port
+```
+
+Builds without cloud services (air-gapped) have no browser tool.
+
 ## Scripts
 
 The `execute` tool runs a short JavaScript program that calls crack's other tools, so

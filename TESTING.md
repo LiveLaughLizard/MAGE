@@ -73,6 +73,10 @@ and how it feels to use.
 - [ ] **`execute` with a real model**: whether models write useful scripts unprompted,
   and an approval asked from inside a script (the card should appear mid-script).
 
+- [ ] **The browser on a real site and with a real model**: logins, single-page apps,
+  `browser_attach` to the user's own Chrome, and Brave/Edge. Checked: a local form in
+  headless Chromium (test).
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

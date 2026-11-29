@@ -8,6 +8,8 @@
 
 mod agent;
 mod background;
+#[cfg(feature = "cloud")]
+mod browser;
 mod catalog;
 mod checkpoint;
 mod code_index;

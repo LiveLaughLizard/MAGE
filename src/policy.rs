@@ -687,6 +687,15 @@ impl Policy {
     }
 
     pub fn check(&self, tool: &str, input: &Value) -> Decision {
+        // Opening a page in the browser is fetching it; acting on the open page isn't.
+        if tool == "browser" {
+            return match input["action"].as_str() {
+                Some("navigate") => {
+                    self.check("webfetch", &serde_json::json!({ "url": input["url"] }))
+                }
+                _ => Decision::Allow,
+            };
+        }
         // A patch is an edit of each file it touches; the strictest answer wins.
         if tool == "apply_patch" {
             let patch = input["patch"].as_str().unwrap_or_default();
@@ -1107,6 +1116,37 @@ mod tests {
 
     fn bash(p: &Policy, command: &str) -> Decision {
         p.check("bash", &json!({ "command": command }))
+    }
+
+    #[test]
+    fn opening_a_page_follows_the_webfetch_rules() {
+        let config = PermissionsConfig {
+            webfetch: Some("ask".into()),
+            ..Default::default()
+        };
+        let p = policy(config);
+        assert!(matches!(
+            p.check(
+                "browser",
+                &json!({"action": "navigate", "url": "https://example.com"})
+            ),
+            Decision::Ask(_)
+        ));
+        assert_eq!(
+            p.check("browser", &json!({"action": "snapshot"})),
+            Decision::Allow
+        );
+        let p = policy(PermissionsConfig {
+            deny: vec!["WebFetch(domain:evil.test)".into()],
+            ..Default::default()
+        });
+        assert!(matches!(
+            p.check(
+                "browser",
+                &json!({"action": "navigate", "url": "https://evil.test/x"})
+            ),
+            Decision::Deny(_)
+        ));
     }
 
     #[test]

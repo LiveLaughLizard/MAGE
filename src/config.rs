@@ -84,6 +84,12 @@ pub struct Config {
     pub skill_archive_days: Option<u64>,
     /// Have a model name each new session after its first request (default true).
     pub auto_title: Option<bool>,
+    /// The browser for the `browser` tool (default: the first Chrome, Chromium, Brave or
+    /// Edge found).
+    pub browser_path: Option<String>,
+    /// Use a browser already running with remote debugging (`http://127.0.0.1:9222`)
+    /// instead of starting one.
+    pub browser_attach: Option<String>,
     /// Format files after the model changes them, with the project's formatter:
     /// `true` (default), `false`, or commands by extension (`{ rs = "cargo fmt -- {file}" }`).
     pub formatter: Option<toml::Value>,
@@ -315,6 +321,12 @@ impl Config {
         }
         if layer.auto_title.is_some() {
             self.auto_title = layer.auto_title;
+        }
+        if layer.browser_path.is_some() {
+            self.browser_path = layer.browser_path;
+        }
+        if layer.browser_attach.is_some() {
+            self.browser_attach = layer.browser_attach;
         }
         if layer.formatter.is_some() {
             self.formatter = layer.formatter;
