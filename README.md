@@ -397,17 +397,27 @@ is Kimi), because models differ in what they're trained on and what their APIs a
   verifying (facts come from tools; done means every part is checked). Gemini gets its
   own working style, GPT-5 "lead with the outcome", Claude a note on comment density.
 - **Edits.** GPT-5 and Codex edit with `apply_patch`, the patch format they're trained
-  on (several files per patch, nothing written unless every hunk applies). Everyone
-  else uses `edit`. Both find text whose quotes, dashes, indentation or spacing
-  differ from the file, and a miss names the closest line.
+  on (several files per patch, nothing written unless every hunk applies), instead of
+  `edit`. Everyone else uses `edit`. Both find text whose quotes, dashes, indentation
+  or spacing differ from the file, and a miss names the closest line. Review mode
+  shows a patch file by file, hunk by hunk, and writes only the hunks you keep;
+  language-server errors come back for every file it changed.
+- **OpenAI's Responses API.** GPT-5 and Codex on api.openai.com talk to `/responses`:
+  their encrypted reasoning comes back each turn (crack keeps the conversation, OpenAI
+  doesn't store it), and `apply_patch` is a grammar-checked freeform tool. Set
+  `responses = false` under `[provider.openai]` to use chat completions, or
+  `responses = true` for another server that speaks it.
 - **Sampling.** Where the model's makers recommend settings, they're sent: Qwen 0.55
   and top_p 1, Gemini 1.0 and 0.95, Kimi 0.6 (1.0 when thinking), MiniMax 1.0 and 0.95,
-  GLM 1.0. Claude and OpenAI's reasoning models get none. Set your own per model:
+  GLM 1.0. Claude and OpenAI's reasoning models get none, and never get them (even
+  your own) where they refuse them: Claude from Opus 4.7 on, gpt-5 and the
+  o-series. Set your own per model:
 
   ```toml
   [models."zai/glm-5.4"]
   temperature = 0.7
   top_p = 0.9
+  top_k = 40     # where the API takes it
   ```
 
 - **Reasoning.** GLM on Z.ai keeps its earlier reasoning (`clear_thinking: false`) and
@@ -432,7 +442,20 @@ is Kimi), because models differ in what they're trained on and what their APIs a
   tests." without the call is asked for the call. The same call made three times in a
   row gets a warning with its result; the fifth isn't run.
 - **Stalled streams.** A response that goes quiet fails after four minutes instead of
-  hanging; reasoning models that think for a long time get five or ten.
+  hanging; reasoning models that think for a long time get five or ten. One that
+  broke before anything arrived is sent again.
+- **Learning from refusals.** When a provider refuses part of a request (a field it
+  doesn't take, like `temperature` or `reasoning_content`; schema features its grammar
+  compiler can't handle; images on a model that can't read them; thinking signed by
+  another model), crack drops that part, sends the request again, and remembers it
+  for that provider and model. Claude's signed thinking is never sent to a different
+  Claude model in the first place.
+- **Retries.** Rate limits, overload and server errors are retried with backoff,
+  honouring `retry-after` and `x-should-retry`; a provider that stays overloaded gets
+  longer waits, and network failures have their own budget. Quota and billing errors
+  stop at once with a note that waiting won't help.
+- **Output room.** The output limit asked for shrinks when the prompt leaves less
+  room than that in the context window.
 
 ## Sharing a session
 

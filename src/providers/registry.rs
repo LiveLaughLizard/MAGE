@@ -626,6 +626,7 @@ fn build(id: &str, config: &ProviderConfig) -> Result<Endpoint, String> {
                 replay_reasoning: config.replay_reasoning.unwrap_or(false),
                 extra_body: config.extra_body.clone().into_iter().collect(),
                 max_output_tokens: config.max_output_tokens,
+                responses: config.responses,
             }))
         }
         #[cfg(not(feature = "cloud"))]
@@ -693,6 +694,7 @@ impl Registry {
                             replay_reasoning: false,
                             extra_body: vec![],
                             max_output_tokens: None,
+                            responses: None,
                         }),
                         models,
                         discover: false,

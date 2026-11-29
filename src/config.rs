@@ -135,6 +135,9 @@ pub struct ProviderConfig {
     pub max_output_tokens: Option<u32>,
     /// A local server: shown only when it answers.
     pub local: Option<bool>,
+    /// Talk to the server's Responses API (`/responses`) instead of chat completions.
+    /// Default: for GPT-5 and Codex on api.openai.com.
+    pub responses: Option<bool>,
 }
 
 impl ProviderConfig {
@@ -157,7 +160,8 @@ impl ProviderConfig {
             profile,
             replay_reasoning,
             max_output_tokens,
-            local
+            local,
+            responses
         );
         if self.api_key_env.is_empty() {
             self.api_key_env = base.api_key_env.clone();

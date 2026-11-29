@@ -50,6 +50,8 @@ pub const OPTIONAL_FIELDS: &[&str] = &[
     "stream_options",
     "strict",
     "interleaved-thinking",
+    "max_output_tokens",
+    "parallel_tool_calls",
 ];
 
 /// Reads a refusal; records what to change and returns true when there's something

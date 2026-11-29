@@ -88,6 +88,8 @@ async fn handle(socket: &mut tokio::net::TcpStream) -> anyhow::Result<()> {
     );
     let events = if path.ends_with("/messages") {
         anthropic(&request)
+    } else if path.ends_with("/responses") {
+        responses(&request)
     } else {
         openai(&request)
     };
@@ -350,6 +352,97 @@ fn openai(request: &Value) -> Vec<String> {
         json!({"choices": [], "usage": {"prompt_tokens": request.to_string().len() / 4, "completion_tokens": 56}})
     ));
     out.push("data: [DONE]\n\n".into());
+    out
+}
+
+/// OpenAI's Responses API: the same scripts, as output items. Each reply carries an
+/// encrypted reasoning item, so a test can see it come back in the next request.
+fn responses(request: &Value) -> Vec<String> {
+    let input = request["input"].as_array().cloned().unwrap_or_default();
+    let text_of = |item: &Value| -> String {
+        item["content"]
+            .as_array()
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter_map(|p| p["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default()
+    };
+    let scripted = input.iter().rposition(|i| {
+        i["role"] == "user"
+            && text_of(i)
+                .lines()
+                .any(|l| l.trim_start().starts_with("steps:"))
+    });
+    let anchor = scripted.unwrap_or(0);
+    let outputs = |t: &str| t == "function_call_output" || t == "custom_tool_call_output";
+    let done = input[anchor..]
+        .iter()
+        .filter(|i| i["type"].as_str().is_some_and(outputs))
+        .count();
+    let last_output = input
+        .iter()
+        .rev()
+        .find(|i| i["type"].as_str().is_some_and(outputs))
+        .and_then(|i| i["output"].as_str())
+        .map(str::to_owned);
+    let first_user = scripted.map(|i| text_of(&input[i]));
+    let plan = scripted_step(first_user.as_deref(), done, last_output.as_deref())
+        .unwrap_or_else(|| Plan::Answer("Hello from the mock Responses API.".into()));
+    let event = |value: Value| {
+        format!(
+            "event: {}\ndata: {value}\n\n",
+            value["type"].as_str().unwrap_or("")
+        )
+    };
+    let mut out = vec![
+        event(
+            json!({"type": "response.reasoning_summary_text.delta", "output_index": 0, "delta": "Thinking it over."}),
+        ),
+        event(
+            json!({"type": "response.output_item.done", "output_index": 0, "item": {
+                "type": "reasoning", "id": format!("rs_{done}"), "encrypted_content": format!("enc-{done}"),
+                "summary": [{"type": "summary_text", "text": "Thinking it over."}]
+            }}),
+        ),
+    ];
+    let calls = match plan {
+        Plan::Call { name, input } => vec![(name, input)],
+        Plan::Calls(calls) => calls,
+        Plan::Answer(text) => {
+            for word in words(&text) {
+                out.push(event(
+                    json!({"type": "response.output_text.delta", "output_index": 1, "delta": word}),
+                ));
+            }
+            out.push(event(json!({"type": "response.output_item.done", "output_index": 1, "item": {
+                "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]
+            }})));
+            Vec::new()
+        }
+    };
+    for (n, (name, args)) in calls.into_iter().enumerate() {
+        let index = n + 1;
+        let call_id = format!("call_{done}_{n}");
+        let item = if name == "apply_patch" {
+            json!({"type": "custom_tool_call", "call_id": call_id, "name": name, "input": args["patch"]})
+        } else {
+            json!({"type": "function_call", "call_id": call_id, "name": name, "arguments": args.to_string()})
+        };
+        out.push(event(
+            json!({"type": "response.output_item.added", "output_index": index, "item": item}),
+        ));
+        out.push(event(
+            json!({"type": "response.output_item.done", "output_index": index, "item": item}),
+        ));
+    }
+    out.push(event(json!({"type": "response.completed", "response": {
+        "status": "completed",
+        "usage": {"input_tokens": request.to_string().len() / 4, "input_tokens_details": {"cached_tokens": 0}, "output_tokens": 40}
+    }})));
     out
 }
 

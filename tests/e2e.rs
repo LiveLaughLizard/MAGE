@@ -573,3 +573,50 @@ fn gpt_models_edit_with_apply_patch() {
     let first: Value = serde_json::from_str(&other.requests()[0]).unwrap();
     assert!(!first["tools"].to_string().contains("\"apply_patch\""));
 }
+
+#[test]
+fn gpt_on_the_responses_api_patches_freeform_and_keeps_its_reasoning() {
+    let env = Env::new("responses");
+    // The mock stands in for OpenAI: use the Responses API with it.
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        "[provider.custom]\nresponses = true\n",
+    )
+    .unwrap();
+    std::fs::write(env.project.join("app.py"), "print('hi')\n").unwrap();
+    let patch =
+        "*** Begin Patch\n*** Update File: app.py\n-print('hi')\n+print('hello')\n*** End Patch";
+    let events = env.run(
+        &steps(json!([["apply_patch", {"patch": patch}], ["list", {}]])),
+        &["-m", "custom/gpt-5.4"],
+    );
+    let results: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "tool_result")
+        .collect();
+    assert_eq!(results.len(), 2, "{events:#?}");
+    assert_eq!(results[0]["is_error"], false, "{:#}", results[0]);
+    assert_eq!(
+        std::fs::read_to_string(env.project.join("app.py")).unwrap(),
+        "print('hello')\n"
+    );
+    let requests: Vec<Value> = env
+        .requests()
+        .iter()
+        .filter_map(|r| serde_json::from_str(r).ok())
+        .collect();
+    // apply_patch is a grammar tool, and edit isn't offered.
+    let tools = requests[0]["tools"].as_array().unwrap();
+    let patch_tool = tools.iter().find(|t| t["name"] == "apply_patch").unwrap();
+    assert_eq!(patch_tool["type"], "custom");
+    assert!(!tools.iter().any(|t| t["name"] == "edit"));
+    // The second request carries the first reply's encrypted reasoning and the
+    // freeform call with its output.
+    let second = requests[1]["input"].to_string();
+    assert!(
+        second.contains("\"encrypted_content\":\"enc-0\""),
+        "{second}"
+    );
+    assert!(second.contains("custom_tool_call_output"), "{second}");
+    assert_eq!(requests[1]["store"], false);
+}

@@ -53,6 +53,8 @@ pub struct OpenAiEndpoint {
     pub extra_body: Vec<(String, Value)>,
     /// Send `max_tokens`, capped at this (some APIs default to very short replies).
     pub max_output_tokens: Option<u32>,
+    /// Use the Responses API (`None`: for GPT-5 and Codex on OpenAI's own servers).
+    pub responses: Option<bool>,
 }
 
 impl OpenAiEndpoint {
@@ -68,6 +70,21 @@ impl OpenAiEndpoint {
             url = format!("{url}?{query}");
         }
         url
+    }
+
+    pub(crate) async fn authorize_builder(
+        &self,
+        builder: reqwest::RequestBuilder,
+    ) -> anyhow::Result<reqwest::RequestBuilder> {
+        self.authorize(builder).await
+    }
+
+    /// Whether requests for `model` go to the Responses API.
+    pub(crate) fn uses_responses(&self, model: &str) -> bool {
+        self.responses.unwrap_or_else(|| {
+            self.host() == "api.openai.com"
+                && super::family::of(model) == super::family::Family::OpenAiReasoning
+        })
     }
 
     async fn authorize(
@@ -352,6 +369,9 @@ impl OpenAiEndpoint {
         sink: EventSink<'_>,
     ) -> anyhow::Result<Completion> {
         let request_model = request.model;
+        if self.uses_responses(request_model) {
+            return super::responses::complete(self, client, request, sink).await;
+        }
         let url = self.url("chat/completions");
         let body = serde_json::to_vec(&self.body(&request))?;
         super::dump_request(&body);
@@ -733,6 +753,7 @@ mod tests {
             replay_reasoning: replay,
             extra_body: vec![],
             max_output_tokens: None,
+            responses: None,
         }
     }
 

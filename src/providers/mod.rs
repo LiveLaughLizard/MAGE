@@ -18,6 +18,7 @@ pub mod family;
 pub mod models;
 pub mod openai;
 pub mod registry;
+pub(crate) mod responses;
 pub mod schema;
 #[cfg(feature = "cloud")]
 mod sigv4;
@@ -669,6 +670,7 @@ mod tests {
             replay_reasoning: false,
             extra_body: vec![],
             max_output_tokens: None,
+            responses: None,
         })
     }
 
