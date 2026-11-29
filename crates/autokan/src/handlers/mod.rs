@@ -6,11 +6,11 @@ mod jira;
 mod org;
 mod upload;
 
-use crate::db::query_as;
 use crate::auth;
+use crate::db::query;
+use crate::db::query_as;
 use crate::error::Res;
 use crate::views::page;
-use crate::db::query;
 use crate::{ldap, oidc, saml, AppState};
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -45,20 +45,35 @@ pub fn router(state: AppState) -> Router {
         .route("/teams/{id}", get(org::team_page).post(org::rename_team))
         .route("/teams/{id}/delete", post(org::delete_team))
         .route("/teams/{id}/members", post(org::set_team_member))
-        .route("/teams/{id}/members/{uid}/delete", post(org::remove_team_member))
+        .route(
+            "/teams/{id}/members/{uid}/delete",
+            post(org::remove_team_member),
+        )
         .route("/teams/{id}/projects", post(org::create_project))
-        .route("/projects/{id}", get(org::project_page).post(org::update_project))
+        .route(
+            "/projects/{id}",
+            get(org::project_page).post(org::update_project),
+        )
         .route("/projects/{id}/delete", post(org::delete_project))
         .route("/projects/{id}/join", post(org::join_project))
         .route("/projects/{id}/leave", post(org::leave_project))
         .route("/projects/{id}/members", post(org::set_project_member))
-        .route("/projects/{id}/members/{uid}/delete", post(org::remove_project_member))
+        .route(
+            "/projects/{id}/members/{uid}/delete",
+            post(org::remove_project_member),
+        )
         .route("/projects/{id}/boards", post(board::create_board))
         // boards & columns
         .route("/boards/{id}", get(board::board_page))
-        .route("/boards/{id}/columns", get(board::columns_fragment).post(board::create_column))
+        .route(
+            "/boards/{id}/columns",
+            get(board::columns_fragment).post(board::create_column),
+        )
         .route("/boards/{id}/columns/order", post(board::order_columns))
-        .route("/boards/{id}/settings", get(board::settings_page).post(board::save_settings))
+        .route(
+            "/boards/{id}/settings",
+            get(board::settings_page).post(board::save_settings),
+        )
         .route("/boards/{id}/delete", post(board::delete_board))
         .route("/boards/{id}/sync/link", post(board::link_sync))
         .route("/boards/{id}/sync/now", post(board::sync_now))
@@ -122,7 +137,11 @@ async fn healthz(State(state): State<AppState>) -> Response {
         Ok(_) => "ok".into_response(),
         Err(e) => {
             tracing::error!("health check failed: {e:#}");
-            (axum::http::StatusCode::SERVICE_UNAVAILABLE, "database unavailable").into_response()
+            (
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "database unavailable",
+            )
+                .into_response()
         }
     }
 }
@@ -134,7 +153,10 @@ pub fn redirect(to: impl AsRef<str>) -> Response {
     Redirect::to(to.as_ref()).into_response()
 }
 
-async fn login_page(State(state): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Markup {
+async fn login_page(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Markup {
     let oidc_cfg = oidc::load_config(&state.db).await;
     let oidc_on = oidc_cfg.usable();
     let ldap_cfg = ldap::load_config(&state.db).await;
@@ -206,14 +228,21 @@ struct LoginForm {
     password: String,
 }
 
-async fn login(State(state): State<AppState>, jar: CookieJar, Form(f): Form<LoginForm>) -> Res<Response> {
+async fn login(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Form(f): Form<LoginForm>,
+) -> Res<Response> {
     if state.throttle.lock().unwrap().locked() {
-        return Ok(redirect("/login?error=Too+many+failed+attempts.+Try+again+in+a+few+minutes."));
+        return Ok(redirect(
+            "/login?error=Too+many+failed+attempts.+Try+again+in+a+few+minutes.",
+        ));
     }
-    let row: Option<(i64, String, Option<String>)> =
-        query_as("SELECT id, username, password_hash FROM users WHERE kind = 'breakglass' AND disabled = 0")
-            .fetch_optional(&state.db)
-            .await?;
+    let row: Option<(i64, String, Option<String>)> = query_as(
+        "SELECT id, username, password_hash FROM users WHERE kind = 'breakglass' AND disabled = 0",
+    )
+    .fetch_optional(&state.db)
+    .await?;
     let ok = match &row {
         Some((_, username, Some(hash))) => {
             // Always verify the password so a wrong username costs the same time.
@@ -234,14 +263,20 @@ async fn login(State(state): State<AppState>, jar: CookieJar, Form(f): Form<Logi
 }
 
 /// Directory sign-in: username and password checked against LDAP.
-async fn ldap_login(State(state): State<AppState>, jar: CookieJar, Form(f): Form<LoginForm>) -> Res<Response> {
+async fn ldap_login(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Form(f): Form<LoginForm>,
+) -> Res<Response> {
     let cfg = ldap::load_config(&state.db).await;
     if !cfg.usable() {
         return Ok(redirect("/login?error=LDAP+sign-in+is+not+enabled"));
     }
     let key = f.username.trim().to_lowercase();
     if state.ldap_throttle.lock().unwrap().locked(&key) {
-        return Ok(redirect("/login?error=Too+many+failed+attempts+for+this+account.+Try+again+in+a+few+minutes."));
+        return Ok(redirect(
+            "/login?error=Too+many+failed+attempts+for+this+account.+Try+again+in+a+few+minutes.",
+        ));
     }
     let found = match ldap::authenticate(&cfg, &f.username, Some(&f.password)).await {
         Ok(u) => u,
@@ -273,7 +308,11 @@ async fn ldap_login(State(state): State<AppState>, jar: CookieJar, Form(f): Form
             return Ok(redirect(format!("/login?error={q}")));
         }
     };
-    tracing::info!("LDAP sign-in: {} (groups: {:?})", found.username, found.groups);
+    tracing::info!(
+        "LDAP sign-in: {} (groups: {:?})",
+        found.username,
+        found.groups
+    );
     let cookie = auth::create_session(&state, user_id, 12).await?;
     Ok((jar.add(cookie), redirect("/")).into_response())
 }
@@ -298,7 +337,9 @@ async fn saml_start(State(state): State<AppState>, jar: CookieJar) -> Res<Respon
         Ok(r) => r,
         Err(e) => {
             tracing::error!("SAML sign-in could not start: {e}");
-            return Ok(login_error("SAML sign-in is unavailable right now. Please contact an administrator."));
+            return Ok(login_error(
+                "SAML sign-in is unavailable right now. Please contact an administrator.",
+            ));
         }
     };
     // Pending requests share the short-lived state table with OIDC: state = RelayState, nonce = request id.
@@ -335,32 +376,46 @@ struct SamlAcsForm {
 }
 
 /// Assertion consumer service: the identity provider posts the signed response here.
-async fn saml_acs(State(state): State<AppState>, jar: CookieJar, Form(f): Form<SamlAcsForm>) -> Res<Response> {
+async fn saml_acs(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Form(f): Form<SamlAcsForm>,
+) -> Res<Response> {
     let cfg = saml::load_config(&state.db).await;
     if !cfg.usable() {
         return Ok(login_error("SAML sign-in is not enabled"));
     }
-    if state.cfg.public_url.starts_with("https://") && jar.get(SAML_COOKIE).map(|c| c.value()) != Some(f.relay_state.as_str()) {
-        return Ok(login_error("This sign-in was not started from this browser. Please try again."));
+    if state.cfg.public_url.starts_with("https://")
+        && jar.get(SAML_COOKIE).map(|c| c.value()) != Some(f.relay_state.as_str())
+    {
+        return Ok(login_error(
+            "This sign-in was not started from this browser. Please try again.",
+        ));
     }
-    let pending: Option<(String,)> = query_as("SELECT nonce FROM oidc_states WHERE state = ? AND verifier = 'saml' AND expires_at > ?")
-        .bind(&f.relay_state)
-        .bind(crate::db::epoch())
-        .fetch_optional(&state.db)
-        .await?;
+    let pending: Option<(String,)> = query_as(
+        "SELECT nonce FROM oidc_states WHERE state = ? AND verifier = 'saml' AND expires_at > ?",
+    )
+    .bind(&f.relay_state)
+    .bind(crate::db::epoch())
+    .fetch_optional(&state.db)
+    .await?;
     // Single use: a response can only be redeemed once, for the request it answers.
     let consumed = query("DELETE FROM oidc_states WHERE state = ? AND verifier = 'saml'")
         .bind(&f.relay_state)
         .execute(&state.db)
         .await?;
     let Some((request_id,)) = pending.filter(|_| consumed > 0) else {
-        return Ok(login_error("Sign-in attempt expired or was already used. Please try again."));
+        return Ok(login_error(
+            "Sign-in attempt expired or was already used. Please try again.",
+        ));
     };
     let found = match saml::consume(&state, &cfg, &f.saml_response, &request_id) {
         Ok(u) => u,
         Err(e) => {
             tracing::warn!("SAML sign-in failed: {e}");
-            return Ok(login_error("The identity provider's response could not be verified."));
+            return Ok(login_error(
+                "The identity provider's response could not be verified.",
+            ));
         }
     };
     let subject = format!("saml|{}|{}", found.idp, found.name_id);
@@ -378,21 +433,38 @@ async fn saml_acs(State(state): State<AppState>, jar: CookieJar, Form(f): Form<S
         Ok(id) => id,
         Err(message) => return Ok(login_error(&message)),
     };
-    tracing::info!("SAML sign-in: {} (groups: {:?})", found.username, found.groups);
+    tracing::info!(
+        "SAML sign-in: {} (groups: {:?})",
+        found.username,
+        found.groups
+    );
     let cookie = auth::create_session(&state, user_id, 12).await?;
-    let jar = jar.remove(Cookie::build(SAML_COOKIE).path("/auth/saml")).add(cookie);
+    let jar = jar
+        .remove(Cookie::build(SAML_COOKIE).path("/auth/saml"))
+        .add(cookie);
     Ok((jar, redirect("/")).into_response())
 }
 
 /// This service provider's metadata, for registering Autokan with the identity provider.
 async fn saml_metadata(State(state): State<AppState>) -> Response {
     let cfg = saml::load_config(&state.db).await;
-    ([(axum::http::header::CONTENT_TYPE, "application/samlmetadata+xml")], saml::sp_metadata(&state, &cfg)).into_response()
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/samlmetadata+xml",
+        )],
+        saml::sp_metadata(&state, &cfg),
+    )
+        .into_response()
 }
 
 async fn logout(State(state): State<AppState>, jar: CookieJar) -> Response {
     auth::destroy_session(&state.db, &jar).await;
-    (jar.remove(Cookie::build(auth::SESSION_COOKIE).path("/")), redirect("/login")).into_response()
+    (
+        jar.remove(Cookie::build(auth::SESSION_COOKIE).path("/")),
+        redirect("/login"),
+    )
+        .into_response()
 }
 
 /// Small helper used by pages that list users in a `<select>`.

@@ -8,11 +8,31 @@ use std::hash::{Hash, Hasher};
 use std::sync::LazyLock;
 
 const ASSETS: &[(&str, &str, &str)] = &[
-    ("app.css", "text/css; charset=utf-8", include_str!("../static/app.css")),
-    ("app.js", "text/javascript; charset=utf-8", include_str!("../static/app.js")),
-    ("htmx.min.js", "text/javascript; charset=utf-8", include_str!("../static/vendor/htmx.min.js")),
-    ("Sortable.min.js", "text/javascript; charset=utf-8", include_str!("../static/vendor/Sortable.min.js")),
-    ("favicon.svg", "image/svg+xml", include_str!("../static/favicon.svg")),
+    (
+        "app.css",
+        "text/css; charset=utf-8",
+        include_str!("../static/app.css"),
+    ),
+    (
+        "app.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../static/app.js"),
+    ),
+    (
+        "htmx.min.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../static/vendor/htmx.min.js"),
+    ),
+    (
+        "Sortable.min.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../static/vendor/Sortable.min.js"),
+    ),
+    (
+        "favicon.svg",
+        "image/svg+xml",
+        include_str!("../static/favicon.svg"),
+    ),
 ];
 
 /// Content hash so assets can be cached forever and still update on deploy.
@@ -31,7 +51,10 @@ fn asset(name: &str) -> String {
 pub async fn serve_asset(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
     match ASSETS.iter().find(|(n, _, _)| *n == name) {
         Some((_, mime, body)) => (
-            [(header::CONTENT_TYPE, *mime), (header::CACHE_CONTROL, "public, max-age=31536000, immutable")],
+            [
+                (header::CONTENT_TYPE, *mime),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            ],
             *body,
         )
             .into_response(),
@@ -41,10 +64,41 @@ pub async fn serve_asset(axum::extract::Path(name): axum::extract::Path<String>)
 
 /// Every theme that ships with daisyUI 5.
 pub const THEMES: &[&str] = &[
-    "light", "dark", "cupcake", "bumblebee", "emerald", "corporate", "synthwave", "retro", "cyberpunk", "valentine",
-    "halloween", "garden", "forest", "aqua", "lofi", "pastel", "fantasy", "wireframe", "black", "luxury", "dracula",
-    "cmyk", "autumn", "business", "acid", "lemonade", "night", "coffee", "winter", "dim", "nord", "sunset",
-    "caramellatte", "abyss", "silk",
+    "light",
+    "dark",
+    "cupcake",
+    "bumblebee",
+    "emerald",
+    "corporate",
+    "synthwave",
+    "retro",
+    "cyberpunk",
+    "valentine",
+    "halloween",
+    "garden",
+    "forest",
+    "aqua",
+    "lofi",
+    "pastel",
+    "fantasy",
+    "wireframe",
+    "black",
+    "luxury",
+    "dracula",
+    "cmyk",
+    "autumn",
+    "business",
+    "acid",
+    "lemonade",
+    "night",
+    "coffee",
+    "winter",
+    "dim",
+    "nord",
+    "sunset",
+    "caramellatte",
+    "abyss",
+    "silk",
 ];
 
 /// The Autokan mark: an automation gear with a lightning bolt struck through it.
@@ -283,7 +337,12 @@ pub fn editor(board_id: i64, name: &str, value: &str, placeholder: &str, rows: u
 
 /// Service / model picker. The empty option means "inherit" (its wording is the caller's).
 /// Values are `"<service id>|<model>"`, parsed by `llm::parse_target`.
-pub fn target_select(name: &str, services: &[crate::llm::Service], current: &str, inherit_label: &str) -> Markup {
+pub fn target_select(
+    name: &str,
+    services: &[crate::llm::Service],
+    current: &str,
+    inherit_label: &str,
+) -> Markup {
     html! {
         select class="select w-full" name=(name) {
             option value="" selected[current.is_empty()] { (inherit_label) }

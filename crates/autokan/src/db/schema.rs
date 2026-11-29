@@ -53,7 +53,13 @@ impl Col {
 }
 
 fn col(name: &'static str, ty: Ty) -> Col {
-    Col { name, ty, nullable: false, default: None, references: None }
+    Col {
+        name,
+        ty,
+        nullable: false,
+        default: None,
+        references: None,
+    }
 }
 fn id() -> Col {
     col("id", Ty::Id)
@@ -82,7 +88,12 @@ struct Table {
 }
 
 fn table(name: &'static str, cols: Vec<Col>) -> Table {
-    Table { name, cols, primary_key: &[], unique: &[] }
+    Table {
+        name,
+        cols,
+        primary_key: &[],
+        unique: &[],
+    }
 }
 
 /// Tables in dependency order (a table appears after everything it references).
@@ -94,8 +105,8 @@ fn tables() -> Vec<Table> {
                 "users",
                 vec![
                     id(),
-                    key("kind"),               // 'breakglass' | 'oidc' | 'ldap' | 'saml'
-                    key("subject").null(),     // stable identity from the provider
+                    key("kind"),           // 'breakglass' | 'oidc' | 'ldap' | 'saml'
+                    key("subject").null(), // stable identity from the provider
                     key("username"),
                     key("display_name"),
                     key("email").null(),
@@ -108,31 +119,62 @@ fn tables() -> Vec<Table> {
         },
         Table {
             primary_key: &["user_id", "group_name"],
-            ..table("user_groups", vec![int("user_id").owned_by("users"), key("group_name")])
+            ..table(
+                "user_groups",
+                vec![int("user_id").owned_by("users"), key("group_name")],
+            )
         },
         Table {
             primary_key: &["token_hash"],
-            ..table("sessions", vec![key("token_hash"), int("user_id").owned_by("users"), int("expires_at")])
+            ..table(
+                "sessions",
+                vec![
+                    key("token_hash"),
+                    int("user_id").owned_by("users"),
+                    int("expires_at"),
+                ],
+            )
         },
         Table {
             primary_key: &["state"],
-            ..table("oidc_states", vec![key("state"), key("nonce"), key("verifier"), int("expires_at")])
+            ..table(
+                "oidc_states",
+                vec![
+                    key("state"),
+                    key("nonce"),
+                    key("verifier"),
+                    int("expires_at"),
+                ],
+            )
         },
-        Table { primary_key: &["skey"], ..table("settings", vec![key("skey"), text("svalue")]) },
+        Table {
+            primary_key: &["skey"],
+            ..table("settings", vec![key("skey"), text("svalue")])
+        },
         Table {
             unique: &[&["name"]],
-            ..table("roles", vec![id(), key("name"), text("permissions").default("[]")])
+            ..table(
+                "roles",
+                vec![id(), key("name"), text("permissions").default("[]")],
+            )
         },
         Table {
             unique: &[&["group_name", "role_id"]],
-            ..table("group_mappings", vec![id(), key("group_name"), int("role_id").owned_by("roles")])
+            ..table(
+                "group_mappings",
+                vec![id(), key("group_name"), int("role_id").owned_by("roles")],
+            )
         },
         table("teams", vec![id(), key("name"), stamp("created_at")]),
         Table {
             primary_key: &["team_id", "user_id"],
             ..table(
                 "team_members",
-                vec![int("team_id").owned_by("teams"), int("user_id").owned_by("users"), key("role").default("member")],
+                vec![
+                    int("team_id").owned_by("teams"),
+                    int("user_id").owned_by("users"),
+                    key("role").default("member"),
+                ],
             )
         },
         Table {
@@ -213,14 +255,34 @@ fn tables() -> Vec<Table> {
                 stamp("updated_at"),
             ],
         ),
-        table("labels", vec![id(), int("board_id").owned_by("boards"), key("name"), key("color").default("gray")]),
+        table(
+            "labels",
+            vec![
+                id(),
+                int("board_id").owned_by("boards"),
+                key("name"),
+                key("color").default("gray"),
+            ],
+        ),
         Table {
             primary_key: &["card_id", "label_id"],
-            ..table("card_labels", vec![int("card_id").owned_by("cards"), int("label_id").owned_by("labels")])
+            ..table(
+                "card_labels",
+                vec![
+                    int("card_id").owned_by("cards"),
+                    int("label_id").owned_by("labels"),
+                ],
+            )
         },
         Table {
             primary_key: &["card_id", "user_id"],
-            ..table("card_assignees", vec![int("card_id").owned_by("cards"), int("user_id").owned_by("users")])
+            ..table(
+                "card_assignees",
+                vec![
+                    int("card_id").owned_by("cards"),
+                    int("user_id").owned_by("users"),
+                ],
+            )
         },
         table(
             "comments",
@@ -283,7 +345,13 @@ fn tables() -> Vec<Table> {
             primary_key: &["board_id", "remote_id"],
             ..table(
                 "sync_columns",
-                vec![int("board_id").owned_by("boards"), key("remote_id"), int("column_id"), key("base_name"), int("base_pos").default("0")],
+                vec![
+                    int("board_id").owned_by("boards"),
+                    key("remote_id"),
+                    int("column_id"),
+                    key("base_name"),
+                    int("base_pos").default("0"),
+                ],
             )
         },
         Table {
@@ -339,11 +407,22 @@ fn tables() -> Vec<Table> {
         },
         Table {
             primary_key: &["comment_id"],
-            ..table("jira_comments", vec![int("comment_id"), int("card_id"), key("jira_comment_id"), text("pushed_body").default("")])
+            ..table(
+                "jira_comments",
+                vec![
+                    int("comment_id"),
+                    int("card_id"),
+                    key("jira_comment_id"),
+                    text("pushed_body").default(""),
+                ],
+            )
         },
         Table {
             primary_key: &["card_id", "upload_id"],
-            ..table("jira_files", vec![int("card_id"), key("upload_id"), key("filename")])
+            ..table(
+                "jira_files",
+                vec![int("card_id"), key("upload_id"), key("filename")],
+            )
         },
     ]
 }
@@ -357,20 +436,57 @@ struct Index {
 }
 
 const INDEXES: &[Index] = &[
-    Index { name: "cards_board", table: "cards", cols: &["board_id"], unique_name: false },
-    Index { name: "comments_card", table: "comments", cols: &["card_id"], unique_name: false },
-    Index { name: "agent_messages_board", table: "agent_messages", cols: &["board_id", "user_id"], unique_name: false },
+    Index {
+        name: "cards_board",
+        table: "cards",
+        cols: &["board_id"],
+        unique_name: false,
+    },
+    Index {
+        name: "comments_card",
+        table: "comments",
+        cols: &["card_id"],
+        unique_name: false,
+    },
+    Index {
+        name: "agent_messages_board",
+        table: "agent_messages",
+        cols: &["board_id", "user_id"],
+        unique_name: false,
+    },
     // Backstops for `ops::unique_name`.
-    Index { name: "teams_name_unique", table: "teams", cols: &["name"], unique_name: true },
-    Index { name: "projects_name_unique", table: "projects", cols: &["team_id", "name"], unique_name: true },
-    Index { name: "boards_name_unique", table: "boards", cols: &["project_id", "name"], unique_name: true },
+    Index {
+        name: "teams_name_unique",
+        table: "teams",
+        cols: &["name"],
+        unique_name: true,
+    },
+    Index {
+        name: "projects_name_unique",
+        table: "projects",
+        cols: &["team_id", "name"],
+        unique_name: true,
+    },
+    Index {
+        name: "boards_name_unique",
+        table: "boards",
+        cols: &["project_id", "name"],
+        unique_name: true,
+    },
 ];
 
 fn column_ddl(d: Dialect, c: &Col) -> String {
     let ty = match (c.ty, d) {
         (Ty::Id, Dialect::Sqlite) => return format!("{} INTEGER PRIMARY KEY", c.name),
-        (Ty::Id, Dialect::Postgres) => return format!("{} BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY", c.name),
-        (Ty::Id, Dialect::Mysql) => return format!("{} BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY", c.name),
+        (Ty::Id, Dialect::Postgres) => {
+            return format!(
+                "{} BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY",
+                c.name
+            )
+        }
+        (Ty::Id, Dialect::Mysql) => {
+            return format!("{} BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY", c.name)
+        }
         (Ty::Id, Dialect::Mssql) => return format!("{} BIGINT IDENTITY(1,1) PRIMARY KEY", c.name),
         (Ty::Int, Dialect::Sqlite) => "INTEGER",
         (Ty::Int, _) => "BIGINT",
@@ -384,7 +500,11 @@ fn column_ddl(d: Dialect, c: &Col) -> String {
     let mut out = format!("{} {ty}", c.name);
     out.push_str(if c.nullable { " NULL" } else { " NOT NULL" });
     if let Some(v) = c.default {
-        let literal = if c.ty == Ty::Int { v.to_string() } else { format!("'{v}'") };
+        let literal = if c.ty == Ty::Int {
+            v.to_string()
+        } else {
+            format!("'{v}'")
+        };
         // MySQL only accepts a default on a TEXT column when it is written as an expression.
         if d == Dialect::Mysql && c.ty == Ty::Text {
             out.push_str(&format!(" DEFAULT ({literal})"));
@@ -413,13 +533,22 @@ fn table_ddl(d: Dialect, t: &Table) -> String {
                 (_, OnDelete::Cascade) => " ON DELETE CASCADE",
                 (_, OnDelete::SetNull) => " ON DELETE SET NULL",
             };
-            parts.push(format!("FOREIGN KEY ({}) REFERENCES {parent}(id){action}", c.name));
+            parts.push(format!(
+                "FOREIGN KEY ({}) REFERENCES {parent}(id){action}",
+                c.name
+            ));
         }
     }
     let body = parts.join(",\n  ");
     match d {
-        Dialect::Mssql => format!("IF OBJECT_ID(N'{0}', N'U') IS NULL CREATE TABLE {0} (\n  {body}\n)", t.name),
-        Dialect::Mysql => format!("CREATE TABLE IF NOT EXISTS {} (\n  {body}\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4", t.name),
+        Dialect::Mssql => format!(
+            "IF OBJECT_ID(N'{0}', N'U') IS NULL CREATE TABLE {0} (\n  {body}\n)",
+            t.name
+        ),
+        Dialect::Mysql => format!(
+            "CREATE TABLE IF NOT EXISTS {} (\n  {body}\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            t.name
+        ),
         _ => format!("CREATE TABLE IF NOT EXISTS {} (\n  {body}\n)", t.name),
     }
 }
@@ -495,8 +624,12 @@ pub async fn migrate(db: &Db) -> anyhow::Result<()> {
     // Databases created by the first SQLite-only release named the settings columns `key` and
     // `value`, which are reserved words elsewhere.
     if d == Dialect::Sqlite && column_exists(db, "settings", "key").await? {
-        query("ALTER TABLE settings RENAME COLUMN \"key\" TO skey").execute(db).await?;
-        query("ALTER TABLE settings RENAME COLUMN \"value\" TO svalue").execute(db).await?;
+        query("ALTER TABLE settings RENAME COLUMN \"key\" TO skey")
+            .execute(db)
+            .await?;
+        query("ALTER TABLE settings RENAME COLUMN \"value\" TO svalue")
+            .execute(db)
+            .await?;
     }
 
     for t in tables() {
@@ -505,10 +638,24 @@ pub async fn migrate(db: &Db) -> anyhow::Result<()> {
             query(&table_ddl(d, &t)).execute(db).await?;
             continue;
         }
-        for c in t.cols.iter().filter(|c| !existing.iter().any(|e| e == c.name)) {
+        for c in t
+            .cols
+            .iter()
+            .filter(|c| !existing.iter().any(|e| e == c.name))
+        {
             // Every column added after a table's first release is nullable or has a default.
-            let add = if d == Dialect::Mssql { "ADD" } else { "ADD COLUMN" };
-            query(&format!("ALTER TABLE {} {add} {}", t.name, column_ddl(d, c))).execute(db).await?;
+            let add = if d == Dialect::Mssql {
+                "ADD"
+            } else {
+                "ADD COLUMN"
+            };
+            query(&format!(
+                "ALTER TABLE {} {add} {}",
+                t.name,
+                column_ddl(d, c)
+            ))
+            .execute(db)
+            .await?;
             tracing::info!("added column {}.{}", t.name, c.name);
         }
     }
@@ -528,4 +675,3 @@ pub async fn migrate(db: &Db) -> anyhow::Result<()> {
     }
     Ok(())
 }
-

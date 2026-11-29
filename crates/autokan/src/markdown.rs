@@ -6,7 +6,10 @@ use std::sync::LazyLock;
 pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "avif"];
 pub const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mov", "m4v", "ogv"];
 /// Other attachments: stored and linked, always served as downloads.
-pub const FILE_EXTS: &[&str] = &["pdf", "txt", "log", "md", "csv", "json", "xml", "zip", "gz", "docx", "xlsx", "pptx", "odt", "ods"];
+pub const FILE_EXTS: &[&str] = &[
+    "pdf", "txt", "log", "md", "csv", "json", "xml", "zip", "gz", "docx", "xlsx", "pptx", "odt",
+    "ods",
+];
 
 static SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
     let mut b = ammonia::Builder::default();
@@ -22,7 +25,10 @@ fn is_video(url: &str) -> bool {
 }
 
 fn escape_attr(s: &str) -> String {
-    s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 pub fn to_html(src: &str) -> String {
@@ -32,7 +38,11 @@ pub fn to_html(src: &str) -> String {
         Event::Start(Tag::Image { ref dest_url, .. }) if is_video(dest_url) => {
             in_video = true;
             Some(Event::Html(
-                format!("<video controls preload=\"metadata\" src=\"{}\"></video>", escape_attr(dest_url)).into(),
+                format!(
+                    "<video controls preload=\"metadata\" src=\"{}\"></video>",
+                    escape_attr(dest_url)
+                )
+                .into(),
             ))
         }
         Event::End(TagEnd::Image) if in_video => {

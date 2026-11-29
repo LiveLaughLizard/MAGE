@@ -12,12 +12,16 @@ pub fn parse_ca(pem: &str) -> Result<Vec<rustls::pki_types::CertificateDer<'stat
         .collect::<Result<_, _>>()
         .map_err(|e| format!("The CA certificate is not valid PEM: {e}"))?;
     if certs.is_empty() {
-        return Err("The CA certificate must contain at least one -----BEGIN CERTIFICATE----- block".into());
+        return Err(
+            "The CA certificate must contain at least one -----BEGIN CERTIFICATE----- block".into(),
+        );
     }
     // Reject blocks that are PEM-shaped but not certificates before they are stored.
     let mut store = rustls::RootCertStore::empty();
     for cert in &certs {
-        store.add(cert.clone()).map_err(|e| format!("The CA certificate could not be read: {e}"))?;
+        store
+            .add(cert.clone())
+            .map_err(|e| format!("The CA certificate could not be read: {e}"))?;
     }
     Ok(certs)
 }
@@ -27,11 +31,16 @@ pub fn http_client(shared: &reqwest::Client, pem: &str) -> Result<reqwest::Clien
     if parse_ca(pem)?.is_empty() {
         return Ok(shared.clone());
     }
-    let mut builder = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(15));
-    for cert in reqwest::Certificate::from_pem_bundle(pem.trim().as_bytes()).map_err(|e| format!("The CA certificate could not be read: {e}"))? {
+    let mut builder =
+        reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(15));
+    for cert in reqwest::Certificate::from_pem_bundle(pem.trim().as_bytes())
+        .map_err(|e| format!("The CA certificate could not be read: {e}"))?
+    {
         builder = builder.add_root_certificate(cert);
     }
-    builder.build().map_err(|e| format!("Could not set up TLS with the custom CA: {e}"))
+    builder
+        .build()
+        .map_err(|e| format!("Could not set up TLS with the custom CA: {e}"))
 }
 
 /// A rustls client configuration trusting the system roots plus `pem` (used for LDAP).
@@ -46,7 +55,9 @@ pub fn rustls_config(pem: &str) -> Result<Option<Arc<rustls::ClientConfig>>, Str
         let _ = roots.add(cert);
     }
     for cert in extra {
-        roots.add(cert).map_err(|e| format!("The CA certificate could not be read: {e}"))?;
+        roots
+            .add(cert)
+            .map_err(|e| format!("The CA certificate could not be read: {e}"))?;
     }
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)

@@ -1,8 +1,8 @@
 //! Cards, comments, labels and assignees. Everything renders into the card modal.
-use crate::db::{query, query_as};
 use super::board::REFRESH_CLOSE;
 use super::REFRESH;
 use crate::auth::User;
+use crate::db::{query, query_as};
 use crate::error::{AppError, Res};
 use crate::markdown;
 use crate::ops::{self, Card};
@@ -26,9 +26,18 @@ pub struct CreateForm {
     title: String,
 }
 
-pub async fn create(State(state): State<AppState>, user: User, Path(column_id): Path<i64>, Form(f): Form<CreateForm>) -> Res<Response> {
+pub async fn create(
+    State(state): State<AppState>,
+    user: User,
+    Path(column_id): Path<i64>,
+    Form(f): Form<CreateForm>,
+) -> Res<Response> {
     let column = ops::get_column(&state.db, column_id).await?;
-    require(board_access(&state.db, &user, column.board_id).await?.create_cards)?;
+    require(
+        board_access(&state.db, &user, column.board_id)
+            .await?
+            .create_cards,
+    )?;
     ops::create_card(&state.db, &column, user.id, &f.title, "").await?;
     state.sync.poke(column.board_id);
     Ok(REFRESH.into_response())
@@ -43,7 +52,16 @@ async fn render(state: &AppState, user: &User, card_id: i64) -> Res<Markup> {
     let labels = ops::card_labels(db, card.id).await?;
     let members = ops::project_members(db, access.project_id).await?;
     let assignees = ops::card_assignees(db, card.id).await?;
-    let comments: Vec<(i64, Option<i64>, String, String, Option<String>, Option<String>)> = query_as(
+    // id, author, body, created, edited, author's name.
+    type CommentRow = (
+        i64,
+        Option<i64>,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    );
+    let comments: Vec<CommentRow> = query_as(
         "SELECT m.id, m.user_id, m.body, m.created_at, m.updated_at, u.display_name FROM comments m \
          LEFT JOIN users u ON u.id = m.user_id WHERE m.card_id = ? ORDER BY m.id",
     )
@@ -209,7 +227,12 @@ pub struct UpdateForm {
     description: Option<String>,
 }
 
-pub async fn update(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<UpdateForm>) -> Res<Response> {
+pub async fn update(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<UpdateForm>,
+) -> Res<Response> {
     let (card, access) = ctx(&state, &user, id).await?;
     require(access.can_edit_card(card.created_by, user.id))?;
     ops::update_card(&state.db, id, f.title.as_deref(), f.description.as_deref()).await?;
@@ -224,7 +247,12 @@ pub struct MoveForm {
     position: usize,
 }
 
-pub async fn move_card(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<MoveForm>) -> Res<Response> {
+pub async fn move_card(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<MoveForm>,
+) -> Res<Response> {
     let (card, access) = ctx(&state, &user, id).await?;
     require(access.can_edit_card(card.created_by, user.id))?;
     ops::move_card(&state.db, &card, f.column_id, Some(f.position)).await?;
@@ -232,7 +260,11 @@ pub async fn move_card(State(state): State<AppState>, user: User, Path(id): Path
     Ok(REFRESH.into_response())
 }
 
-pub async fn delete(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn delete(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     let (card, access) = ctx(&state, &user, id).await?;
     require(access.can_edit_card(card.created_by, user.id))?;
     ops::delete_card(&state.db, id).await?;
@@ -240,14 +272,22 @@ pub async fn delete(State(state): State<AppState>, user: User, Path(id): Path<i6
     Ok(REFRESH_CLOSE.into_response())
 }
 
-pub async fn toggle_label(State(state): State<AppState>, user: User, Path((id, label_id)): Path<(i64, i64)>) -> Res<Response> {
+pub async fn toggle_label(
+    State(state): State<AppState>,
+    user: User,
+    Path((id, label_id)): Path<(i64, i64)>,
+) -> Res<Response> {
     let (card, access) = ctx(&state, &user, id).await?;
     require(access.can_edit_card(card.created_by, user.id))?;
     ops::set_card_label(&state.db, &card, label_id, None).await?;
     rerender(&state, &user, id).await
 }
 
-pub async fn toggle_assignee(State(state): State<AppState>, user: User, Path((id, uid)): Path<(i64, i64)>) -> Res<Response> {
+pub async fn toggle_assignee(
+    State(state): State<AppState>,
+    user: User,
+    Path((id, uid)): Path<(i64, i64)>,
+) -> Res<Response> {
     let (card, access) = ctx(&state, &user, id).await?;
     require(access.can_edit_card(card.created_by, user.id))?;
     ops::set_card_assignee(&state.db, &card, access.project_id, uid, None).await?;
@@ -259,7 +299,12 @@ pub struct CommentForm {
     body: String,
 }
 
-pub async fn add_comment(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<CommentForm>) -> Res<Response> {
+pub async fn add_comment(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<CommentForm>,
+) -> Res<Response> {
     let (card, access) = ctx(&state, &user, id).await?;
     require(access.comment)?;
     ops::add_comment(&state.db, card.id, user.id, &f.body).await?;
@@ -276,7 +321,12 @@ async fn comment_ctx(state: &AppState, comment_id: i64) -> Res<(i64, Option<i64>
         .ok_or(AppError::NotFound)
 }
 
-pub async fn edit_comment(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<CommentForm>) -> Res<Response> {
+pub async fn edit_comment(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<CommentForm>,
+) -> Res<Response> {
     let (card_id, author) = comment_ctx(&state, id).await?;
     let (_, access) = ctx(&state, &user, card_id).await?;
     require(author == Some(user.id) && access.comment)?;
@@ -293,11 +343,18 @@ pub async fn edit_comment(State(state): State<AppState>, user: User, Path(id): P
     rerender(&state, &user, card_id).await
 }
 
-pub async fn delete_comment(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn delete_comment(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     let (card_id, author) = comment_ctx(&state, id).await?;
     let (_, access) = ctx(&state, &user, card_id).await?;
     require(access.manage || (author == Some(user.id) && access.participant()))?;
-    query("DELETE FROM comments WHERE id = ?").bind(id).execute(&state.db).await?;
+    query("DELETE FROM comments WHERE id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
     crate::jira::push_soon(&state, card_id);
     rerender(&state, &user, card_id).await
 }

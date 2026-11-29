@@ -23,7 +23,10 @@ use tokio::sync::mpsc;
 pub const POLL_SECONDS: u64 = 60;
 const CYCLE_TIMEOUT: Duration = Duration::from_secs(180);
 
-pub const PROVIDERS: &[(&str, &str)] = &[("github", "GitHub Projects"), ("gitlab", "GitLab issue board")];
+pub const PROVIDERS: &[(&str, &str)] = &[
+    ("github", "GitHub Projects"),
+    ("gitlab", "GitLab issue board"),
+];
 
 pub struct RemoteColumn {
     pub id: String,
@@ -62,11 +65,21 @@ pub trait Remote: Send {
     async fn delete_column(&mut self, id: &str) -> Result<(), String>;
     /// `ids`: every non-fixed column, in the wanted order.
     async fn order_columns(&mut self, ids: &[String]) -> Result<(), String>;
-    async fn create_card(&mut self, title: &str, body: &str, column: &str) -> Result<String, String>;
+    async fn create_card(
+        &mut self,
+        title: &str,
+        body: &str,
+        column: &str,
+    ) -> Result<String, String>;
     async fn update_card(&mut self, id: &str, title: &str, body: &str) -> Result<(), String>;
     async fn move_card(&mut self, id: &str, column: &str) -> Result<(), String>;
     /// Position a card between two neighbours in its column (either may be absent).
-    async fn place_card(&mut self, id: &str, previous: Option<&str>, next: Option<&str>) -> Result<(), String>;
+    async fn place_card(
+        &mut self,
+        id: &str,
+        previous: Option<&str>,
+        next: Option<&str>,
+    ) -> Result<(), String>;
     /// Returns false when the provider could only close / archive the card; it then stays ignored.
     async fn delete_card(&mut self, id: &str) -> Result<bool, String>;
     /// Old -> new column ids, if a column operation caused the provider to re-issue them.
@@ -87,7 +100,17 @@ pub struct Link {
     pub last_sync: Option<String>,
     pub last_error: String,
 }
-crate::row_struct!(Link { board_id, provider, base_url, token, target, user_id, enabled, last_sync, last_error });
+crate::row_struct!(Link {
+    board_id,
+    provider,
+    base_url,
+    token,
+    target,
+    user_id,
+    enabled,
+    last_sync,
+    last_error
+});
 
 pub async fn link(db: &Db, board_id: i64) -> Res<Option<Link>> {
     Ok(query_as(
@@ -102,7 +125,11 @@ pub async fn link(db: &Db, board_id: i64) -> Res<Option<Link>> {
 pub fn describe(link: &Link) -> String {
     let target: serde_json::Value = serde_json::from_str(&link.target).unwrap_or_default();
     match link.provider.as_str() {
-        "github" => format!("GitHub project #{} of {}", target["number"], target["owner"].as_str().unwrap_or("?")),
+        "github" => format!(
+            "GitHub project #{} of {}",
+            target["number"],
+            target["owner"].as_str().unwrap_or("?")
+        ),
         _ => format!(
             "GitLab board “{}” of {}",
             target["board_name"].as_str().unwrap_or("?"),
@@ -120,7 +147,13 @@ fn connect(state: &AppState, link: &Link) -> Result<Box<dyn Remote>, String> {
 }
 
 /// Check the credentials and locate the remote board. Returns the `target` JSON to store.
-pub async fn resolve_target(state: &AppState, provider: &str, base_url: &str, token: &str, form: &HashMap<String, String>) -> Result<String, String> {
+pub async fn resolve_target(
+    state: &AppState,
+    provider: &str,
+    base_url: &str,
+    token: &str,
+    form: &HashMap<String, String>,
+) -> Result<String, String> {
     match provider {
         "github" => github::resolve(&state.http, base_url, token, form).await,
         "gitlab" => gitlab::resolve(&state.http, base_url, token, form).await,
@@ -147,7 +180,12 @@ struct CardPair {
 
 async fn save_card_pair(db: &Db, board_id: i64, p: &CardPair) -> Result<(), String> {
     let e = |e: anyhow::Error| format!("database error: {e:#}");
-    query("DELETE FROM sync_cards WHERE board_id = ? AND remote_id = ?").bind(board_id).bind(&p.remote_id).execute(db).await.map_err(e)?;
+    query("DELETE FROM sync_cards WHERE board_id = ? AND remote_id = ?")
+        .bind(board_id)
+        .bind(&p.remote_id)
+        .execute(db)
+        .await
+        .map_err(e)?;
     query("INSERT INTO sync_cards (board_id, remote_id, card_id, base_title, base_body, base_column, base_pos, ignored) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(board_id)
         .bind(&p.remote_id)
@@ -165,7 +203,12 @@ async fn save_card_pair(db: &Db, board_id: i64, p: &CardPair) -> Result<(), Stri
 
 async fn save_column_pair(db: &Db, board_id: i64, p: &ColumnPair) -> Result<(), String> {
     let e = |e: anyhow::Error| format!("database error: {e:#}");
-    query("DELETE FROM sync_columns WHERE board_id = ? AND remote_id = ?").bind(board_id).bind(&p.remote_id).execute(db).await.map_err(e)?;
+    query("DELETE FROM sync_columns WHERE board_id = ? AND remote_id = ?")
+        .bind(board_id)
+        .bind(&p.remote_id)
+        .execute(db)
+        .await
+        .map_err(e)?;
     query("INSERT INTO sync_columns (board_id, remote_id, column_id, base_name, base_pos) VALUES (?, ?, ?, ?, ?)")
         .bind(board_id)
         .bind(&p.remote_id)
@@ -187,7 +230,10 @@ fn clip_title(title: &str) -> String {
 
 /// The elements of `seq` that are in `keep`, in order.
 fn restrict<'a>(seq: &'a [String], keep: &HashSet<&str>) -> Vec<&'a str> {
-    seq.iter().map(String::as_str).filter(|s| keep.contains(s)).collect()
+    seq.iter()
+        .map(String::as_str)
+        .filter(|s| keep.contains(s))
+        .collect()
 }
 
 #[derive(Default)]
@@ -272,7 +318,11 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
     .collect();
     let first_sync = col_pairs.is_empty();
 
-    let known: Vec<String> = card_pairs.iter().filter(|p| !p.ignored).map(|p| p.remote_id.clone()).collect();
+    let known: Vec<String> = card_pairs
+        .iter()
+        .filter(|p| !p.ignored)
+        .map(|p| p.remote_id.clone())
+        .collect();
     let mut rb = remote.fetch(&known).await?;
 
     // ------------------------------------------------------------------ columns
@@ -294,7 +344,9 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
             }
             (None, Some(i)) if rb.columns[i].fixed => {
                 // A built-in remote column cannot be deleted, so its local twin comes back.
-                p.column_id = ops::create_column(db, board_id, &rb.columns[i].name).await.map_err(ope)?;
+                p.column_id = ops::create_column(db, board_id, &rb.columns[i].name)
+                    .await
+                    .map_err(ope)?;
                 p.base_name = rb.columns[i].name.clone();
                 summary.pulled += 1;
             }
@@ -312,7 +364,12 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
                 let r = &mut rb.columns[i];
                 if r.name != p.base_name {
                     if l.name != r.name {
-                        query("UPDATE columns SET name = ? WHERE id = ?").bind(clip_title(&r.name)).bind(l.id).execute(db).await.map_err(dbe)?;
+                        query("UPDATE columns SET name = ? WHERE id = ?")
+                            .bind(clip_title(&r.name))
+                            .bind(l.id)
+                            .execute(db)
+                            .await
+                            .map_err(dbe)?;
                         summary.pulled += 1;
                     }
                     p.base_name = r.name.clone();
@@ -334,18 +391,27 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
         if col_pairs.iter().any(|p| p.remote_id == r.id) {
             continue;
         }
-        let unpaired = local_cols
-            .iter()
-            .find(|l| l.name.eq_ignore_ascii_case(&r.name) && !col_pairs.iter().any(|p| p.column_id == l.id) && !drop_local_columns.contains(&l.id));
+        let unpaired = local_cols.iter().find(|l| {
+            l.name.eq_ignore_ascii_case(&r.name)
+                && !col_pairs.iter().any(|p| p.column_id == l.id)
+                && !drop_local_columns.contains(&l.id)
+        });
         let column_id = match unpaired {
             Some(l) => l.id,
             None => {
                 summary.pulled += 1;
                 columns_added = true;
-                ops::create_column(db, board_id, &clip_title(&r.name)).await.map_err(ope)?
+                ops::create_column(db, board_id, &clip_title(&r.name))
+                    .await
+                    .map_err(ope)?
             }
         };
-        let pair = ColumnPair { remote_id: r.id.clone(), column_id, base_name: r.name.clone(), base_pos: 0 };
+        let pair = ColumnPair {
+            remote_id: r.id.clone(),
+            column_id,
+            base_name: r.name.clone(),
+            base_pos: 0,
+        };
         save_column_pair(db, board_id, &pair).await?;
         col_pairs.push(pair);
     }
@@ -356,11 +422,21 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
             continue;
         }
         let created = remote.create_column(&l.name).await?;
-        let pair = ColumnPair { remote_id: created.id.clone(), column_id: l.id, base_name: created.name.clone(), base_pos: 0 };
+        let pair = ColumnPair {
+            remote_id: created.id.clone(),
+            column_id: l.id,
+            base_name: created.name.clone(),
+            base_pos: 0,
+        };
         save_column_pair(db, board_id, &pair).await?;
         col_pairs.push(pair);
         // New columns go after the existing ones but before any built-in trailing column (GitLab's Closed).
-        let at = rb.columns.iter().rposition(|c| !c.fixed).map(|i| i + 1).unwrap_or(rb.columns.len());
+        let at = rb
+            .columns
+            .iter()
+            .rposition(|c| !c.fixed)
+            .map(|i| i + 1)
+            .unwrap_or(rb.columns.len());
         rb.columns.insert(at, created);
         columns_added = true;
         summary.pushed += 1;
@@ -370,7 +446,12 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
     let remote_order: Vec<String> = rb.columns.iter().map(|c| c.id.clone()).collect();
     let local_order: Vec<String> = local_cols
         .iter()
-        .filter_map(|l| col_pairs.iter().find(|p| p.column_id == l.id).map(|p| p.remote_id.clone()))
+        .filter_map(|l| {
+            col_pairs
+                .iter()
+                .find(|p| p.column_id == l.id)
+                .map(|p| p.remote_id.clone())
+        })
         .collect();
     let common: HashSet<&str> = base_col_order
         .iter()
@@ -378,15 +459,28 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
         .filter(|id| remote_order.iter().any(|r| r == id) && local_order.iter().any(|l| l == id))
         .collect();
     // A column created on either side this cycle takes its place from the remote board.
-    let apply_remote_order = first_sync || columns_added || restrict(&remote_order, &common) != restrict(&base_col_order, &common);
+    let apply_remote_order = first_sync
+        || columns_added
+        || restrict(&remote_order, &common) != restrict(&base_col_order, &common);
     if apply_remote_order {
         let wanted: Vec<i64> = remote_order
             .iter()
-            .filter_map(|id| col_pairs.iter().find(|p| &p.remote_id == id).map(|p| p.column_id))
+            .filter_map(|id| {
+                col_pairs
+                    .iter()
+                    .find(|p| &p.remote_id == id)
+                    .map(|p| p.column_id)
+            })
             .collect();
-        let current: Vec<i64> = local_cols.iter().map(|c| c.id).filter(|id| wanted.contains(id)).collect();
+        let current: Vec<i64> = local_cols
+            .iter()
+            .map(|c| c.id)
+            .filter(|id| wanted.contains(id))
+            .collect();
         if wanted != current {
-            ops::set_column_order(db, board_id, &wanted).await.map_err(ope)?;
+            ops::set_column_order(db, board_id, &wanted)
+                .await
+                .map_err(ope)?;
             summary.pulled += 1;
         }
     } else if restrict(&local_order, &common) != restrict(&base_col_order, &common) {
@@ -410,7 +504,11 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
                 *id = new.clone();
             }
         };
-        query("DELETE FROM sync_columns WHERE board_id = ?").bind(board_id).execute(db).await.map_err(dbe)?;
+        query("DELETE FROM sync_columns WHERE board_id = ?")
+            .bind(board_id)
+            .execute(db)
+            .await
+            .map_err(dbe)?;
         for p in col_pairs.iter_mut() {
             renew(&mut p.remote_id);
             save_column_pair(db, board_id, p).await?;
@@ -427,8 +525,18 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
         }
     }
 
-    let remote_of_local = |column_id: i64, pairs: &[ColumnPair]| pairs.iter().find(|p| p.column_id == column_id).map(|p| p.remote_id.clone());
-    let local_of_remote = |remote_id: &str, pairs: &[ColumnPair]| pairs.iter().find(|p| p.remote_id == remote_id).map(|p| p.column_id);
+    let remote_of_local = |column_id: i64, pairs: &[ColumnPair]| {
+        pairs
+            .iter()
+            .find(|p| p.column_id == column_id)
+            .map(|p| p.remote_id.clone())
+    };
+    let local_of_remote = |remote_id: &str, pairs: &[ColumnPair]| {
+        pairs
+            .iter()
+            .find(|p| p.remote_id == remote_id)
+            .map(|p| p.column_id)
+    };
 
     // ------------------------------------------------------------------ cards
     let data = ops::load_board(db, board_id).await.map_err(ope)?;
@@ -520,12 +628,15 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
         if card_pairs.iter().any(|p| p.remote_id == r.id) {
             continue;
         }
-        let Some(column_id) = local_of_remote(&r.column, &col_pairs) else { continue };
-        let (position,): (i64,) = query_as("SELECT COALESCE(MAX(position), -1) + 1 FROM cards WHERE column_id = ?")
-            .bind(column_id)
-            .fetch_one(db)
-            .await
-            .map_err(dbe)?;
+        let Some(column_id) = local_of_remote(&r.column, &col_pairs) else {
+            continue;
+        };
+        let (position,): (i64,) =
+            query_as("SELECT COALESCE(MAX(position), -1) + 1 FROM cards WHERE column_id = ?")
+                .bind(column_id)
+                .fetch_one(db)
+                .await
+                .map_err(dbe)?;
         let stamp = now();
         let card_id = query(
             "INSERT INTO cards (board_id, column_id, title, description, created_by, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -561,8 +672,12 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
         if card_pairs.iter().any(|p| p.card_id == l.id) {
             continue;
         }
-        let Some(column) = remote_of_local(l.column_id, &col_pairs) else { continue };
-        let remote_id = remote.create_card(&l.title, &l.description, &column).await?;
+        let Some(column) = remote_of_local(l.column_id, &col_pairs) else {
+            continue;
+        };
+        let remote_id = remote
+            .create_card(&l.title, &l.description, &column)
+            .await?;
         let pair = CardPair {
             remote_id: remote_id.clone(),
             card_id: l.id,
@@ -574,7 +689,12 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
         };
         save_card_pair(db, board_id, &pair).await?;
         card_pairs.push(pair);
-        rb.cards.push(RemoteCard { id: remote_id, title: l.title.clone(), body: l.description.clone(), column });
+        rb.cards.push(RemoteCard {
+            id: remote_id,
+            title: l.title.clone(),
+            body: l.description.clone(),
+            column,
+        });
         summary.pushed += 1;
     }
 
@@ -598,13 +718,25 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
         let remote_seq: Vec<String> = rb
             .cards
             .iter()
-            .filter(|c| c.column == col.remote_id && card_pairs.iter().any(|p| p.remote_id == c.id && !p.ignored))
+            .filter(|c| {
+                c.column == col.remote_id
+                    && card_pairs.iter().any(|p| p.remote_id == c.id && !p.ignored)
+            })
             .map(|c| c.id.clone())
             .collect();
-        let local_cards: Vec<&ops::Card> = data.cards.iter().filter(|c| c.column_id == col.column_id).collect();
+        let local_cards: Vec<&ops::Card> = data
+            .cards
+            .iter()
+            .filter(|c| c.column_id == col.column_id)
+            .collect();
         let local_seq: Vec<String> = local_cards
             .iter()
-            .filter_map(|c| card_pairs.iter().find(|p| p.card_id == c.id && !p.ignored).map(|p| p.remote_id.clone()))
+            .filter_map(|c| {
+                card_pairs
+                    .iter()
+                    .find(|p| p.card_id == c.id && !p.ignored)
+                    .map(|p| p.remote_id.clone())
+            })
             .collect();
         let base_seq: Vec<String> = card_pairs
             .iter()
@@ -620,13 +752,29 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
             // Reordered remotely: follow the remote order here (cards only known locally keep their place at the end).
             let mut wanted: Vec<i64> = remote_seq
                 .iter()
-                .filter_map(|id| card_pairs.iter().find(|p| &p.remote_id == id).map(|p| p.card_id))
+                .filter_map(|id| {
+                    card_pairs
+                        .iter()
+                        .find(|p| &p.remote_id == id)
+                        .map(|p| p.card_id)
+                })
                 .collect();
-            wanted.extend(local_cards.iter().map(|c| c.id).filter(|id| !wanted.contains(id)).collect::<Vec<_>>());
+            wanted.extend(
+                local_cards
+                    .iter()
+                    .map(|c| c.id)
+                    .filter(|id| !wanted.contains(id))
+                    .collect::<Vec<_>>(),
+            );
             let current: Vec<i64> = local_cards.iter().map(|c| c.id).collect();
             if wanted != current {
                 for (i, id) in wanted.iter().enumerate() {
-                    query("UPDATE cards SET position = ? WHERE id = ?").bind(i).bind(id).execute(db).await.map_err(dbe)?;
+                    query("UPDATE cards SET position = ? WHERE id = ?")
+                        .bind(i)
+                        .bind(id)
+                        .execute(db)
+                        .await
+                        .map_err(dbe)?;
                 }
                 summary.pulled += 1;
             }
@@ -640,9 +788,15 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
                 }
                 sim.retain(|x| x != id);
                 let at = i.min(sim.len());
-                let previous = if at > 0 { sim.get(at - 1).cloned() } else { None };
+                let previous = if at > 0 {
+                    sim.get(at - 1).cloned()
+                } else {
+                    None
+                };
                 let next = sim.get(at).cloned();
-                remote.place_card(id, previous.as_deref(), next.as_deref()).await?;
+                remote
+                    .place_card(id, previous.as_deref(), next.as_deref())
+                    .await?;
                 sim.insert(at, id.clone());
                 moved = true;
             }
@@ -655,12 +809,23 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
     // ------------------------------------------------------------------ record the new base
     let data = ops::load_board(db, board_id).await.map_err(ope)?;
     let local_cols = ops::columns(db, board_id).await.map_err(ope)?;
-    query("DELETE FROM sync_columns WHERE board_id = ?").bind(board_id).execute(db).await.map_err(dbe)?;
+    query("DELETE FROM sync_columns WHERE board_id = ?")
+        .bind(board_id)
+        .execute(db)
+        .await
+        .map_err(dbe)?;
     for p in col_pairs.iter_mut() {
-        p.base_pos = local_cols.iter().position(|c| c.id == p.column_id).unwrap_or(usize::MAX >> 1) as i64;
+        p.base_pos = local_cols
+            .iter()
+            .position(|c| c.id == p.column_id)
+            .unwrap_or(usize::MAX >> 1) as i64;
         save_column_pair(db, board_id, p).await?;
     }
-    query("DELETE FROM sync_cards WHERE board_id = ?").bind(board_id).execute(db).await.map_err(dbe)?;
+    query("DELETE FROM sync_cards WHERE board_id = ?")
+        .bind(board_id)
+        .execute(db)
+        .await
+        .map_err(dbe)?;
     for p in card_pairs.iter_mut() {
         if let Some(pos) = data.cards.iter().position(|c| c.id == p.card_id) {
             p.base_pos = pos as i64;
@@ -675,7 +840,10 @@ async fn cycle(state: &AppState, link: &Link) -> Result<Summary, String> {
 
 /// Handle used by request handlers to ask for a prompt sync after a local change.
 #[derive(Clone)]
-pub struct SyncHandle(mpsc::UnboundedSender<i64>, std::sync::Arc<tokio::sync::Mutex<()>>);
+pub struct SyncHandle(
+    mpsc::UnboundedSender<i64>,
+    std::sync::Arc<tokio::sync::Mutex<()>>,
+);
 
 impl SyncHandle {
     pub fn poke(&self, board_id: i64) {

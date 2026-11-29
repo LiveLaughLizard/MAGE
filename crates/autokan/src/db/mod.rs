@@ -190,9 +190,14 @@ impl Cells {
     pub fn new(row: Row) -> Self {
         Cells(row.into_iter(), 0)
     }
+    // Named for reading a row's next cell; every query reads rows this way.
+    #[allow(clippy::should_implement_trait)]
     pub fn next<T: FromCell>(&mut self) -> anyhow::Result<T> {
         self.1 += 1;
-        let cell = self.0.next().ok_or_else(|| anyhow!("row has no column {}", self.1))?;
+        let cell = self
+            .0
+            .next()
+            .ok_or_else(|| anyhow!("row has no column {}", self.1))?;
         T::from_cell(cell).with_context(|| format!("column {}", self.1))
     }
 }
@@ -280,7 +285,10 @@ pub struct Query {
 }
 
 pub fn query(sql: &str) -> Query {
-    Query { sql: sql.to_string(), params: Vec::new() }
+    Query {
+        sql: sql.to_string(),
+        params: Vec::new(),
+    }
 }
 
 impl Query {
@@ -289,11 +297,15 @@ impl Query {
         self
     }
     pub async fn execute<C: Conn + ?Sized>(self, conn: &C) -> anyhow::Result<u64> {
-        conn.execute(&self.sql, &self.params).await.with_context(|| format!("statement failed: {}", self.sql))
+        conn.execute(&self.sql, &self.params)
+            .await
+            .with_context(|| format!("statement failed: {}", self.sql))
     }
     /// For INSERTs into tables with a generated `id`.
     pub async fn insert<C: Conn + ?Sized>(self, conn: &C) -> anyhow::Result<i64> {
-        conn.insert(&self.sql, &self.params).await.with_context(|| format!("insert failed: {}", self.sql))
+        conn.insert(&self.sql, &self.params)
+            .await
+            .with_context(|| format!("insert failed: {}", self.sql))
     }
 }
 
@@ -304,7 +316,10 @@ pub struct QueryAs<T> {
 }
 
 pub fn query_as<T: FromRow>(sql: &str) -> QueryAs<T> {
-    QueryAs { inner: query(sql), row: PhantomData }
+    QueryAs {
+        inner: query(sql),
+        row: PhantomData,
+    }
 }
 
 impl<T: FromRow> QueryAs<T> {
@@ -314,7 +329,10 @@ impl<T: FromRow> QueryAs<T> {
     }
     pub async fn fetch_all<C: Conn + ?Sized>(self, conn: &C) -> anyhow::Result<Vec<T>> {
         let sql = self.inner.sql;
-        let rows = conn.fetch(&sql, &self.inner.params).await.with_context(|| format!("query failed: {sql}"))?;
+        let rows = conn
+            .fetch(&sql, &self.inner.params)
+            .await
+            .with_context(|| format!("query failed: {sql}"))?;
         rows.into_iter()
             .map(T::from_row)
             .collect::<anyhow::Result<Vec<T>>>()
@@ -324,14 +342,24 @@ impl<T: FromRow> QueryAs<T> {
         Ok(self.fetch_all(conn).await?.into_iter().next())
     }
     pub async fn fetch_one<C: Conn + ?Sized>(self, conn: &C) -> anyhow::Result<T> {
-        self.fetch_optional(conn).await?.ok_or_else(|| anyhow!("query returned no rows"))
+        self.fetch_optional(conn)
+            .await?
+            .ok_or_else(|| anyhow!("query returned no rows"))
     }
 }
 
 /// Current UTC time as `YYYY-MM-DD HH:MM:SS`, the format every timestamp column stores.
 pub fn now() -> String {
     let t = time::OffsetDateTime::now_utc();
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.year(), t.month() as u8, t.day(), t.hour(), t.minute(), t.second())
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        t.year(),
+        t.month() as u8,
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    )
 }
 
 /// Seconds since the Unix epoch.
@@ -352,11 +380,21 @@ pub async fn connect(url: &str) -> anyhow::Result<Db> {
         "postgres" | "postgresql" => Arc::new(sqlx_backends::PostgresDb::connect(url).await?),
         "mysql" | "mariadb" => Arc::new(sqlx_backends::MysqlDb::connect(url).await?),
         "mssql" | "sqlserver" => Arc::new(mssql::MssqlDb::connect(url).await?),
-        other => anyhow::bail!("unsupported database URL scheme '{other}' (use sqlite, postgres, mysql or mssql)"),
+        other => anyhow::bail!(
+            "unsupported database URL scheme '{other}' (use sqlite, postgres, mysql or mssql)"
+        ),
     };
-    schema::migrate(&db).await.context("could not prepare the database schema")?;
-    query("DELETE FROM sessions WHERE expires_at < ?").bind(epoch()).execute(&db).await?;
-    query("DELETE FROM oidc_states WHERE expires_at < ?").bind(epoch()).execute(&db).await?;
+    schema::migrate(&db)
+        .await
+        .context("could not prepare the database schema")?;
+    query("DELETE FROM sessions WHERE expires_at < ?")
+        .bind(epoch())
+        .execute(&db)
+        .await?;
+    query("DELETE FROM oidc_states WHERE expires_at < ?")
+        .bind(epoch())
+        .execute(&db)
+        .await?;
     Ok(db)
 }
 
@@ -367,18 +405,30 @@ pub async fn get_setting<T: DeserializeOwned + Default>(db: &Db, key: &str) -> T
         .await
         .ok()
         .flatten();
-    row.and_then(|(v,)| serde_json::from_str(&v).ok()).unwrap_or_default()
+    row.and_then(|(v,)| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
 }
 
 pub async fn set_setting<T: Serialize>(db: &Db, key: &str, value: &T) -> anyhow::Result<()> {
     let json = serde_json::to_string(value)?;
     // Look first rather than trusting the affected-row count, which some servers report as 0
     // when the new value equals the old one.
-    let exists: Option<(String,)> = query_as("SELECT skey FROM settings WHERE skey = ?").bind(key).fetch_optional(db).await?;
+    let exists: Option<(String,)> = query_as("SELECT skey FROM settings WHERE skey = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await?;
     if exists.is_some() {
-        query("UPDATE settings SET svalue = ? WHERE skey = ?").bind(&json).bind(key).execute(db).await?;
+        query("UPDATE settings SET svalue = ? WHERE skey = ?")
+            .bind(&json)
+            .bind(key)
+            .execute(db)
+            .await?;
     } else {
-        query("INSERT INTO settings (skey, svalue) VALUES (?, ?)").bind(key).bind(&json).execute(db).await?;
+        query("INSERT INTO settings (skey, svalue) VALUES (?, ?)")
+            .bind(key)
+            .bind(&json)
+            .execute(db)
+            .await?;
     }
     Ok(())
 }

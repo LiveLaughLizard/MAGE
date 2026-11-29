@@ -33,6 +33,8 @@ mod headless;
 mod hg;
 mod highlight;
 mod hooks;
+#[cfg(feature = "kanban")]
+mod kanban;
 mod learn;
 mod logging;
 mod lsp;
@@ -122,6 +124,12 @@ enum Mode {
     },
     Sessions {
         common: Common,
+    },
+    #[cfg(feature = "kanban")]
+    Kanban {
+        args: Vec<String>,
+        bind: Option<String>,
+        public_url: Option<String>,
     },
     #[cfg(feature = "web-ui")]
     Serve {
@@ -251,6 +259,8 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
     let providers_mode = mode.clone();
     let skills_mode = mode.clone();
     let sessions_mode = mode.clone();
+    #[cfg(feature = "kanban")]
+    let kanban_mode = mode.clone();
     #[cfg(feature = "web-ui")]
     let serve_mode = mode.clone();
     let schedule_mode = mode.clone();
@@ -671,6 +681,25 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                             host: ctx.flag("host").cloned().unwrap_or_else(|| "127.0.0.1".into()),
                             port,
                             tls,
+                        },
+                    );
+                    Ok(())
+                })
+                .build(),
+            #[cfg(feature = "kanban")]
+            CommandBuilder::new("kanban")
+                .short("Autokan, the kanban: `crack kanban serve` shares the boards (web and crack clients), `reset-breakglass`, `healthcheck`")
+                .flags(vec![
+                    Flag::string("bind").usage("Address to listen on (default 127.0.0.1:3000, or AUTOKAN_BIND)"),
+                    Flag::string("public-url").usage("The address people use (default http://localhost:3000, or AUTOKAN_PUBLIC_URL)"),
+                ])
+                .run(move |ctx| {
+                    set(
+                        &kanban_mode,
+                        Mode::Kanban {
+                            args: ctx.args().to_vec(),
+                            bind: ctx.flag("bind").cloned(),
+                            public_url: ctx.flag("public-url").cloned(),
                         },
                     );
                     Ok(())
@@ -1350,6 +1379,46 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                 server.stop();
                 anyhow::Ok(())
             })?;
+            Ok(0)
+        }
+        #[cfg(feature = "kanban")]
+        Mode::Kanban {
+            args,
+            bind,
+            public_url,
+        } => {
+            let mut cfg = kanban::config();
+            if let Some(bind) = bind {
+                cfg.bind = bind;
+            }
+            if let Some(url) = public_url {
+                cfg.public_url = url.trim_end_matches('/').to_owned();
+            }
+            match args.first().map(String::as_str) {
+                Some("serve") | None => runtime::block_on(async move {
+                    let state = autokan::start(cfg).await?;
+                    tokio::select! {
+                        served = autokan::serve(state) => served,
+                        _ = tokio::signal::ctrl_c() => Ok(()),
+                    }
+                })?,
+                Some("reset-breakglass") => {
+                    let (user, password) = runtime::block_on(autokan::reset_breakglass(&cfg))?;
+                    println!(
+                        "Break glass account reset.\n  username: {user}\n  password: {password}"
+                    );
+                }
+                Some("healthcheck") => {
+                    return Ok(if runtime::block_on(autokan::healthcheck(&cfg)) {
+                        0
+                    } else {
+                        1
+                    });
+                }
+                Some(other) => anyhow::bail!(
+                    "crack kanban {other}: use serve, reset-breakglass or healthcheck"
+                ),
+            }
             Ok(0)
         }
         Mode::Sessions { common } => {

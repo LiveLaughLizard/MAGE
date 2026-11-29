@@ -32,7 +32,11 @@ impl SamlConfig {
         AVAILABLE && self.enabled && !self.idp_metadata.trim().is_empty()
     }
     pub fn groups_attribute(&self) -> &str {
-        if self.attr_groups.trim().is_empty() { "groups" } else { self.attr_groups.trim() }
+        if self.attr_groups.trim().is_empty() {
+            "groups"
+        } else {
+            self.attr_groups.trim()
+        }
     }
 }
 
@@ -49,14 +53,23 @@ pub fn metadata_url(state: &AppState) -> String {
 }
 
 pub fn entity_id(state: &AppState, cfg: &SamlConfig) -> String {
-    if cfg.entity_id.trim().is_empty() { metadata_url(state) } else { cfg.entity_id.trim().to_string() }
+    if cfg.entity_id.trim().is_empty() {
+        metadata_url(state)
+    } else {
+        cfg.entity_id.trim().to_string()
+    }
 }
 
 /// This service provider's metadata document, for registering Autokan with the identity provider.
 /// It advertises exactly what is implemented: one HTTP-POST assertion consumer service, unsigned
 /// requests, signed assertions required, and no single logout.
 pub fn sp_metadata(state: &AppState, cfg: &SamlConfig) -> String {
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\"{}\">\n  \
@@ -129,16 +142,24 @@ mod provider {
         let sp = service_provider(state, cfg)?;
         sp.sso_binding_location(REDIRECT_BINDING)
             .map(|_| ())
-            .ok_or_else(|| "The IdP metadata has no HTTP-Redirect SingleSignOnService endpoint".to_string())
+            .ok_or_else(|| {
+                "The IdP metadata has no HTTP-Redirect SingleSignOnService endpoint".to_string()
+            })
     }
 
     /// Build an AuthnRequest. Returns (request id, URL to send the browser to).
-    pub fn authn_request(state: &AppState, cfg: &SamlConfig, relay_state: &str) -> Result<(String, String), String> {
+    pub fn authn_request(
+        state: &AppState,
+        cfg: &SamlConfig,
+        relay_state: &str,
+    ) -> Result<(String, String), String> {
         let sp = service_provider(state, cfg)?;
         let sso = sp
             .sso_binding_location(REDIRECT_BINDING)
             .ok_or("The IdP metadata has no HTTP-Redirect SingleSignOnService endpoint")?;
-        let mut request = sp.make_authentication_request(&sso).map_err(|e| format!("Could not build the SAML request: {e}"))?;
+        let mut request = sp
+            .make_authentication_request(&sso)
+            .map_err(|e| format!("Could not build the SAML request: {e}"))?;
         // The response is matched to this id, so it must be unguessable.
         request.id = format!("id-{}", crate::auth::random_token(20));
         let url = request
@@ -149,7 +170,12 @@ mod provider {
     }
 
     /// Validate a base64 SAMLResponse that must answer `request_id`.
-    pub fn consume(state: &AppState, cfg: &SamlConfig, response: &str, request_id: &str) -> Result<SamlUser, String> {
+    pub fn consume(
+        state: &AppState,
+        cfg: &SamlConfig,
+        response: &str,
+        request_id: &str,
+    ) -> Result<SamlUser, String> {
         let sp = service_provider(state, cfg)?;
         let assertion = sp
             .parse_base64_response(response.trim(), Some(&[request_id]))
@@ -171,35 +197,47 @@ mod provider {
                 .iter()
                 .flatten()
                 .flat_map(|s| s.attributes.iter())
-                .filter(|a| a.name.as_deref() == Some(wanted) || a.friendly_name.as_deref() == Some(wanted))
+                .filter(|a| {
+                    a.name.as_deref() == Some(wanted) || a.friendly_name.as_deref() == Some(wanted)
+                })
                 .flat_map(|a| a.values.iter().filter_map(|v| v.value.clone()))
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
                 .collect()
         };
-        let username = values(&cfg.attr_username).into_iter().next().unwrap_or_else(|| name_id.clone());
+        let username = values(&cfg.attr_username)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| name_id.clone());
         Ok(SamlUser {
             idp: sp.idp_metadata.entity_id.clone().unwrap_or_default(),
-            display_name: values(&cfg.attr_display).into_iter().next().unwrap_or_else(|| username.clone()),
+            display_name: values(&cfg.attr_display)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| username.clone()),
             email: values(&cfg.attr_email).into_iter().next(),
             groups: values(cfg.groups_attribute()),
             username,
             name_id,
         })
     }
-
 }
 
 #[cfg(not(feature = "saml"))]
 mod provider {
     use super::*;
     pub const AVAILABLE: bool = false;
-    const MISSING: &str = "This build of Autokan does not include SAML support (rebuild with the `saml` feature)";
+    const MISSING: &str =
+        "This build of Autokan does not include SAML support (rebuild with the `saml` feature)";
 
     pub fn validate(_: &AppState, _: &SamlConfig) -> Result<(), String> {
         Err(MISSING.into())
     }
-    pub fn authn_request(_: &AppState, _: &SamlConfig, _: &str) -> Result<(String, String), String> {
+    pub fn authn_request(
+        _: &AppState,
+        _: &SamlConfig,
+        _: &str,
+    ) -> Result<(String, String), String> {
         Err(MISSING.into())
     }
     pub fn consume(_: &AppState, _: &SamlConfig, _: &str, _: &str) -> Result<SamlUser, String> {

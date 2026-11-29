@@ -1,11 +1,11 @@
 //! Home, teams and projects.
-use crate::db::{query, query_as};
 use super::{redirect, user_options};
 use crate::auth::User;
+use crate::db::{query, query_as};
 use crate::error::{bad, AppError, Res};
+use crate::llm;
 use crate::ops::{unique_name, Named};
 use crate::perm::{project_access, require, team_access};
-use crate::llm;
 use crate::views::{crumbs, icon, kind_tag, page, panel, target_select};
 use crate::AppState;
 use axum::extract::{Path, State};
@@ -23,21 +23,26 @@ pub struct NameForm {
 
 pub async fn home(State(state): State<AppState>, user: User) -> Res<Markup> {
     let teams: Vec<(i64, String)> = if user.has("teams.manage") {
-        query_as("SELECT id, name FROM teams ORDER BY name").fetch_all(&state.db).await?
+        query_as("SELECT id, name FROM teams ORDER BY name")
+            .fetch_all(&state.db)
+            .await?
     } else {
         query_as("SELECT t.id, t.name FROM teams t JOIN team_members m ON m.team_id = t.id WHERE m.user_id = ? ORDER BY t.name")
             .bind(user.id)
             .fetch_all(&state.db)
             .await?
     };
-    let project_counts: Vec<(i64, i64)> = query_as("SELECT team_id, COUNT(*) FROM projects GROUP BY team_id")
-        .fetch_all(&state.db)
-        .await?;
+    let project_counts: Vec<(i64, i64)> =
+        query_as("SELECT team_id, COUNT(*) FROM projects GROUP BY team_id")
+            .fetch_all(&state.db)
+            .await?;
     let board_counts: Vec<(i64, i64)> =
         query_as("SELECT p.team_id, COUNT(*) FROM boards b JOIN projects p ON p.id = b.project_id GROUP BY p.team_id")
             .fetch_all(&state.db)
             .await?;
-    let count = |rows: &[(i64, i64)], team: i64| rows.iter().find(|r| r.0 == team).map(|r| r.1).unwrap_or(0);
+    let count = |rows: &[(i64, i64)], team: i64| {
+        rows.iter().find(|r| r.0 == team).map(|r| r.1).unwrap_or(0)
+    };
     Ok(page(
         Some(&user),
         "Teams",
@@ -99,7 +104,11 @@ pub async fn home(State(state): State<AppState>, user: User) -> Res<Markup> {
     ))
 }
 
-pub async fn create_team(State(state): State<AppState>, user: User, Form(f): Form<NameForm>) -> Res<Response> {
+pub async fn create_team(
+    State(state): State<AppState>,
+    user: User,
+    Form(f): Form<NameForm>,
+) -> Res<Response> {
     require(user.has("teams.create"))?;
     let id = query("INSERT INTO teams (name, created_at) VALUES (?, ?)")
         .bind(unique_name(&state.db, Named::Team, &f.name, None).await?)
@@ -117,13 +126,21 @@ pub async fn create_team(State(state): State<AppState>, user: User, Form(f): For
     Ok(redirect(format!("/teams/{id}")))
 }
 
-pub async fn team_page(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Markup> {
+pub async fn team_page(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Markup> {
     let access = team_access(&state.db, &user, id).await?;
-    let (name,): (String,) = query_as("SELECT name FROM teams WHERE id = ?").bind(id).fetch_one(&state.db).await?;
-    let projects: Vec<(i64, String, String)> = query_as("SELECT id, name, description FROM projects WHERE team_id = ? ORDER BY name")
+    let (name,): (String,) = query_as("SELECT name FROM teams WHERE id = ?")
         .bind(id)
-        .fetch_all(&state.db)
+        .fetch_one(&state.db)
         .await?;
+    let projects: Vec<(i64, String, String)> =
+        query_as("SELECT id, name, description FROM projects WHERE team_id = ? ORDER BY name")
+            .bind(id)
+            .fetch_all(&state.db)
+            .await?;
     let boards: Vec<(i64, i64, String, i64)> = query_as(
         "SELECT b.id, b.project_id, b.name, (SELECT COUNT(*) FROM cards c WHERE c.board_id = b.id) FROM boards b \
          JOIN projects p ON p.id = b.project_id WHERE p.team_id = ? ORDER BY b.name",
@@ -263,7 +280,12 @@ pub async fn team_page(State(state): State<AppState>, user: User, Path(id): Path
     ))
 }
 
-pub async fn rename_team(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<NameForm>) -> Res<Response> {
+pub async fn rename_team(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<NameForm>,
+) -> Res<Response> {
     require(team_access(&state.db, &user, id).await?.admin)?;
     query("UPDATE teams SET name = ? WHERE id = ?")
         .bind(unique_name(&state.db, Named::Team, &f.name, Some(id)).await?)
@@ -273,7 +295,11 @@ pub async fn rename_team(State(state): State<AppState>, user: User, Path(id): Pa
     Ok(redirect(format!("/teams/{id}")))
 }
 
-pub async fn delete_team(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn delete_team(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     require(team_access(&state.db, &user, id).await?.admin)?;
     crate::ops::delete_team(&state.db, id).await?;
     Ok(redirect("/"))
@@ -296,11 +322,12 @@ pub async fn set_team_member(
         return Err(bad("Unknown team role"));
     }
     // Update-or-insert without vendor upsert syntax.
-    let existing: Option<(i64,)> = query_as("SELECT user_id FROM team_members WHERE team_id = ? AND user_id = ?")
-        .bind(id)
-        .bind(f.user_id)
-        .fetch_optional(&state.db)
-        .await?;
+    let existing: Option<(i64,)> =
+        query_as("SELECT user_id FROM team_members WHERE team_id = ? AND user_id = ?")
+            .bind(id)
+            .bind(f.user_id)
+            .fetch_optional(&state.db)
+            .await?;
     if existing.is_some() {
         query("UPDATE team_members SET role = ? WHERE team_id = ? AND user_id = ?")
             .bind(&f.role)
@@ -319,7 +346,11 @@ pub async fn set_team_member(
     Ok(redirect(format!("/teams/{id}")))
 }
 
-pub async fn remove_team_member(State(state): State<AppState>, user: User, Path((id, uid)): Path<(i64, i64)>) -> Res<Response> {
+pub async fn remove_team_member(
+    State(state): State<AppState>,
+    user: User,
+    Path((id, uid)): Path<(i64, i64)>,
+) -> Res<Response> {
     require(team_access(&state.db, &user, id).await?.admin)?;
     query("DELETE FROM project_members WHERE user_id = ? AND project_id IN (SELECT id FROM projects WHERE team_id = ?)")
         .bind(uid)
@@ -334,7 +365,12 @@ pub async fn remove_team_member(State(state): State<AppState>, user: User, Path(
     Ok(redirect(format!("/teams/{id}")))
 }
 
-pub async fn create_project(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<NameForm>) -> Res<Response> {
+pub async fn create_project(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<NameForm>,
+) -> Res<Response> {
     require(team_access(&state.db, &user, id).await?.admin)?;
     let pid = query("INSERT INTO projects (team_id, name, created_at) VALUES (?, ?, ?)")
         .bind(id)
@@ -346,11 +382,23 @@ pub async fn create_project(State(state): State<AppState>, user: User, Path(id):
 }
 
 const PROJECT_PERMS: &[(&str, &str, &str)] = &[
-    ("manage", "Manage", "Create, edit, delete and re-order boards and columns; manage labels and agent settings"),
+    (
+        "manage",
+        "Manage",
+        "Create, edit, delete and re-order boards and columns; manage labels and agent settings",
+    ),
     ("create_cards", "Create cards", "Add new cards"),
     ("comment", "Comment", "Comment on any card"),
-    ("edit_own", "Edit own cards", "Edit, move and delete cards they created"),
-    ("edit_all", "Edit all cards", "Edit, move and delete any card"),
+    (
+        "edit_own",
+        "Edit own cards",
+        "Edit, move and delete cards they created",
+    ),
+    (
+        "edit_all",
+        "Edit all cards",
+        "Edit, move and delete any card",
+    ),
 ];
 
 pub async fn project_page(
@@ -361,10 +409,11 @@ pub async fn project_page(
 ) -> Res<Markup> {
     let access = project_access(&state.db, &user, id).await?;
     let jira_panel = super::jira::settings_panel(&state, id, access.team_admin).await?;
-    let (agent_service_id, agent_model): (Option<i64>, String) = query_as("SELECT agent_service_id, agent_model FROM projects WHERE id = ?")
-        .bind(id)
-        .fetch_one(&state.db)
-        .await?;
+    let (agent_service_id, agent_model): (Option<i64>, String) =
+        query_as("SELECT agent_service_id, agent_model FROM projects WHERE id = ?")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
     let services = llm::services(&state.db).await?;
     let effective = llm::resolve(&state.db, id, None).await;
     let platform: llm::AgentDefaults = crate::db::get_setting(&state.db, "agent").await;
@@ -383,7 +432,9 @@ pub async fn project_page(
     .bind(id)
     .fetch_all(&state.db)
     .await?;
-    let members: Vec<(i64, String, String, bool, bool, bool, bool, bool)> = query_as(
+    // id, username, name, and the five project switches.
+    type MemberRow = (i64, String, String, bool, bool, bool, bool, bool);
+    let members: Vec<MemberRow> = query_as(
         "SELECT u.id, u.username, u.display_name, pm.can_manage, pm.can_create_cards, pm.can_comment, pm.can_edit_own, pm.can_edit_all \
          FROM project_members pm JOIN users u ON u.id = pm.user_id WHERE pm.project_id = ? ORDER BY u.display_name",
     )
@@ -538,11 +589,26 @@ pub async fn project_page(
     ))
 }
 
-pub async fn update_project(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<NameForm>) -> Res<Response> {
+pub async fn update_project(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<NameForm>,
+) -> Res<Response> {
     let access = project_access(&state.db, &user, id).await?;
     require(access.team_admin)?;
     query("UPDATE projects SET name = ?, description = ? WHERE id = ?")
-        .bind(unique_name(&state.db, Named::Project { team_id: access.team_id }, &f.name, Some(id)).await?)
+        .bind(
+            unique_name(
+                &state.db,
+                Named::Project {
+                    team_id: access.team_id,
+                },
+                &f.name,
+                Some(id),
+            )
+            .await?,
+        )
         .bind(f.description.trim())
         .bind(id)
         .execute(&state.db)
@@ -550,21 +616,30 @@ pub async fn update_project(State(state): State<AppState>, user: User, Path(id):
     Ok(redirect(format!("/projects/{id}")))
 }
 
-pub async fn delete_project(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn delete_project(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     let access = project_access(&state.db, &user, id).await?;
     require(access.team_admin)?;
     crate::ops::delete_project(&state.db, id).await?;
     Ok(redirect(format!("/teams/{}", access.team_id)))
 }
 
-pub async fn join_project(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn join_project(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     // project_access already guarantees the user is on the team (or administers it).
     project_access(&state.db, &user, id).await?;
-    let joined: Option<(i64,)> = query_as("SELECT user_id FROM project_members WHERE project_id = ? AND user_id = ?")
-        .bind(id)
-        .bind(user.id)
-        .fetch_optional(&state.db)
-        .await?;
+    let joined: Option<(i64,)> =
+        query_as("SELECT user_id FROM project_members WHERE project_id = ? AND user_id = ?")
+            .bind(id)
+            .bind(user.id)
+            .fetch_optional(&state.db)
+            .await?;
     if joined.is_none() {
         query("INSERT INTO project_members (project_id, user_id) VALUES (?, ?)")
             .bind(id)
@@ -575,7 +650,11 @@ pub async fn join_project(State(state): State<AppState>, user: User, Path(id): P
     Ok(redirect(format!("/projects/{id}")))
 }
 
-pub async fn leave_project(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn leave_project(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     project_access(&state.db, &user, id).await?;
     query("DELETE FROM project_members WHERE project_id = ? AND user_id = ?")
         .bind(id)
@@ -603,20 +682,30 @@ pub async fn set_project_member(
 ) -> Res<Response> {
     let access = project_access(&state.db, &user, id).await?;
     require(access.team_admin)?;
-    let on_team: Option<(i64,)> = query_as("SELECT 1 FROM team_members WHERE team_id = ? AND user_id = ?")
-        .bind(access.team_id)
-        .bind(f.user_id)
-        .fetch_optional(&state.db)
-        .await?;
+    let on_team: Option<(i64,)> =
+        query_as("SELECT 1 FROM team_members WHERE team_id = ? AND user_id = ?")
+            .bind(access.team_id)
+            .bind(f.user_id)
+            .fetch_optional(&state.db)
+            .await?;
     if on_team.is_none() {
-        return Err(AppError::Bad("That user is not a member of this team".into()));
+        return Err(AppError::Bad(
+            "That user is not a member of this team".into(),
+        ));
     }
-    let flags = [f.manage.is_some(), f.create_cards.is_some(), f.comment.is_some(), f.edit_own.is_some(), f.edit_all.is_some()];
-    let existing: Option<(i64,)> = query_as("SELECT user_id FROM project_members WHERE project_id = ? AND user_id = ?")
-        .bind(id)
-        .bind(f.user_id)
-        .fetch_optional(&state.db)
-        .await?;
+    let flags = [
+        f.manage.is_some(),
+        f.create_cards.is_some(),
+        f.comment.is_some(),
+        f.edit_own.is_some(),
+        f.edit_all.is_some(),
+    ];
+    let existing: Option<(i64,)> =
+        query_as("SELECT user_id FROM project_members WHERE project_id = ? AND user_id = ?")
+            .bind(id)
+            .bind(f.user_id)
+            .fetch_optional(&state.db)
+            .await?;
     let sql = if existing.is_some() {
         "UPDATE project_members SET can_manage = ?, can_create_cards = ?, can_comment = ?, can_edit_own = ?, can_edit_all = ? \
          WHERE project_id = ? AND user_id = ?"
@@ -628,11 +717,19 @@ pub async fn set_project_member(
     for flag in flags {
         statement = statement.bind(flag);
     }
-    statement.bind(id).bind(f.user_id).execute(&state.db).await?;
+    statement
+        .bind(id)
+        .bind(f.user_id)
+        .execute(&state.db)
+        .await?;
     Ok(redirect(format!("/projects/{id}")))
 }
 
-pub async fn remove_project_member(State(state): State<AppState>, user: User, Path((id, uid)): Path<(i64, i64)>) -> Res<Response> {
+pub async fn remove_project_member(
+    State(state): State<AppState>,
+    user: User,
+    Path((id, uid)): Path<(i64, i64)>,
+) -> Res<Response> {
     require(project_access(&state.db, &user, id).await?.team_admin)?;
     query("DELETE FROM project_members WHERE project_id = ? AND user_id = ?")
         .bind(id)

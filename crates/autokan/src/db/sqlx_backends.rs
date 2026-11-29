@@ -9,7 +9,10 @@ use tokio::sync::Mutex;
 macro_rules! run {
     ($db:ident, $dialect:expr, $returning:expr, $last_id:expr; $exec:expr, execute, $sql:expr, $params:expr) => {{
         let sql = $dialect.placeholders($sql);
-        Ok($db::bind(&sql, $params).execute($exec).await?.rows_affected())
+        Ok($db::bind(&sql, $params)
+            .execute($exec)
+            .await?
+            .rows_affected())
     }};
     ($db:ident, $dialect:expr, $returning:expr, $last_id:expr; $exec:expr, insert, $sql:expr, $params:expr) => {{
         if $returning {
@@ -45,8 +48,9 @@ macro_rules! sqlx_backend {
             fn bind<'q>(
                 sql: &'q str,
                 params: &[Value],
-            ) -> sqlx::query::Query<'q, $driver, <$driver as sqlx::Database>::Arguments<'q>> {
-                let mut q = sqlx::query(sql);
+            ) -> sqlx::query::Query<'q, $driver, <$driver as sqlx::Database>::Arguments> {
+                // The SQL is the application's own; every value goes in as a bound parameter.
+                let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()));
                 for p in params {
                     q = match p {
                         Value::Int(i) => q.bind(*i),
@@ -137,8 +141,14 @@ macro_rules! sqlx_backend {
 
 mod sqlite {
     use super::*;
-    sqlx_backend!(SqliteDb, SqliteTx, sqlx::Sqlite, Dialect::Sqlite, returning_id = false,
-        last_id = |r: &sqlx::sqlite::SqliteQueryResult| r.last_insert_rowid());
+    sqlx_backend!(
+        SqliteDb,
+        SqliteTx,
+        sqlx::Sqlite,
+        Dialect::Sqlite,
+        returning_id = false,
+        last_id = |r: &sqlx::sqlite::SqliteQueryResult| r.last_insert_rowid()
+    );
 
     impl SqliteDb {
         pub async fn connect(url: &str) -> anyhow::Result<Self> {
@@ -149,33 +159,60 @@ mod sqlite {
                 .foreign_keys(true)
                 .journal_mode(SqliteJournalMode::Wal)
                 .busy_timeout(std::time::Duration::from_secs(10));
-            Ok(SqliteDb { pool: SqlitePoolOptions::new().max_connections(8).connect_with(opts).await? })
+            Ok(SqliteDb {
+                pool: SqlitePoolOptions::new()
+                    .max_connections(8)
+                    .connect_with(opts)
+                    .await?,
+            })
         }
     }
 }
 
 mod postgres {
     use super::*;
-    sqlx_backend!(PostgresDb, PostgresTx, sqlx::Postgres, Dialect::Postgres, returning_id = true,
-        last_id = |_r: &sqlx::postgres::PgQueryResult| 0i64);
+    sqlx_backend!(
+        PostgresDb,
+        PostgresTx,
+        sqlx::Postgres,
+        Dialect::Postgres,
+        returning_id = true,
+        last_id = |_r: &sqlx::postgres::PgQueryResult| 0i64
+    );
 
     impl PostgresDb {
         pub async fn connect(url: &str) -> anyhow::Result<Self> {
-            Ok(PostgresDb { pool: sqlx::postgres::PgPoolOptions::new().max_connections(10).connect(url).await? })
+            Ok(PostgresDb {
+                pool: sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(10)
+                    .connect(url)
+                    .await?,
+            })
         }
     }
 }
 
 mod mysql {
     use super::*;
-    sqlx_backend!(MysqlDb, MysqlTx, sqlx::MySql, Dialect::Mysql, returning_id = false,
-        last_id = |r: &sqlx::mysql::MySqlQueryResult| r.last_insert_id() as i64);
+    sqlx_backend!(
+        MysqlDb,
+        MysqlTx,
+        sqlx::MySql,
+        Dialect::Mysql,
+        returning_id = false,
+        last_id = |r: &sqlx::mysql::MySqlQueryResult| r.last_insert_id() as i64
+    );
 
     impl MysqlDb {
         pub async fn connect(url: &str) -> anyhow::Result<Self> {
             // sqlx only knows the `mysql://` scheme; MariaDB speaks the same protocol.
             let url = url.replacen("mariadb://", "mysql://", 1);
-            Ok(MysqlDb { pool: sqlx::mysql::MySqlPoolOptions::new().max_connections(10).connect(&url).await? })
+            Ok(MysqlDb {
+                pool: sqlx::mysql::MySqlPoolOptions::new()
+                    .max_connections(10)
+                    .connect(&url)
+                    .await?,
+            })
         }
     }
 }

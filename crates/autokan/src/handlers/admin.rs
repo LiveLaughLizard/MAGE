@@ -1,13 +1,13 @@
 //! Admin panel: single sign-on, roles & group mappings, users, agent services, break glass password.
 //! Only the break glass account sees it until a role granting `admin.*` is mapped to a group
 //! delivered by one of the sign-in providers.
-use crate::db::{query, query_as};
 use super::board::check_base_url;
 use super::redirect;
-use crate::llm::{self, AgentDefaults, Service};
 use crate::auth::{self, User, PERMISSIONS};
 use crate::db::{get_setting, set_setting};
+use crate::db::{query, query_as};
 use crate::error::{bad, AppError, Res};
+use crate::llm::{self, AgentDefaults, Service};
 use crate::ops::clean_name;
 use crate::perm::require;
 use crate::views::{page, panel, target_select};
@@ -57,11 +57,19 @@ fn field(label: &str, help: &str, input: Markup) -> Markup {
     }
 }
 
-pub async fn page_handler(State(state): State<AppState>, user: User, Query(q): Query<HashMap<String, String>>) -> Res<Markup> {
+pub async fn page_handler(
+    State(state): State<AppState>,
+    user: User,
+    Query(q): Query<HashMap<String, String>>,
+) -> Res<Markup> {
     let tabs = tabs(&user);
     require(!tabs.is_empty())?;
     let wanted = q.get("tab").map(String::as_str).unwrap_or("");
-    let tab = tabs.iter().find(|(k, _)| *k == wanted).unwrap_or(&tabs[0]).0;
+    let tab = tabs
+        .iter()
+        .find(|(k, _)| *k == wanted)
+        .unwrap_or(&tabs[0])
+        .0;
     let body = match tab {
         "oidc" => sso_tab(&state, q.get("provider").map(String::as_str).unwrap_or("")).await,
         "rbac" => rbac_tab(&state).await?,
@@ -97,9 +105,27 @@ async fn sso_tab(state: &AppState, selected: &str) -> Markup {
     let saml_cfg = saml::load_config(&state.db).await;
     // (key, name, summary, enabled, has any settings)
     let providers = [
-        ("oidc", "OpenID Connect", "Redirect to an identity provider such as Keycloak, Entra ID, Okta or Google.", oidc_cfg.usable(), !oidc_cfg.issuer.is_empty()),
-        ("ldap", "LDAP / Active Directory", "Username and password checked against your directory.", ldap_cfg.usable(), !ldap_cfg.url.is_empty()),
-        ("saml", "SAML 2.0", "Redirect to a SAML identity provider such as ADFS, Shibboleth or Okta.", saml_cfg.usable(), !saml_cfg.idp_metadata.is_empty()),
+        (
+            "oidc",
+            "OpenID Connect",
+            "Redirect to an identity provider such as Keycloak, Entra ID, Okta or Google.",
+            oidc_cfg.usable(),
+            !oidc_cfg.issuer.is_empty(),
+        ),
+        (
+            "ldap",
+            "LDAP / Active Directory",
+            "Username and password checked against your directory.",
+            ldap_cfg.usable(),
+            !ldap_cfg.url.is_empty(),
+        ),
+        (
+            "saml",
+            "SAML 2.0",
+            "Redirect to a SAML identity provider such as ADFS, Shibboleth or Okta.",
+            saml_cfg.usable(),
+            !saml_cfg.idp_metadata.is_empty(),
+        ),
     ];
     html! {
         section class="flex flex-col gap-3" {
@@ -197,14 +223,22 @@ pub struct OidcForm {
     enabled: Option<String>,
 }
 
-pub async fn save_oidc(State(state): State<AppState>, user: User, Form(f): Form<OidcForm>) -> Res<Response> {
+pub async fn save_oidc(
+    State(state): State<AppState>,
+    user: User,
+    Form(f): Form<OidcForm>,
+) -> Res<Response> {
     require(user.has("admin.oidc"))?;
     let old = oidc::load_config(&state.db).await;
     let mut cfg = oidc::OidcConfig {
         enabled: f.enabled.is_some(),
         issuer: f.issuer.trim().trim_end_matches('/').to_string(),
         client_id: f.client_id.trim().to_string(),
-        client_secret: if f.client_secret.is_empty() { old.client_secret } else { f.client_secret },
+        client_secret: if f.client_secret.is_empty() {
+            old.client_secret
+        } else {
+            f.client_secret
+        },
         scopes: f.scopes.trim().to_string(),
         groups_claim: f.groups_claim.trim().to_string(),
         button_label: f.button_label.trim().to_string(),
@@ -229,11 +263,27 @@ pub async fn save_oidc(State(state): State<AppState>, user: User, Form(f): Form<
         cfg.enabled = false;
     }
     set_setting(&state.db, "oidc", &cfg).await?;
-    tracing::warn!("OIDC configuration changed by {} (enabled: {})", user.username, cfg.enabled);
+    tracing::warn!(
+        "OIDC configuration changed by {} (enabled: {})",
+        user.username,
+        cfg.enabled
+    );
     Ok(match problem {
-        Some(p) => back("oidc&provider=oidc", "error", &format!("OpenID Connect settings saved, but it was left disabled: {p}")),
-        None if cfg.enabled => back("oidc&provider=oidc", "msg", "OpenID Connect settings saved. Discovery succeeded and it is enabled."),
-        None => back("oidc&provider=oidc", "msg", "OpenID Connect settings saved. OpenID Connect sign-in is disabled."),
+        Some(p) => back(
+            "oidc&provider=oidc",
+            "error",
+            &format!("OpenID Connect settings saved, but it was left disabled: {p}"),
+        ),
+        None if cfg.enabled => back(
+            "oidc&provider=oidc",
+            "msg",
+            "OpenID Connect settings saved. Discovery succeeded and it is enabled.",
+        ),
+        None => back(
+            "oidc&provider=oidc",
+            "msg",
+            "OpenID Connect settings saved. OpenID Connect sign-in is disabled.",
+        ),
     })
 }
 
@@ -381,12 +431,28 @@ pub struct LdapForm {
     enabled: Option<String>,
 }
 
-pub async fn save_ldap(State(state): State<AppState>, user: User, Form(f): Form<LdapForm>) -> Res<Response> {
+pub async fn save_ldap(
+    State(state): State<AppState>,
+    user: User,
+    Form(f): Form<LdapForm>,
+) -> Res<Response> {
     require(user.has("admin.oidc"))?;
     let old = ldap::load_config(&state.db).await;
     let defaults = ldap::LdapConfig::default();
-    let or = |value: &str, fallback: &str| if value.trim().is_empty() { fallback.to_string() } else { value.trim().to_string() };
-    let one_of = |value: &str, allowed: &[&str], fallback: &str| if allowed.contains(&value) { value.to_string() } else { fallback.to_string() };
+    let or = |value: &str, fallback: &str| {
+        if value.trim().is_empty() {
+            fallback.to_string()
+        } else {
+            value.trim().to_string()
+        }
+    };
+    let one_of = |value: &str, allowed: &[&str], fallback: &str| {
+        if allowed.contains(&value) {
+            value.to_string()
+        } else {
+            fallback.to_string()
+        }
+    };
     let url = f.url.trim().to_string();
     // The stored password only ever goes to the server it was entered for.
     let moved = url != old.url;
@@ -395,7 +461,13 @@ pub async fn save_ldap(State(state): State<AppState>, user: User, Form(f): Form<
         starttls: f.starttls.is_some(),
         ca_cert: f.ca_cert.trim().to_string(),
         bind_dn: f.bind_dn.trim().to_string(),
-        bind_password: if !f.bind_password.is_empty() { f.bind_password.clone() } else if moved { String::new() } else { old.bind_password.clone() },
+        bind_password: if !f.bind_password.is_empty() {
+            f.bind_password.clone()
+        } else if moved {
+            String::new()
+        } else {
+            old.bind_password.clone()
+        },
         user_base: f.user_base.trim().to_string(),
         user_scope: one_of(&f.user_scope, &["sub", "one", "base"], "sub"),
         user_filter: or(&f.user_filter, &defaults.user_filter),
@@ -419,18 +491,37 @@ pub async fn save_ldap(State(state): State<AppState>, user: User, Form(f): Form<
         } else if !cfg.user_filter.contains("{username}") {
             problem = Some("The user filter must contain {username}".into());
         } else if moved && f.bind_password.is_empty() && !old.bind_password.is_empty() {
-            problem = Some("The server URL changed, so the service account password must be entered again".into());
+            problem = Some(
+                "The server URL changed, so the service account password must be entered again"
+                    .into(),
+            );
         }
     }
     if problem.is_some() {
         cfg.enabled = false;
     }
     set_setting(&state.db, "ldap", &cfg).await?;
-    tracing::warn!("LDAP configuration changed by {} (enabled: {})", user.username, cfg.enabled);
+    tracing::warn!(
+        "LDAP configuration changed by {} (enabled: {})",
+        user.username,
+        cfg.enabled
+    );
     Ok(match problem {
-        Some(p) => back("oidc&provider=ldap", "error", &format!("LDAP settings saved, but LDAP sign-in was left disabled: {p}")),
-        None if cfg.enabled => back("oidc&provider=ldap", "msg", "LDAP settings saved and enabled. Use “Look up” below the form to check them."),
-        None => back("oidc&provider=ldap", "msg", "LDAP settings saved. LDAP sign-in is disabled."),
+        Some(p) => back(
+            "oidc&provider=ldap",
+            "error",
+            &format!("LDAP settings saved, but LDAP sign-in was left disabled: {p}"),
+        ),
+        None if cfg.enabled => back(
+            "oidc&provider=ldap",
+            "msg",
+            "LDAP settings saved and enabled. Use “Look up” below the form to check them.",
+        ),
+        None => back(
+            "oidc&provider=ldap",
+            "msg",
+            "LDAP settings saved. LDAP sign-in is disabled.",
+        ),
     })
 }
 
@@ -441,29 +532,55 @@ pub struct LdapTestForm {
     password: String,
 }
 
-pub async fn test_ldap(State(state): State<AppState>, user: User, Form(f): Form<LdapTestForm>) -> Res<Response> {
+pub async fn test_ldap(
+    State(state): State<AppState>,
+    user: User,
+    Form(f): Form<LdapTestForm>,
+) -> Res<Response> {
     require(user.has("admin.oidc"))?;
     let cfg = ldap::load_config(&state.db).await;
     let password = (!f.password.is_empty()).then_some(f.password.as_str());
-    Ok(match ldap::authenticate(&cfg, &f.username, password).await {
-        Ok(u) => back(
-            "oidc&provider=ldap",
-            "msg",
-            &format!(
-                "Found {} — username “{}”, name “{}”, email {}. {}Groups ({}): {}",
-                u.dn,
-                u.username,
-                u.display_name,
-                u.email.as_deref().unwrap_or("none"),
-                if password.is_some() { "Password accepted. " } else { "" },
-                u.groups.len(),
-                if u.groups.is_empty() { "none".to_string() } else { u.groups.join(", ") }
+    Ok(
+        match ldap::authenticate(&cfg, &f.username, password).await {
+            Ok(u) => back(
+                "oidc&provider=ldap",
+                "msg",
+                &format!(
+                    "Found {} — username “{}”, name “{}”, email {}. {}Groups ({}): {}",
+                    u.dn,
+                    u.username,
+                    u.display_name,
+                    u.email.as_deref().unwrap_or("none"),
+                    if password.is_some() {
+                        "Password accepted. "
+                    } else {
+                        ""
+                    },
+                    u.groups.len(),
+                    if u.groups.is_empty() {
+                        "none".to_string()
+                    } else {
+                        u.groups.join(", ")
+                    }
+                ),
             ),
-        ),
-        Err(ldap::LdapError::Invalid) if password.is_some() => back("oidc&provider=ldap", "error", "No matching user, or the password was rejected."),
-        Err(ldap::LdapError::Invalid) => back("oidc&provider=ldap", "error", "No entry matched that username under the configured search bases."),
-        Err(ldap::LdapError::Unavailable(e)) => back("oidc&provider=ldap", "error", &format!("LDAP test failed: {e}")),
-    })
+            Err(ldap::LdapError::Invalid) if password.is_some() => back(
+                "oidc&provider=ldap",
+                "error",
+                "No matching user, or the password was rejected.",
+            ),
+            Err(ldap::LdapError::Invalid) => back(
+                "oidc&provider=ldap",
+                "error",
+                "No entry matched that username under the configured search bases.",
+            ),
+            Err(ldap::LdapError::Unavailable(e)) => back(
+                "oidc&provider=ldap",
+                "error",
+                &format!("LDAP test failed: {e}"),
+            ),
+        },
+    )
 }
 
 // ---------------------------------------------------------------- SAML
@@ -545,7 +662,11 @@ pub struct SamlForm {
     enabled: Option<String>,
 }
 
-pub async fn save_saml(State(state): State<AppState>, user: User, Form(f): Form<SamlForm>) -> Res<Response> {
+pub async fn save_saml(
+    State(state): State<AppState>,
+    user: User,
+    Form(f): Form<SamlForm>,
+) -> Res<Response> {
     require(user.has("admin.oidc"))?;
     let mut cfg = saml::SamlConfig {
         enabled: f.enabled.is_some(),
@@ -564,7 +685,9 @@ pub async fn save_saml(State(state): State<AppState>, user: User, Form(f): Form<
         // Fetch over TLS only: the metadata carries the certificate every response is checked against.
         let fetched = async {
             if !cfg.idp_metadata_url.starts_with("https://") {
-                return Err("The IdP metadata URL must use https:// (or paste the XML instead)".to_string());
+                return Err(
+                    "The IdP metadata URL must use https:// (or paste the XML instead)".to_string(),
+                );
             }
             let http = crate::tls::http_client(&state.http, &cfg.ca_cert)?;
             let resp = http
@@ -576,7 +699,9 @@ pub async fn save_saml(State(state): State<AppState>, user: User, Form(f): Form<
             if !resp.status().is_success() {
                 return Err(format!("The IdP metadata URL returned {}", resp.status()));
             }
-            resp.text().await.map_err(|e| format!("Could not read the IdP metadata: {e}"))
+            resp.text()
+                .await
+                .map_err(|e| format!("Could not read the IdP metadata: {e}"))
         }
         .await;
         match fetched {
@@ -595,20 +720,37 @@ pub async fn save_saml(State(state): State<AppState>, user: User, Form(f): Form<
         cfg.enabled = false;
     }
     set_setting(&state.db, "saml", &cfg).await?;
-    tracing::warn!("SAML configuration changed by {} (enabled: {})", user.username, cfg.enabled);
+    tracing::warn!(
+        "SAML configuration changed by {} (enabled: {})",
+        user.username,
+        cfg.enabled
+    );
     Ok(match problem {
-        Some(p) => back("oidc&provider=saml", "error", &format!("SAML settings saved, but SAML sign-in was left disabled: {p}")),
-        None if cfg.enabled => back("oidc&provider=saml", "msg", "SAML settings saved and enabled."),
-        None => back("oidc&provider=saml", "msg", "SAML settings saved. SAML sign-in is disabled."),
+        Some(p) => back(
+            "oidc&provider=saml",
+            "error",
+            &format!("SAML settings saved, but SAML sign-in was left disabled: {p}"),
+        ),
+        None if cfg.enabled => back(
+            "oidc&provider=saml",
+            "msg",
+            "SAML settings saved and enabled.",
+        ),
+        None => back(
+            "oidc&provider=saml",
+            "msg",
+            "SAML settings saved. SAML sign-in is disabled.",
+        ),
     })
 }
 
 // ---------------------------------------------------------------- RBAC
 
 async fn rbac_tab(state: &AppState) -> Res<Markup> {
-    let roles: Vec<(i64, String, String)> = query_as("SELECT id, name, permissions FROM roles ORDER BY name")
-        .fetch_all(&state.db)
-        .await?;
+    let roles: Vec<(i64, String, String)> =
+        query_as("SELECT id, name, permissions FROM roles ORDER BY name")
+            .fetch_all(&state.db)
+            .await?;
     let mappings: Vec<(i64, String, String)> = query_as(
         "SELECT m.id, m.group_name, r.name FROM group_mappings m JOIN roles r ON r.id = m.role_id ORDER BY m.group_name, r.name",
     )
@@ -718,19 +860,39 @@ pub struct RoleForm {
     perms: Vec<String>,
 }
 
-pub async fn create_role(State(state): State<AppState>, user: User, Form(f): Form<RoleForm>) -> Res<Response> {
+pub async fn create_role(
+    State(state): State<AppState>,
+    user: User,
+    Form(f): Form<RoleForm>,
+) -> Res<Response> {
     require(user.has("admin.rbac"))?;
     let name = clean_name(&f.name, "Role name")?;
-    let r = query("INSERT INTO roles (name) VALUES (?)").bind(&name).execute(&state.db).await;
+    let r = query("INSERT INTO roles (name) VALUES (?)")
+        .bind(&name)
+        .execute(&state.db)
+        .await;
     Ok(match r {
-        Ok(_) => back("rbac", "msg", "Role created. Tick its permissions and save."),
+        Ok(_) => back(
+            "rbac",
+            "msg",
+            "Role created. Tick its permissions and save.",
+        ),
         Err(_) => back("rbac", "error", "A role with that name already exists"),
     })
 }
 
-pub async fn update_role(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<RoleForm>) -> Res<Response> {
+pub async fn update_role(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<RoleForm>,
+) -> Res<Response> {
     require(user.has("admin.rbac"))?;
-    let perms: Vec<&String> = f.perms.iter().filter(|p| PERMISSIONS.iter().any(|(k, _)| k == p)).collect();
+    let perms: Vec<&String> = f
+        .perms
+        .iter()
+        .filter(|p| PERMISSIONS.iter().any(|(k, _)| k == p))
+        .collect();
     // Only full platform admins may hand out platform.admin, so admin.rbac alone is not a path to it
     // by ticking the box. (admin.rbac holders can still grant every other permission.)
     if perms.iter().any(|p| *p == "platform.admin") && !user.has("platform.admin") {
@@ -749,10 +911,20 @@ pub async fn update_role(State(state): State<AppState>, user: User, Path(id): Pa
     })
 }
 
-pub async fn delete_role(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn delete_role(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     require(user.has("admin.rbac"))?;
-    query("DELETE FROM group_mappings WHERE role_id = ?").bind(id).execute(&state.db).await?;
-    query("DELETE FROM roles WHERE id = ?").bind(id).execute(&state.db).await?;
+    query("DELETE FROM group_mappings WHERE role_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    query("DELETE FROM roles WHERE id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
     Ok(back("rbac", "msg", "Role deleted."))
 }
 
@@ -762,7 +934,11 @@ pub struct MappingForm {
     role_id: i64,
 }
 
-pub async fn create_mapping(State(state): State<AppState>, user: User, Form(f): Form<MappingForm>) -> Res<Response> {
+pub async fn create_mapping(
+    State(state): State<AppState>,
+    user: User,
+    Form(f): Form<MappingForm>,
+) -> Res<Response> {
     require(user.has("admin.rbac"))?;
     let group = f.group_name.trim();
     if group.is_empty() {
@@ -776,11 +952,12 @@ pub async fn create_mapping(State(state): State<AppState>, user: User, Form(f): 
     if perms.contains("\"platform.admin\"") && !user.has("platform.admin") {
         return Err(AppError::Forbidden);
     }
-    let mapped: Option<(i64,)> = query_as("SELECT id FROM group_mappings WHERE group_name = ? AND role_id = ?")
-        .bind(group)
-        .bind(f.role_id)
-        .fetch_optional(&state.db)
-        .await?;
+    let mapped: Option<(i64,)> =
+        query_as("SELECT id FROM group_mappings WHERE group_name = ? AND role_id = ?")
+            .bind(group)
+            .bind(f.role_id)
+            .fetch_optional(&state.db)
+            .await?;
     if mapped.is_none() {
         query("INSERT INTO group_mappings (group_name, role_id) VALUES (?, ?)")
             .bind(group)
@@ -788,34 +965,65 @@ pub async fn create_mapping(State(state): State<AppState>, user: User, Form(f): 
             .execute(&state.db)
             .await?;
     }
-    tracing::warn!("group '{group}' mapped to role {} by {}", f.role_id, user.username);
+    tracing::warn!(
+        "group '{group}' mapped to role {} by {}",
+        f.role_id,
+        user.username
+    );
     Ok(back("rbac", "msg", "Group mapped."))
 }
 
-pub async fn delete_mapping(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn delete_mapping(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     require(user.has("admin.rbac"))?;
-    query("DELETE FROM group_mappings WHERE id = ?").bind(id).execute(&state.db).await?;
+    query("DELETE FROM group_mappings WHERE id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
     Ok(back("rbac", "msg", "Mapping removed."))
 }
 
 // ---------------------------------------------------------------- Users
 
+/// A user row: id, kind, username, display name, email, disabled, last sign-in.
+type UserRow = (
+    i64,
+    String,
+    String,
+    String,
+    Option<String>,
+    bool,
+    Option<String>,
+);
+
 async fn users_tab(state: &AppState) -> Res<Markup> {
-    let rows: Vec<(i64, String, String, String, Option<String>, bool, Option<String>)> = query_as(
+    let rows: Vec<UserRow> = query_as(
         "SELECT id, kind, username, display_name, email, disabled, last_login FROM users ORDER BY kind, display_name",
     )
     .fetch_all(&state.db)
     .await?;
-    let memberships: Vec<(i64, String)> = query_as("SELECT user_id, group_name FROM user_groups ORDER BY group_name")
-        .fetch_all(&state.db)
-        .await?;
+    let memberships: Vec<(i64, String)> =
+        query_as("SELECT user_id, group_name FROM user_groups ORDER BY group_name")
+            .fetch_all(&state.db)
+            .await?;
     let users: Vec<_> = rows
         .into_iter()
-        .map(|(id, kind, username, display, email, disabled, last_login)| {
-            let groups: Vec<&str> = memberships.iter().filter(|m| m.0 == id).map(|m| m.1.as_str()).collect();
-            let groups = (!groups.is_empty()).then(|| groups.join(", "));
-            (id, kind, username, display, email, disabled, last_login, groups)
-        })
+        .map(
+            |(id, kind, username, display, email, disabled, last_login)| {
+                let groups: Vec<&str> = memberships
+                    .iter()
+                    .filter(|m| m.0 == id)
+                    .map(|m| m.1.as_str())
+                    .collect();
+                let groups = (!groups.is_empty()).then(|| groups.join(", "));
+                (
+                    id, kind, username, display, email, disabled, last_login, groups,
+                )
+            },
+        )
         .collect();
     Ok(panel(
         "Users",
@@ -854,7 +1062,12 @@ pub struct DisabledForm {
     disabled: String,
 }
 
-pub async fn set_user_disabled(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<DisabledForm>) -> Res<Response> {
+pub async fn set_user_disabled(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<DisabledForm>,
+) -> Res<Response> {
     require(user.has("admin.users"))?;
     let disabled = f.disabled == "1";
     query("UPDATE users SET disabled = ? WHERE id = ? AND kind != 'breakglass'")
@@ -868,7 +1081,15 @@ pub async fn set_user_disabled(State(state): State<AppState>, user: User, Path(i
             .execute(&state.db)
             .await?;
     }
-    Ok(back("users", "msg", if disabled { "User disabled." } else { "User enabled." }))
+    Ok(back(
+        "users",
+        "msg",
+        if disabled {
+            "User disabled."
+        } else {
+            "User enabled."
+        },
+    ))
 }
 
 // ---------------------------------------------------------------- Agent services
@@ -1003,10 +1224,19 @@ fn service_fields(f: &ServiceForm) -> Res<(String, String, String, String)> {
     if models.is_empty() {
         return Err(bad("List at least one model"));
     }
-    Ok((name, f.kind.clone(), base_url, serde_json::to_string(&models)?))
+    Ok((
+        name,
+        f.kind.clone(),
+        base_url,
+        serde_json::to_string(&models)?,
+    ))
 }
 
-pub async fn create_service(State(state): State<AppState>, user: User, Form(f): Form<ServiceForm>) -> Res<Response> {
+pub async fn create_service(
+    State(state): State<AppState>,
+    user: User,
+    Form(f): Form<ServiceForm>,
+) -> Res<Response> {
     require(user.has("admin.agent"))?;
     let (name, kind, base_url, models) = service_fields(&f)?;
     let r = query("INSERT INTO llm_services (name, kind, base_url, api_key, models, enabled) VALUES (?, ?, ?, ?, ?, ?)")
@@ -1018,16 +1248,30 @@ pub async fn create_service(State(state): State<AppState>, user: User, Form(f): 
         .bind(f.enabled.is_some())
         .execute(&state.db)
         .await;
-    tracing::warn!("agent service '{name}' ({kind}) created by {}", user.username);
+    tracing::warn!(
+        "agent service '{name}' ({kind}) created by {}",
+        user.username
+    );
     Ok(match r {
-        Ok(_) => back("agent", "msg", "Service added. Use “Test connection” to check the key."),
+        Ok(_) => back(
+            "agent",
+            "msg",
+            "Service added. Use “Test connection” to check the key.",
+        ),
         Err(_) => back("agent", "error", "A service with that name already exists"),
     })
 }
 
-pub async fn update_service(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<ServiceForm>) -> Res<Response> {
+pub async fn update_service(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<ServiceForm>,
+) -> Res<Response> {
     require(user.has("admin.agent"))?;
-    let old = llm::service(&state.db, id).await?.ok_or(AppError::NotFound)?;
+    let old = llm::service(&state.db, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
     let (name, kind, base_url, models) = service_fields(&f)?;
     // A stored key is only ever sent to the endpoint it was entered for: changing where the
     // service points requires entering the key again.
@@ -1058,7 +1302,11 @@ pub async fn update_service(State(state): State<AppState>, user: User, Path(id):
     })
 }
 
-pub async fn delete_service(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn delete_service(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     require(user.has("admin.agent"))?;
     for sql in [
         "UPDATE projects SET agent_service_id = NULL, agent_model = '' WHERE agent_service_id = ?",
@@ -1076,19 +1324,38 @@ pub async fn delete_service(State(state): State<AppState>, user: User, Path(id):
     Ok(back("agent", "msg", "Service deleted."))
 }
 
-pub async fn test_service(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn test_service(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     require(user.has("admin.agent"))?;
-    let svc = llm::service(&state.db, id).await?.ok_or(AppError::NotFound)?;
+    let svc = llm::service(&state.db, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
     Ok(match llm::list_models(&state.http, &svc).await {
         Ok(ids) => {
             let configured = svc.model_list();
             let missing: Vec<&String> = configured.iter().filter(|m| !ids.contains(m)).collect();
             let shown: Vec<&str> = ids.iter().take(60).map(String::as_str).collect();
-            let mut msg = format!("{} is reachable. {} models available: {}{}", svc.name, ids.len(), shown.join(", "), if ids.len() > 60 { ", …" } else { "" });
+            let mut msg = format!(
+                "{} is reachable. {} models available: {}{}",
+                svc.name,
+                ids.len(),
+                shown.join(", "),
+                if ids.len() > 60 { ", …" } else { "" }
+            );
             if missing.is_empty() {
                 back("agent", "msg", &msg)
             } else {
-                msg.push_str(&format!(" — but these configured models were not in that list: {}", missing.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", ")));
+                msg.push_str(&format!(
+                    " — but these configured models were not in that list: {}",
+                    missing
+                        .iter()
+                        .map(|m| m.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
                 back("agent", "error", &msg)
             }
         }
@@ -1104,10 +1371,18 @@ pub struct AgentForm {
     system_prompt: String,
 }
 
-pub async fn save_agent(State(state): State<AppState>, user: User, Form(f): Form<AgentForm>) -> Res<Response> {
+pub async fn save_agent(
+    State(state): State<AppState>,
+    user: User,
+    Form(f): Form<AgentForm>,
+) -> Res<Response> {
     require(user.has("admin.agent"))?;
     let (service_id, model) = llm::parse_target(&state.db, &f.agent_target).await?;
-    let defaults = AgentDefaults { service_id, model, system_prompt: f.system_prompt.trim().to_string() };
+    let defaults = AgentDefaults {
+        service_id,
+        model,
+        system_prompt: f.system_prompt.trim().to_string(),
+    };
     set_setting(&state.db, "agent", &defaults).await?;
     Ok(back("agent", "msg", "Defaults saved."))
 }
@@ -1120,7 +1395,7 @@ fn account_tab() -> Markup {
         html! {
             p class="text-sm opacity-70" {
                 "The break glass account is a local full administrator that works even when single sign-on is down. Keep its password in a vault and use it only for setup and emergencies. If it is ever lost, run "
-                code { "autokan reset-breakglass" } " on the server."
+                code { "crack kanban reset-breakglass" } " on the server."
             }
             form method="post" action="/admin/password" class="flex flex-col gap-3 max-w-sm" {
                 input class="input w-full" type="password" name="current" placeholder="Current password" autocomplete="current-password" required;
@@ -1140,7 +1415,11 @@ pub struct PasswordForm {
     confirm: String,
 }
 
-pub async fn change_password(State(state): State<AppState>, user: User, Form(f): Form<PasswordForm>) -> Res<Response> {
+pub async fn change_password(
+    State(state): State<AppState>,
+    user: User,
+    Form(f): Form<PasswordForm>,
+) -> Res<Response> {
     require(user.is_breakglass())?;
     let (hash,): (Option<String>,) = query_as("SELECT password_hash FROM users WHERE id = ?")
         .bind(user.id)
@@ -1150,12 +1429,18 @@ pub async fn change_password(State(state): State<AppState>, user: User, Form(f):
         return Ok(back("account", "error", "Current password is incorrect"));
     }
     if f.new.chars().count() < 12 {
-        return Ok(back("account", "error", "New password must be at least 12 characters"));
+        return Ok(back(
+            "account",
+            "error",
+            "New password must be at least 12 characters",
+        ));
     }
     if f.new != f.confirm {
         return Ok(back("account", "error", "New passwords do not match"));
     }
     auth::set_password(&state.db, user.id, &f.new).await?;
     tracing::warn!("break glass password changed");
-    Ok(redirect("/login?error=Password+changed.+Please+sign+in+again."))
+    Ok(redirect(
+        "/login?error=Password+changed.+Please+sign+in+again.",
+    ))
 }

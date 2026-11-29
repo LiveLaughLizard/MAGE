@@ -76,6 +76,8 @@ rquickjs = { version = "0.9", features = ["futures"] }
 # beyond this machine.
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "query", "tokio"] }
 axum-server = { version = "0.9", optional = true, features = ["tls-rustls"] }
+# The kanban (crates/autokan).
+autokan = { path = "crates/autokan", optional = true, default-features = false }
 # Scheduled jobs: cron expressions.
 croner = "2"
 # The browser tool: the Chrome DevTools protocol over a local WebSocket.
@@ -116,6 +118,9 @@ async-trait = "0.1"
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
 alacritty_terminal = "0.26.0"
 
+[workspace]
+members = ["crates/autokan"]
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
@@ -136,7 +141,7 @@ lang-c = ["dep:tree-sitter-c"]
 lang-cpp = ["dep:tree-sitter-cpp"]
 lang-java = ["dep:tree-sitter-java"]
 languages = ["lang-rust", "lang-typescript", "lang-javascript", "lang-python", "lang-go", "lang-c", "lang-cpp", "lang-java"]
-default = ["cloud", "china", "intl", "yolo", "languages", "web-ui"]
+default = ["cloud", "china", "intl", "yolo", "languages", "web-ui", "kanban"]
 # Hosted providers (Anthropic, OpenAI, Gemini, Bedrock, Vertex AI, Azure, OpenRouter, ...)
 # and the webfetch tool.
 cloud = ["dep:tokio-tungstenite"]
@@ -146,6 +151,10 @@ china = ["cloud"]
 # Services based outside the USA and China (Mistral). Without `china` and `intl`, a
 # build only talks to US services.
 intl = ["cloud"]
+# Autokan, the kanban: boards in the window, and `crack kanban serve` for sharing them.
+kanban = ["dep:autokan"]
+# Autokan's SAML sign-in (needs the libxml2 and xmlsec1 C libraries to build).
+kanban-saml = ["kanban", "autokan/saml"]
 # The web UI: crack in a browser, served by crack itself (off until turned on).
 web-ui = ["dep:axum", "dep:axum-server"]
 # YOLO mode: run every tool call without asking (except deny rules), in the window

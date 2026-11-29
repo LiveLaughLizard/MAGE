@@ -114,7 +114,9 @@ fn unavailable(what: &str) -> impl Fn(ldap3::LdapError) -> LdapError + '_ {
 }
 
 async fn connect(cfg: &LdapConfig) -> Result<Ldap, LdapError> {
-    let mut settings = LdapConnSettings::new().set_conn_timeout(TIMEOUT).set_starttls(cfg.starttls);
+    let mut settings = LdapConnSettings::new()
+        .set_conn_timeout(TIMEOUT)
+        .set_starttls(cfg.starttls);
     if let Some(tls) = crate::tls::rustls_config(&cfg.ca_cert).map_err(LdapError::Unavailable)? {
         settings = settings.set_config(tls);
     }
@@ -138,11 +140,20 @@ fn first(entry: &SearchEntry, attr: &str) -> Option<String> {
 }
 
 /// Search every configured base and return (dn, group name) pairs.
-async fn search_groups(ldap: &mut Ldap, cfg: &LdapConfig, filter: &str) -> Result<Vec<(String, String)>, LdapError> {
+async fn search_groups(
+    ldap: &mut Ldap,
+    cfg: &LdapConfig,
+    filter: &str,
+) -> Result<Vec<(String, String)>, LdapError> {
     let mut found = Vec::new();
     for base in bases(&cfg.group_base) {
         let (entries, _) = ldap
-            .search(base, scope(&cfg.group_scope), filter, vec![cfg.attr_group.as_str()])
+            .search(
+                base,
+                scope(&cfg.group_scope),
+                filter,
+                vec![cfg.attr_group.as_str()],
+            )
             .await
             .and_then(|r| r.success())
             .map_err(unavailable("The group search failed"))?;
@@ -157,7 +168,12 @@ async fn search_groups(ldap: &mut Ldap, cfg: &LdapConfig, filter: &str) -> Resul
 }
 
 /// Groups the user belongs to, directly and (depending on `cfg.nested`) through other groups.
-async fn groups_of(ldap: &mut Ldap, cfg: &LdapConfig, user_dn: &str, username: &str) -> Result<Vec<String>, LdapError> {
+async fn groups_of(
+    ldap: &mut Ldap,
+    cfg: &LdapConfig,
+    user_dn: &str,
+    username: &str,
+) -> Result<Vec<String>, LdapError> {
     if bases(&cfg.group_base).is_empty() {
         return Ok(Vec::new());
     }
@@ -165,9 +181,16 @@ async fn groups_of(ldap: &mut Ldap, cfg: &LdapConfig, user_dn: &str, username: &
     if cfg.nested == "ad" {
         // One query: the server follows the membership chain to any depth.
         let filter = format!("(member:{AD_IN_CHAIN}:={dn})");
-        return Ok(search_groups(ldap, cfg, &filter).await?.into_iter().map(|g| g.1).collect());
+        return Ok(search_groups(ldap, cfg, &filter)
+            .await?
+            .into_iter()
+            .map(|g| g.1)
+            .collect());
     }
-    let filter = cfg.group_filter.replace("{dn}", &dn).replace("{username}", &ldap_escape(username));
+    let filter = cfg
+        .group_filter
+        .replace("{dn}", &dn)
+        .replace("{username}", &ldap_escape(username));
     let direct = search_groups(ldap, cfg, &filter).await?;
     let mut seen: HashSet<String> = HashSet::new();
     let mut names: Vec<String> = Vec::new();
@@ -203,7 +226,11 @@ async fn groups_of(ldap: &mut Ldap, cfg: &LdapConfig, user_dn: &str, username: &
 
 /// Look a user up and, when `password` is given, verify it. Without a password this is the
 /// admin panel's dry run: it shows what the directory returns without signing anyone in.
-pub async fn authenticate(cfg: &LdapConfig, username: &str, password: Option<&str>) -> Result<LdapUser, LdapError> {
+pub async fn authenticate(
+    cfg: &LdapConfig,
+    username: &str,
+    password: Option<&str>,
+) -> Result<LdapUser, LdapError> {
     let username = username.trim();
     // An empty password would be an "unauthenticated bind", which many servers accept.
     if username.is_empty() || password.is_some_and(|p| p.is_empty()) {
@@ -217,8 +244,14 @@ pub async fn authenticate(cfg: &LdapConfig, username: &str, password: Option<&st
             .map_err(unavailable("The service account could not bind"))?;
     }
 
-    let filter = cfg.user_filter.replace("{username}", &ldap_escape(username));
-    let attrs = vec![cfg.attr_username.as_str(), cfg.attr_display.as_str(), cfg.attr_email.as_str()];
+    let filter = cfg
+        .user_filter
+        .replace("{username}", &ldap_escape(username));
+    let attrs = vec![
+        cfg.attr_username.as_str(),
+        cfg.attr_display.as_str(),
+        cfg.attr_email.as_str(),
+    ];
     let mut matches: Vec<SearchEntry> = Vec::new();
     for base in bases(&cfg.user_base) {
         let (entries, _) = ldap
@@ -234,13 +267,20 @@ pub async fn authenticate(cfg: &LdapConfig, username: &str, password: Option<&st
     let entry = match matches.len() {
         0 => return Err(LdapError::Invalid),
         1 => matches.remove(0),
-        n => return Err(LdapError::Unavailable(format!("The user filter matched {n} entries for this login; it must match exactly one"))),
+        n => {
+            return Err(LdapError::Unavailable(format!(
+                "The user filter matched {n} entries for this login; it must match exactly one"
+            )))
+        }
     };
 
     if let Some(password) = password {
         // Verify the password on its own connection so the service bind stays in place for the group search.
         let mut user_conn = connect(cfg).await?;
-        let bound = user_conn.simple_bind(&entry.dn, password).await.and_then(|r| r.success());
+        let bound = user_conn
+            .simple_bind(&entry.dn, password)
+            .await
+            .and_then(|r| r.success());
         let _ = user_conn.unbind().await;
         if bound.is_err() {
             return Err(LdapError::Invalid);

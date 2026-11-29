@@ -17,7 +17,13 @@ use serde::Deserialize;
 // ---------------------------------------------------------------- connection settings
 
 /// The connection fields shared by the organization-wide form and a project's own connection.
-fn connection_fields(base_url: &str, auth: &str, username: &str, has_token: bool, ca_cert: &str) -> Markup {
+fn connection_fields(
+    base_url: &str,
+    auth: &str,
+    username: &str,
+    has_token: bool,
+    ca_cert: &str,
+) -> Markup {
     html! {
         label class="flex flex-col gap-1" {
             span class="text-sm font-medium" { "Jira address" }
@@ -58,7 +64,11 @@ struct Connection {
     ca_cert: String,
 }
 
-fn connection(f: &SettingsForm, old_url: &str, old_token: &str) -> Res<(Connection, Option<String>)> {
+fn connection(
+    f: &SettingsForm,
+    old_url: &str,
+    old_token: &str,
+) -> Res<(Connection, Option<String>)> {
     let base_url = f.base_url.trim().trim_end_matches('/').to_string();
     super::board::check_base_url(&base_url)?;
     let moved = base_url != old_url;
@@ -69,7 +79,12 @@ fn connection(f: &SettingsForm, old_url: &str, old_token: &str) -> Res<(Connecti
     } else {
         old_token.to_string()
     };
-    let auth = if f.auth == "bearer" { "bearer" } else { "basic" }.to_string();
+    let auth = if f.auth == "bearer" {
+        "bearer"
+    } else {
+        "basic"
+    }
+    .to_string();
     let username = f.username.trim().to_string();
     let ca_cert = f.ca_cert.trim().to_string();
     let problem = if let Err(e) = crate::tls::parse_ca(&ca_cert) {
@@ -77,23 +92,37 @@ fn connection(f: &SettingsForm, old_url: &str, old_token: &str) -> Res<(Connecti
     } else if base_url.is_empty() {
         Some("The Jira address is required".to_string())
     } else if token.is_empty() {
-        Some(if moved && !old_token.is_empty() { "The address changed, so the token must be entered again".to_string() } else { "A token or password is required".to_string() })
+        Some(if moved && !old_token.is_empty() {
+            "The address changed, so the token must be entered again".to_string()
+        } else {
+            "A token or password is required".to_string()
+        })
     } else if auth == "basic" && username.is_empty() {
         Some("An email or username is required for this sign-in method".to_string())
     } else {
         None
     };
-    Ok((Connection { base_url, auth, username, token, ca_cert }, problem))
+    Ok((
+        Connection {
+            base_url,
+            auth,
+            username,
+            token,
+            ca_cert,
+        },
+        problem,
+    ))
 }
 
 // ---- organization-wide connection (admin panel)
 
 pub async fn platform_panel(state: &AppState) -> Markup {
     let p = jira::platform(&state.db).await;
-    let (using,): (i64,) = query_as("SELECT COUNT(*) FROM jira_settings WHERE source = 'platform' AND enabled = 1")
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or((0,));
+    let (using,): (i64,) =
+        query_as("SELECT COUNT(*) FROM jira_settings WHERE source = 'platform' AND enabled = 1")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or((0,));
     panel(
         "Organization Jira",
         html! {
@@ -118,17 +147,31 @@ pub async fn platform_panel(state: &AppState) -> Markup {
     )
 }
 
-pub async fn save_platform(State(state): State<AppState>, user: User, Form(f): Form<SettingsForm>) -> Res<Response> {
+pub async fn save_platform(
+    State(state): State<AppState>,
+    user: User,
+    Form(f): Form<SettingsForm>,
+) -> Res<Response> {
     require(user.has("admin.jira"))?;
     let old = jira::platform(&state.db).await;
     let (c, problem) = connection(&f, &old.base_url, &old.token)?;
-    let mut p = jira::Platform { enabled: f.enabled.is_some(), base_url: c.base_url, auth: c.auth, username: c.username, token: c.token, ca_cert: c.ca_cert };
-    let mut outcome: Result<String, String> = Ok("Saved. The organization's Jira connection is switched off.".into());
+    let mut p = jira::Platform {
+        enabled: f.enabled.is_some(),
+        base_url: c.base_url,
+        auth: c.auth,
+        username: c.username,
+        token: c.token,
+        ca_cert: c.ca_cert,
+    };
+    let mut outcome: Result<String, String> =
+        Ok("Saved. The organization's Jira connection is switched off.".into());
     if p.enabled {
         outcome = match problem {
             Some(e) => Err(e),
             None => match Client::new(&state, &Settings::default().with_platform(&p)) {
-                Ok(client) => client.check_account().await.map(|who| format!("Saved. {who} Team admins can now use it for their projects.")),
+                Ok(client) => client.check_account().await.map(|who| {
+                    format!("Saved. {who} Team admins can now use it for their projects.")
+                }),
                 Err(e) => Err(e),
             },
         };
@@ -137,10 +180,17 @@ pub async fn save_platform(State(state): State<AppState>, user: User, Form(f): F
         p.enabled = false;
     }
     crate::db::set_setting(&state.db, "jira", &p).await?;
-    tracing::warn!("organization Jira connection changed by {} (enabled: {})", user.username, p.enabled);
+    tracing::warn!(
+        "organization Jira connection changed by {} (enabled: {})",
+        user.username,
+        p.enabled
+    );
     let (key, message) = match outcome {
         Ok(m) => ("msg", m),
-        Err(e) => ("error", format!("Saved, but the connection was left switched off: {e}")),
+        Err(e) => (
+            "error",
+            format!("Saved, but the connection was left switched off: {e}"),
+        ),
     };
     let q: String = url::form_urlencoded::byte_serialize(message.as_bytes()).collect();
     Ok(redirect(format!("/admin?tab=jira&{key}={q}")))
@@ -151,12 +201,17 @@ pub async fn save_platform(State(state): State<AppState>, user: User, Form(f): F
 /// The Jira panel on the project page. Only team admins can change it: it either stores
 /// credentials or spends the organization's.
 pub async fn settings_panel(state: &AppState, project_id: i64, team_admin: bool) -> Res<Markup> {
-    let stored = jira::stored_settings(&state.db, project_id).await?.unwrap_or_default();
+    let stored = jira::stored_settings(&state.db, project_id)
+        .await?
+        .unwrap_or_default();
     let platform = jira::platform(&state.db).await;
-    let effective = jira::settings(&state.db, project_id).await?.unwrap_or_default();
+    let effective = jira::settings(&state.db, project_id)
+        .await?
+        .unwrap_or_default();
     // Offer the organization's connection when it exists; keep showing it for a project already on it.
     let offer_platform = platform.usable() || stored.uses_platform();
-    let on_platform = stored.uses_platform() || (offer_platform && stored.base_url.is_empty() && !stored.enabled);
+    let on_platform =
+        stored.uses_platform() || (offer_platform && stored.base_url.is_empty() && !stored.enabled);
     let base = format!("/projects/{project_id}/jira");
     Ok(panel(
         "Jira",
@@ -246,20 +301,42 @@ fn project_back(project_id: i64, key: &str, message: &str) -> Response {
     redirect(format!("/projects/{project_id}?jira_{key}={q}#jira"))
 }
 
-pub async fn save_settings(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<SettingsForm>) -> Res<Response> {
+pub async fn save_settings(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<SettingsForm>,
+) -> Res<Response> {
     require(project_access(&state.db, &user, id).await?.team_admin)?;
-    let old = jira::stored_settings(&state.db, id).await?.unwrap_or_default();
+    let old = jira::stored_settings(&state.db, id)
+        .await?
+        .unwrap_or_default();
     let platform = jira::platform(&state.db).await;
     let use_platform = f.source == "platform";
     let project_key = f.project_key.trim().to_uppercase();
-    let issue_type = if f.issue_type.trim().is_empty() { "Task".to_string() } else { f.issue_type.trim().to_string() };
+    let issue_type = if f.issue_type.trim().is_empty() {
+        "Task".to_string()
+    } else {
+        f.issue_type.trim().to_string()
+    };
     let enabled = f.enabled.is_some();
 
     // What gets stored, and what (if anything) stops it from being enabled.
     let (mut cfg, mut problem) = if use_platform {
         // The project's own connection fields are kept as they were, in case it switches back.
-        let cfg = Settings { project_id: id, project_key, issue_type, enabled, source: "platform".into(), ..old.clone() };
-        (cfg, (!platform.usable()).then(|| "The organization's Jira connection is not available".to_string()))
+        let cfg = Settings {
+            project_id: id,
+            project_key,
+            issue_type,
+            enabled,
+            source: "platform".into(),
+            ..old.clone()
+        };
+        (
+            cfg,
+            (!platform.usable())
+                .then(|| "The organization's Jira connection is not available".to_string()),
+        )
     } else {
         let (c, problem) = connection(&f, &old.base_url, &old.token)?;
         let cfg = Settings {
@@ -279,14 +356,22 @@ pub async fn save_settings(State(state): State<AppState>, user: User, Path(id): 
     if problem.is_none() && cfg.project_key.is_empty() {
         problem = Some("The Jira project key is required".into());
     }
-    let mut outcome: Result<String, String> = Ok("Jira settings saved. Jira is disabled for this project.".into());
+    let mut outcome: Result<String, String> =
+        Ok("Jira settings saved. Jira is disabled for this project.".into());
     if cfg.enabled {
         outcome = match problem {
             Some(e) => Err(e),
             None => {
-                let effective = if use_platform { cfg.clone().with_platform(&platform) } else { cfg.clone() };
+                let effective = if use_platform {
+                    cfg.clone().with_platform(&platform)
+                } else {
+                    cfg.clone()
+                };
                 match Client::new(&state, &effective) {
-                    Ok(client) => client.check().await.map(|who| format!("Jira settings saved. {who}")),
+                    Ok(client) => client
+                        .check()
+                        .await
+                        .map(|who| format!("Jira settings saved. {who}")),
                     Err(e) => Err(e),
                 }
             }
@@ -295,7 +380,10 @@ pub async fn save_settings(State(state): State<AppState>, user: User, Path(id): 
     if outcome.is_err() {
         cfg.enabled = false;
     }
-    query("DELETE FROM jira_settings WHERE project_id = ?").bind(id).execute(&state.db).await?;
+    query("DELETE FROM jira_settings WHERE project_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
     query("INSERT INTO jira_settings (project_id, base_url, auth, username, token, project_key, issue_type, ca_cert, enabled, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(id)
         .bind(&cfg.base_url)
@@ -309,10 +397,19 @@ pub async fn save_settings(State(state): State<AppState>, user: User, Path(id): 
         .bind(&cfg.source)
         .execute(&state.db)
         .await?;
-    tracing::warn!("Jira settings of project {id} changed by {} (source: {}, enabled: {})", user.username, cfg.source, cfg.enabled);
+    tracing::warn!(
+        "Jira settings of project {id} changed by {} (source: {}, enabled: {})",
+        user.username,
+        cfg.source,
+        cfg.enabled
+    );
     Ok(match outcome {
         Ok(m) => project_back(id, "msg", &m),
-        Err(e) => project_back(id, "error", &format!("Jira settings saved, but Jira was left disabled: {e}")),
+        Err(e) => project_back(
+            id,
+            "error",
+            &format!("Jira settings saved, but Jira was left disabled: {e}"),
+        ),
     })
 }
 
@@ -327,14 +424,27 @@ struct Ctx {
 async fn ctx(state: &AppState, user: &User, card_id: i64) -> Res<Ctx> {
     let card = ops::get_card(&state.db, card_id).await?;
     let access = board_access(&state.db, user, card.board_id).await?;
-    let cfg = jira::settings(&state.db, access.project_id).await?.filter(Settings::usable);
-    Ok(Ctx { can_edit: access.can_edit_card(card.created_by, user.id), card, cfg })
+    let cfg = jira::settings(&state.db, access.project_id)
+        .await?
+        .filter(Settings::usable);
+    Ok(Ctx {
+        can_edit: access.can_edit_card(card.created_by, user.id),
+        card,
+        cfg,
+    })
 }
 
 /// Loaded into the card modal after it opens, so a slow Jira never delays the card itself.
-async fn render(state: &AppState, user: &User, card_id: i64, notice: Option<Result<String, String>>) -> Res<Markup> {
+async fn render(
+    state: &AppState,
+    user: &User,
+    card_id: i64,
+    notice: Option<Result<String, String>>,
+) -> Res<Markup> {
     let c = ctx(state, user, card_id).await?;
-    let Some(cfg) = c.cfg else { return Ok(html! {}) };
+    let Some(cfg) = c.cfg else {
+        return Ok(html! {});
+    };
     let link = jira::link(&state.db, card_id).await?;
     let base = format!("/cards/{card_id}/jira");
     let heading = "text-xs font-semibold uppercase tracking-wide opacity-60";
@@ -342,7 +452,11 @@ async fn render(state: &AppState, user: &User, card_id: i64, notice: Option<Resu
         Some(l) => match Client::new(state, &cfg) {
             Ok(client) => {
                 let status = client.status(&l.issue_key).await;
-                let moves = if c.can_edit { client.transitions(&l.issue_key).await.unwrap_or_default() } else { Vec::new() };
+                let moves = if c.can_edit {
+                    client.transitions(&l.issue_key).await.unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 Some((status, moves))
             }
             Err(e) => Some((Err(e), Vec::new())),
@@ -410,22 +524,38 @@ async fn render(state: &AppState, user: &User, card_id: i64, notice: Option<Resu
     })
 }
 
-pub async fn panel_fragment(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Markup> {
+pub async fn panel_fragment(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Markup> {
     render(&state, &user, id, None).await
 }
 
 async fn editable(state: &AppState, user: &User, card_id: i64) -> Res<(ops::Card, Settings)> {
     let c = ctx(state, user, card_id).await?;
     require(c.can_edit)?;
-    let cfg = c.cfg.ok_or_else(|| bad("Jira is not set up for this project"))?;
+    let cfg = c
+        .cfg
+        .ok_or_else(|| bad("Jira is not set up for this project"))?;
     Ok((c.card, cfg))
 }
 
-pub async fn create(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn create(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     editable(&state, &user, id).await?;
-    let notice = jira::create(&state, id).await.map(|key| format!("Created {key}."));
+    let notice = jira::create(&state, id)
+        .await
+        .map(|key| format!("Created {key}."));
     // The board refresh puts the issue key on the card's tile.
-    Ok((super::REFRESH, render(&state, &user, id, Some(notice)).await?).into_response())
+    Ok((
+        super::REFRESH,
+        render(&state, &user, id, Some(notice)).await?,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
@@ -433,11 +563,19 @@ pub struct TransitionForm {
     transition: String,
 }
 
-pub async fn transition(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<TransitionForm>) -> Res<Markup> {
+pub async fn transition(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<TransitionForm>,
+) -> Res<Markup> {
     let (_, cfg) = editable(&state, &user, id).await?;
     let link = jira::link(&state.db, id).await?.ok_or(AppError::NotFound)?;
     let outcome = match Client::new(&state, &cfg) {
-        Ok(client) => client.transition(&link.issue_key, &f.transition).await.map(|_| "Moved.".to_string()),
+        Ok(client) => client
+            .transition(&link.issue_key, &f.transition)
+            .await
+            .map(|_| "Moved.".to_string()),
         Err(e) => Err(e),
     };
     render(&state, &user, id, Some(outcome)).await
@@ -446,20 +584,51 @@ pub async fn transition(State(state): State<AppState>, user: User, Path(id): Pat
 pub async fn resync(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Markup> {
     editable(&state, &user, id).await?;
     // Forget what was sent so everything goes out again.
-    query("UPDATE jira_links SET pushed_summary = '', pushed_description = '' WHERE card_id = ?").bind(id).execute(&state.db).await?;
-    query("UPDATE jira_comments SET pushed_body = '' WHERE card_id = ?").bind(id).execute(&state.db).await?;
+    query("UPDATE jira_links SET pushed_summary = '', pushed_description = '' WHERE card_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    query("UPDATE jira_comments SET pushed_body = '' WHERE card_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
     jira::push(&state, id).await;
-    let failed = jira::link(&state.db, id).await?.is_some_and(|l| !l.last_error.is_empty());
-    render(&state, &user, id, (!failed).then(|| Ok("Sent to Jira.".to_string()))).await
+    let failed = jira::link(&state.db, id)
+        .await?
+        .is_some_and(|l| !l.last_error.is_empty());
+    render(
+        &state,
+        &user,
+        id,
+        (!failed).then(|| Ok("Sent to Jira.".to_string())),
+    )
+    .await
 }
 
-pub async fn unlink(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn unlink(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     let c = ctx(&state, &user, id).await?;
     require(c.can_edit)?;
     let _ = c.card;
-    for sql in ["DELETE FROM jira_links WHERE card_id = ?", "DELETE FROM jira_comments WHERE card_id = ?", "DELETE FROM jira_files WHERE card_id = ?"] {
+    for sql in [
+        "DELETE FROM jira_links WHERE card_id = ?",
+        "DELETE FROM jira_comments WHERE card_id = ?",
+        "DELETE FROM jira_files WHERE card_id = ?",
+    ] {
         query(sql).bind(id).execute(&state.db).await?;
     }
-    Ok((super::REFRESH, render(&state, &user, id, Some(Ok("Unlinked. The Jira issue was left as it is.".to_string()))).await?).into_response())
+    Ok((
+        super::REFRESH,
+        render(
+            &state,
+            &user,
+            id,
+            Some(Ok("Unlinked. The Jira issue was left as it is.".to_string())),
+        )
+        .await?,
+    )
+        .into_response())
 }
-

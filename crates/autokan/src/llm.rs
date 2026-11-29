@@ -5,8 +5,8 @@
 //! board's history can be continued by a different service. `Session` converts that history into
 //! the provider's native format once, then keeps the native transcript append-only for the rest
 //! of the turn.
-use crate::db::{query, query_as};
 use crate::db::{get_setting, Db};
+use crate::db::{query, query_as};
 use crate::error::{bad, Res};
 use crate::ops::Column;
 use serde::{Deserialize, Serialize};
@@ -16,9 +16,17 @@ use tokio::sync::mpsc::Sender;
 
 /// (key, label, default base URL)
 pub const KINDS: &[(&str, &str, &str)] = &[
-    ("anthropic", "Claude (Anthropic)", "https://api.anthropic.com"),
+    (
+        "anthropic",
+        "Claude (Anthropic)",
+        "https://api.anthropic.com",
+    ),
     ("openai", "ChatGPT (OpenAI)", "https://api.openai.com/v1"),
-    ("gemini", "Gemini (Google)", "https://generativelanguage.googleapis.com/v1beta/openai"),
+    (
+        "gemini",
+        "Gemini (Google)",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+    ),
     ("compatible", "OpenAI-compatible (self-hosted or proxy)", ""),
 ];
 
@@ -43,12 +51,24 @@ impl Service {
         serde_json::from_str(&self.models).unwrap_or_default()
     }
     pub fn kind_label(&self) -> &'static str {
-        KINDS.iter().find(|k| k.0 == self.kind).map(|k| k.1).unwrap_or("Unknown")
+        KINDS
+            .iter()
+            .find(|k| k.0 == self.kind)
+            .map(|k| k.1)
+            .unwrap_or("Unknown")
     }
     /// Configured base URL, or the provider's public endpoint.
     pub fn url(&self) -> String {
-        let default = KINDS.iter().find(|k| k.0 == self.kind).map(|k| k.2).unwrap_or("");
-        let base = if self.base_url.trim().is_empty() { default } else { self.base_url.trim() };
+        let default = KINDS
+            .iter()
+            .find(|k| k.0 == self.kind)
+            .map(|k| k.2)
+            .unwrap_or("");
+        let base = if self.base_url.trim().is_empty() {
+            default
+        } else {
+            self.base_url.trim()
+        };
         base.trim_end_matches('/').to_string()
     }
 }
@@ -56,16 +76,20 @@ impl Service {
 const SERVICE_COLUMNS: &str = "id, name, kind, base_url, api_key, models, enabled";
 
 pub async fn services(db: &Db) -> Res<Vec<Service>> {
-    Ok(query_as(&format!("SELECT {SERVICE_COLUMNS} FROM llm_services ORDER BY name"))
-        .fetch_all(db)
-        .await?)
+    Ok(query_as(&format!(
+        "SELECT {SERVICE_COLUMNS} FROM llm_services ORDER BY name"
+    ))
+    .fetch_all(db)
+    .await?)
 }
 
 pub async fn service(db: &Db, id: i64) -> Res<Option<Service>> {
-    Ok(query_as(&format!("SELECT {SERVICE_COLUMNS} FROM llm_services WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(db)
-        .await?)
+    Ok(query_as(&format!(
+        "SELECT {SERVICE_COLUMNS} FROM llm_services WHERE id = ?"
+    ))
+    .bind(id)
+    .fetch_optional(db)
+    .await?)
 }
 
 /// Platform-wide agent settings (admin panel).
@@ -93,11 +117,12 @@ impl Target {
 /// Column override -> project default -> platform default.
 pub async fn resolve(db: &Db, project_id: i64, column: Option<&Column>) -> Result<Target, String> {
     let err = |e: anyhow::Error| format!("database error: {e}");
-    let project: Option<(Option<i64>, String)> = query_as("SELECT agent_service_id, agent_model FROM projects WHERE id = ?")
-        .bind(project_id)
-        .fetch_optional(db)
-        .await
-        .map_err(err)?;
+    let project: Option<(Option<i64>, String)> =
+        query_as("SELECT agent_service_id, agent_model FROM projects WHERE id = ?")
+            .bind(project_id)
+            .fetch_optional(db)
+            .await
+            .map_err(err)?;
     let defaults: AgentDefaults = get_setting(db, "agent").await;
     let mut levels: Vec<(Option<i64>, String, &'static str)> = Vec::new();
     if let Some(c) = column {
@@ -110,24 +135,38 @@ pub async fn resolve(db: &Db, project_id: i64, column: Option<&Column>) -> Resul
 
     for (service_id, model, source) in levels {
         let Some(id) = service_id else { continue };
-        let Some(service) = service(db, id).await.map_err(|e| e.message())? else { continue };
+        let Some(service) = service(db, id).await.map_err(|e| e.message())? else {
+            continue;
+        };
         if !service.enabled {
-            return Err(format!("The agent service “{}” (chosen by the {source}) is disabled.", service.name));
+            return Err(format!(
+                "The agent service “{}” (chosen by the {source}) is disabled.",
+                service.name
+            ));
         }
         let models = service.model_list();
         // A model that was later removed from the service falls back to the service's first model.
         let model = match models.iter().find(|m| **m == model) {
             Some(m) => m.clone(),
-            None => models.first().cloned().ok_or(format!("The agent service “{}” has no models configured.", service.name))?,
+            None => models.first().cloned().ok_or(format!(
+                "The agent service “{}” has no models configured.",
+                service.name
+            ))?,
         };
-        return Ok(Target { service, model, source });
+        return Ok(Target {
+            service,
+            model,
+            source,
+        });
     }
     Err("No agent service is configured. An administrator can add one under Admin → Agent services, then pick a default there or on the project page.".into())
 }
 
 /// Form value for a service / model choice: `"<service id>|<model>"`, or empty for "inherit".
 pub fn target_value(service_id: Option<i64>, model: &str) -> String {
-    service_id.map(|id| format!("{id}|{model}")).unwrap_or_default()
+    service_id
+        .map(|id| format!("{id}|{model}"))
+        .unwrap_or_default()
 }
 
 pub async fn parse_target(db: &Db, value: &str) -> Res<(Option<i64>, String)> {
@@ -135,9 +174,15 @@ pub async fn parse_target(db: &Db, value: &str) -> Res<(Option<i64>, String)> {
     if value.is_empty() {
         return Ok((None, String::new()));
     }
-    let (id, model) = value.split_once('|').ok_or_else(|| bad("Invalid service / model choice"))?;
-    let id: i64 = id.parse().map_err(|_| bad("Invalid service / model choice"))?;
-    let svc = service(db, id).await?.ok_or_else(|| bad("That agent service no longer exists"))?;
+    let (id, model) = value
+        .split_once('|')
+        .ok_or_else(|| bad("Invalid service / model choice"))?;
+    let id: i64 = id
+        .parse()
+        .map_err(|_| bad("Invalid service / model choice"))?;
+    let svc = service(db, id)
+        .await?
+        .ok_or_else(|| bad("That agent service no longer exists"))?;
     if !svc.model_list().iter().any(|m| m == model) {
         return Err(bad("That model is not offered by the chosen service"));
     }
@@ -165,7 +210,9 @@ pub struct Reply {
 }
 
 async fn emit(tx: &Sender<Value>, v: Value) -> Result<(), String> {
-    tx.send(v).await.map_err(|_| "The browser disconnected".to_string())
+    tx.send(v)
+        .await
+        .map_err(|_| "The browser disconnected".to_string())
 }
 
 /// Reads the `data:` payloads of a server-sent event stream.
@@ -227,7 +274,15 @@ fn anthropic_tools(tools: &[Value]) -> Vec<Value> {
 
 /// Anthropic only accepts `[a-zA-Z0-9_-]` in tool-use ids; ids minted by other providers may not comply.
 fn anthropic_id(id: &str) -> String {
-    id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// Stored (OpenAI-style) history -> Anthropic `messages`. Tool results are grouped into one user
@@ -238,7 +293,9 @@ fn anthropic_messages(history: &[Value]) -> Vec<Value> {
         match m["role"].as_str().unwrap_or("") {
             "user" => {
                 if let Some(text) = m["content"].as_str().filter(|t| !t.trim().is_empty()) {
-                    out.push(json!({ "role": "user", "content": [{ "type": "text", "text": text }] }));
+                    out.push(
+                        json!({ "role": "user", "content": [{ "type": "text", "text": text }] }),
+                    );
                 }
             }
             "assistant" => {
@@ -270,7 +327,8 @@ fn anthropic_messages(history: &[Value]) -> Vec<Value> {
                     "content": m["content"].as_str().unwrap_or(""),
                 });
                 let merged = out.last_mut().is_some_and(|last| {
-                    let is_results = last["role"] == "user" && last["content"][0]["type"] == "tool_result";
+                    let is_results =
+                        last["role"] == "user" && last["content"][0]["type"] == "tool_result";
                     if is_results {
                         if let Some(content) = last["content"].as_array_mut() {
                             content.push(block.clone());
@@ -340,11 +398,20 @@ impl Session {
             "anthropic" => anthropic_messages(history),
             kind => openai_messages(history, kind == "gemini"),
         };
-        Session { target, system, tools, messages }
+        Session {
+            target,
+            system,
+            tools,
+            messages,
+        }
     }
 
     /// Ask the model for its next step. Text is streamed to the browser as it arrives.
-    pub async fn step(&mut self, http: &reqwest::Client, tx: &Sender<Value>) -> Result<Reply, String> {
+    pub async fn step(
+        &mut self,
+        http: &reqwest::Client,
+        tx: &Sender<Value>,
+    ) -> Result<Reply, String> {
         if self.target.service.kind == "anthropic" {
             self.step_anthropic(http, tx).await
         } else {
@@ -360,15 +427,21 @@ impl Session {
                 .map(|(id, content)| json!({ "type": "tool_result", "tool_use_id": anthropic_id(id), "content": content }))
                 .collect();
             // All results of one assistant turn go back in a single user message.
-            self.messages.push(json!({ "role": "user", "content": blocks }));
+            self.messages
+                .push(json!({ "role": "user", "content": blocks }));
         } else {
             for (id, content) in results {
-                self.messages.push(json!({ "role": "tool", "tool_call_id": id, "content": content }));
+                self.messages
+                    .push(json!({ "role": "tool", "tool_call_id": id, "content": content }));
             }
         }
     }
 
-    async fn step_openai(&mut self, http: &reqwest::Client, tx: &Sender<Value>) -> Result<Reply, String> {
+    async fn step_openai(
+        &mut self,
+        http: &reqwest::Client,
+        tx: &Sender<Value>,
+    ) -> Result<Reply, String> {
         let svc = &self.target.service;
         let url = format!("{}/chat/completions", svc.url());
         let mut messages = vec![json!({ "role": "system", "content": self.system })];
@@ -379,7 +452,10 @@ impl Session {
         if !svc.api_key.is_empty() {
             req = req.bearer_auth(&svc.api_key);
         }
-        let resp = req.send().await.map_err(|e| format!("Could not reach {} at {url}: {e}", svc.name))?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach {} at {url}: {e}", svc.name))?;
         let resp = check_status(resp, &svc.name).await?;
         let is_stream = resp
             .headers()
@@ -390,7 +466,10 @@ impl Session {
 
         if !is_stream {
             // The server ignored `stream: true`; accept a plain completion.
-            let v: Value = resp.json().await.map_err(|e| format!("Unreadable response from {}: {e}", svc.name))?;
+            let v: Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("Unreadable response from {}: {e}", svc.name))?;
             let msg = &v["choices"][0]["message"];
             if let Some(t) = msg["content"].as_str() {
                 reply.content = t.to_string();
@@ -399,20 +478,35 @@ impl Session {
             for tc in msg["tool_calls"].as_array().into_iter().flatten() {
                 reply.tool_calls.push(ToolCall {
                     id: tc["id"].as_str().unwrap_or_default().to_string(),
-                    name: tc["function"]["name"].as_str().unwrap_or_default().to_string(),
-                    arguments: tc["function"]["arguments"].as_str().unwrap_or("{}").to_string(),
+                    name: tc["function"]["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    arguments: tc["function"]["arguments"]
+                        .as_str()
+                        .unwrap_or("{}")
+                        .to_string(),
                     extra: tc.get("extra_content").filter(|e| e.is_object()).cloned(),
                 });
             }
         } else {
-            let mut sse = SseReader { resp, buf: Vec::new() };
+            let mut sse = SseReader {
+                resp,
+                buf: Vec::new(),
+            };
             while let Some(data) = sse.next().await? {
                 if data == "[DONE]" {
                     break;
                 }
-                let Ok(v) = serde_json::from_str::<Value>(&data) else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(&data) else {
+                    continue;
+                };
                 if let Some(err) = v.get("error") {
-                    return Err(format!("{} reported an error: {}", svc.name, err["message"].as_str().unwrap_or(&err.to_string())));
+                    return Err(format!(
+                        "{} reported an error: {}",
+                        svc.name,
+                        err["message"].as_str().unwrap_or(&err.to_string())
+                    ));
                 }
                 let delta = &v["choices"][0]["delta"];
                 if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
@@ -478,10 +572,17 @@ impl Session {
     fn anthropic_fallbacks(&self) -> bool {
         let first_party = self.target.service.url() == "https://api.anthropic.com";
         let model = self.target.model.as_str();
-        first_party && ["claude-fable-5-1", "claude-opus-5", "claude-sonnet-5-5"].iter().any(|p| model.starts_with(p))
+        first_party
+            && ["claude-fable-5-1", "claude-opus-5", "claude-sonnet-5-5"]
+                .iter()
+                .any(|p| model.starts_with(p))
     }
 
-    async fn step_anthropic(&mut self, http: &reqwest::Client, tx: &Sender<Value>) -> Result<Reply, String> {
+    async fn step_anthropic(
+        &mut self,
+        http: &reqwest::Client,
+        tx: &Sender<Value>,
+    ) -> Result<Reply, String> {
         let svc = &self.target.service;
         let url = format!("{}/v1/messages", svc.url());
         // `thinking` is left unset on purpose: current Claude models think adaptively by default,
@@ -496,7 +597,9 @@ impl Session {
             // Cache the growing prefix (tools, system, earlier messages) between tool rounds.
             "cache_control": { "type": "ephemeral" },
         });
-        let mut req = http.post(&url).header("anthropic-version", ANTHROPIC_VERSION);
+        let mut req = http
+            .post(&url)
+            .header("anthropic-version", ANTHROPIC_VERSION);
         if !svc.api_key.is_empty() {
             req = req.header("x-api-key", &svc.api_key);
         }
@@ -504,7 +607,11 @@ impl Session {
             body["fallbacks"] = json!("default");
             req = req.header("anthropic-beta", "server-side-fallback-2026-07-01");
         }
-        let resp = req.json(&body).send().await.map_err(|e| format!("Could not reach {} at {url}: {e}", svc.name))?;
+        let resp = req
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach {} at {url}: {e}", svc.name))?;
         let resp = check_status(resp, &svc.name).await?;
 
         // Rebuild the response's content blocks exactly as sent, so they can be passed back unchanged.
@@ -512,9 +619,14 @@ impl Session {
         let mut partial_json: Vec<String> = Vec::new();
         let mut stop_reason = String::new();
         let mut stop_category = String::new();
-        let mut sse = SseReader { resp, buf: Vec::new() };
+        let mut sse = SseReader {
+            resp,
+            buf: Vec::new(),
+        };
         while let Some(data) = sse.next().await? {
-            let Ok(ev) = serde_json::from_str::<Value>(&data) else { continue };
+            let Ok(ev) = serde_json::from_str::<Value>(&data) else {
+                continue;
+            };
             let index = ev["index"].as_u64().unwrap_or(0) as usize;
             match ev["type"].as_str().unwrap_or("") {
                 "content_block_start" => {
@@ -528,7 +640,9 @@ impl Session {
                     blocks[index] = ev["content_block"].clone();
                 }
                 "content_block_delta" => {
-                    let Some(block) = blocks.get_mut(index) else { continue };
+                    let Some(block) = blocks.get_mut(index) else {
+                        continue;
+                    };
                     let delta = &ev["delta"];
                     let append = |block: &mut Value, key: &str, text: &str| {
                         let mut s = block[key].as_str().unwrap_or("").to_string();
@@ -543,8 +657,11 @@ impl Session {
                                 emit(tx, json!({ "type": "delta", "text": text })).await?;
                             }
                         }
-                        "input_json_delta" => partial_json[index].push_str(delta["partial_json"].as_str().unwrap_or("")),
-                        "thinking_delta" => append(block, "thinking", delta["thinking"].as_str().unwrap_or("")),
+                        "input_json_delta" => partial_json[index]
+                            .push_str(delta["partial_json"].as_str().unwrap_or("")),
+                        "thinking_delta" => {
+                            append(block, "thinking", delta["thinking"].as_str().unwrap_or(""))
+                        }
                         "signature_delta" => block["signature"] = delta["signature"].clone(),
                         _ => {}
                     }
@@ -553,13 +670,21 @@ impl Session {
                     if let Some(r) = ev["delta"]["stop_reason"].as_str() {
                         stop_reason = r.to_string();
                     }
-                    let details = if ev["delta"]["stop_details"].is_object() { &ev["delta"]["stop_details"] } else { &ev["stop_details"] };
+                    let details = if ev["delta"]["stop_details"].is_object() {
+                        &ev["delta"]["stop_details"]
+                    } else {
+                        &ev["stop_details"]
+                    };
                     if let Some(c) = details["category"].as_str() {
                         stop_category = c.to_string();
                     }
                 }
                 "error" => {
-                    return Err(format!("{} reported an error: {}", svc.name, ev["error"]["message"].as_str().unwrap_or("unknown error")));
+                    return Err(format!(
+                        "{} reported an error: {}",
+                        svc.name,
+                        ev["error"]["message"].as_str().unwrap_or("unknown error")
+                    ));
                 }
                 _ => {}
             }
@@ -567,7 +692,11 @@ impl Session {
 
         // Always check the stop reason before using the content.
         if stop_reason == "refusal" {
-            let category = if stop_category.is_empty() { String::new() } else { format!(" (category: {stop_category})") };
+            let category = if stop_category.is_empty() {
+                String::new()
+            } else {
+                format!(" (category: {stop_category})")
+            };
             return Err(format!("{} declined this request{category}. Nothing was changed by this step; try rephrasing.", self.target.model));
         }
 
@@ -591,10 +720,17 @@ impl Session {
                 _ if before_boundary => continue,
                 "tool_use" => {
                     let raw = std::mem::take(&mut partial_json[i]);
-                    let raw = if raw.trim().is_empty() { "{}".to_string() } else { raw };
+                    let raw = if raw.trim().is_empty() {
+                        "{}".to_string()
+                    } else {
+                        raw
+                    };
                     // The native block must carry an object; invalid input is reported back to the
                     // model as a failed call by the caller, which parses `arguments` strictly.
-                    block["input"] = serde_json::from_str::<Value>(&raw).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+                    block["input"] = serde_json::from_str::<Value>(&raw)
+                        .ok()
+                        .filter(Value::is_object)
+                        .unwrap_or_else(|| json!({}));
                     reply.tool_calls.push(ToolCall {
                         id: block["id"].as_str().unwrap_or_default().to_string(),
                         name: block["name"].as_str().unwrap_or_default().to_string(),
@@ -612,7 +748,8 @@ impl Session {
             return Err("The model's response was cut off at the output limit in the middle of a tool call, so nothing was run. Try a smaller request.".into());
         }
         if !content.is_empty() {
-            self.messages.push(json!({ "role": "assistant", "content": content }));
+            self.messages
+                .push(json!({ "role": "assistant", "content": content }));
         }
         Ok(reply)
     }
@@ -622,7 +759,9 @@ impl Session {
 pub async fn list_models(http: &reqwest::Client, svc: &Service) -> Result<Vec<String>, String> {
     let (url, req) = if svc.kind == "anthropic" {
         let url = format!("{}/v1/models?limit=1000", svc.url());
-        let mut req = http.get(&url).header("anthropic-version", ANTHROPIC_VERSION);
+        let mut req = http
+            .get(&url)
+            .header("anthropic-version", ANTHROPIC_VERSION);
         if !svc.api_key.is_empty() {
             req = req.header("x-api-key", &svc.api_key);
         }
@@ -728,4 +867,12 @@ pub async fn migrate_legacy(db: &Db) -> anyhow::Result<()> {
     Ok(())
 }
 
-crate::row_struct!(Service { id, name, kind, base_url, api_key, models, enabled });
+crate::row_struct!(Service {
+    id,
+    name,
+    kind,
+    base_url,
+    api_key,
+    models,
+    enabled
+});

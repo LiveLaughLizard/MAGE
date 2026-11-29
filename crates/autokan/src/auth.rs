@@ -1,7 +1,9 @@
-use crate::db::{query, query_as};
 use crate::db::Db;
+use crate::db::{query, query_as};
 use crate::AppState;
-use argon2::password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{
+    rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
+};
 use argon2::Argon2;
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::{header, request::Parts, Method, StatusCode};
@@ -16,14 +18,29 @@ pub const SESSION_COOKIE: &str = "autokan_session";
 
 /// Platform-level permissions that can be bundled into roles and mapped to OIDC groups.
 pub const PERMISSIONS: &[(&str, &str)] = &[
-    ("platform.admin", "Full platform administrator (implies everything below)"),
-    ("admin.oidc", "Admin panel: configure single sign-on (OIDC, LDAP, SAML)"),
+    (
+        "platform.admin",
+        "Full platform administrator (implies everything below)",
+    ),
+    (
+        "admin.oidc",
+        "Admin panel: configure single sign-on (OIDC, LDAP, SAML)",
+    ),
     ("admin.rbac", "Admin panel: manage roles and group mappings"),
     ("admin.users", "Admin panel: view, enable and disable users"),
-    ("admin.agent", "Admin panel: configure agent LLM services, API keys and defaults"),
-    ("admin.jira", "Admin panel: configure the organization's Jira connection"),
+    (
+        "admin.agent",
+        "Admin panel: configure agent LLM services, API keys and defaults",
+    ),
+    (
+        "admin.jira",
+        "Admin panel: configure the organization's Jira connection",
+    ),
     ("teams.create", "Create teams"),
-    ("teams.manage", "Manage every team (acts as team admin everywhere)"),
+    (
+        "teams.manage",
+        "Manage every team (acts as team admin everywhere)",
+    ),
 ];
 
 #[derive(Clone, Debug)]
@@ -43,7 +60,9 @@ impl User {
         self.is_breakglass() || self.perms.contains("platform.admin") || self.perms.contains(perm)
     }
     pub fn sees_admin(&self) -> bool {
-        PERMISSIONS.iter().any(|(p, _)| p.starts_with("admin.") && self.has(p))
+        PERMISSIONS
+            .iter()
+            .any(|(p, _)| p.starts_with("admin.") && self.has(p))
     }
 }
 
@@ -96,7 +115,7 @@ pub async fn ensure_breakglass(db: &Db) -> anyhow::Result<()> {
         eprintln!("  username: {username}");
         eprintln!("  password: {password}");
         eprintln!("  This password is shown once. Store it somewhere safe.");
-        eprintln!("  Reset it later with: autokan reset-breakglass");
+        eprintln!("  Reset it later with: crack kanban reset-breakglass");
         eprintln!("=============================================================\n");
     } else {
         tracing::info!("break glass account '{username}' created from AUTOKAN_BREAKGLASS_PASSWORD");
@@ -107,9 +126,10 @@ pub async fn ensure_breakglass(db: &Db) -> anyhow::Result<()> {
 /// CLI recovery path: set a fresh random break glass password and revoke its sessions.
 pub async fn reset_breakglass(db: &Db) -> anyhow::Result<(String, String)> {
     ensure_breakglass(db).await?;
-    let (id, username): (i64, String) = query_as("SELECT id, username FROM users WHERE kind = 'breakglass'")
-        .fetch_one(db)
-        .await?;
+    let (id, username): (i64, String) =
+        query_as("SELECT id, username FROM users WHERE kind = 'breakglass'")
+            .fetch_one(db)
+            .await?;
     let password = random_token(12);
     set_password(db, id, &password).await?;
     Ok((username, password))
@@ -121,11 +141,18 @@ pub async fn set_password(db: &Db, user_id: i64, password: &str) -> anyhow::Resu
         .bind(user_id)
         .execute(db)
         .await?;
-    query("DELETE FROM sessions WHERE user_id = ?").bind(user_id).execute(db).await?;
+    query("DELETE FROM sessions WHERE user_id = ?")
+        .bind(user_id)
+        .execute(db)
+        .await?;
     Ok(())
 }
 
-pub async fn create_session(state: &AppState, user_id: i64, hours: i64) -> anyhow::Result<Cookie<'static>> {
+pub async fn create_session(
+    state: &AppState,
+    user_id: i64,
+    hours: i64,
+) -> anyhow::Result<Cookie<'static>> {
     let token = random_token(32);
     query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
         .bind(hash_token(&token))
@@ -175,7 +202,9 @@ async fn load_user(db: &Db, token: &str) -> anyhow::Result<Option<User>> {
     .bind(crate::db::epoch())
     .fetch_optional(db)
     .await?;
-    let Some((id, kind, username, display_name)) = row else { return Ok(None) };
+    let Some((id, kind, username, display_name)) = row else {
+        return Ok(None);
+    };
     let rows: Vec<(String,)> = query_as(
         "SELECT r.permissions FROM user_groups g JOIN group_mappings m ON m.group_name = g.group_name \
          JOIN roles r ON r.id = m.role_id WHERE g.user_id = ?",
@@ -187,7 +216,13 @@ async fn load_user(db: &Db, token: &str) -> anyhow::Result<Option<User>> {
     for (json,) in rows {
         perms.extend(serde_json::from_str::<Vec<String>>(&json).unwrap_or_default());
     }
-    Ok(Some(User { id, kind, username, display_name, perms }))
+    Ok(Some(User {
+        id,
+        kind,
+        username,
+        display_name,
+        perms,
+    }))
 }
 
 impl FromRequestParts<AppState> for User {
@@ -206,7 +241,12 @@ impl FromRequestParts<AppState> for User {
             }
         }
         if parts.headers.contains_key("hx-request") || parts.method != Method::GET {
-            Err((StatusCode::UNAUTHORIZED, [("HX-Redirect", "/login")], "Signed out").into_response())
+            Err((
+                StatusCode::UNAUTHORIZED,
+                [("HX-Redirect", "/login")],
+                "Signed out",
+            )
+                .into_response())
         } else {
             Err(Redirect::to("/login").into_response())
         }
@@ -219,8 +259,16 @@ pub async fn origin_guard(State(state): State<AppState>, req: Request, next: Nex
     // provider; it authenticates the request itself (signed response answering a request we issued).
     let exempt = req.uri().path() == "/auth/saml/acs";
     if !exempt && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
-        if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-            let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+        if let Some(origin) = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+        {
+            let host = req
+                .headers()
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
             let origin_host = origin.split("://").nth(1).unwrap_or("");
             let public = state.cfg.public_url.trim_end_matches('/');
             if origin_host != host && origin != public {
@@ -243,13 +291,17 @@ impl Throttle {
     const WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
 
     pub fn locked(&mut self) -> bool {
-        if self.window_start.is_some_and(|t| t.elapsed() > Self::WINDOW) {
+        if self
+            .window_start
+            .is_some_and(|t| t.elapsed() > Self::WINDOW)
+        {
             *self = Self::default();
         }
         self.failures >= Self::MAX_FAILURES
     }
     pub fn fail(&mut self) {
-        self.window_start.get_or_insert_with(std::time::Instant::now);
+        self.window_start
+            .get_or_insert_with(std::time::Instant::now);
         self.failures += 1;
     }
     pub fn reset(&mut self) {
@@ -277,22 +329,25 @@ pub async fn upsert_external_user(
     let clip = |s: &str| s.chars().take(255).collect::<String>();
     let (subject, username, display_name) = (clip(subject), clip(username), clip(display_name));
     let tx = db.begin().await.map_err(fail)?;
-    let existing: Option<(i64, bool)> = query_as("SELECT id, disabled FROM users WHERE subject = ?")
-        .bind(&subject)
-        .fetch_optional(&tx)
-        .await
-        .map_err(fail)?;
+    let existing: Option<(i64, bool)> =
+        query_as("SELECT id, disabled FROM users WHERE subject = ?")
+            .bind(&subject)
+            .fetch_optional(&tx)
+            .await
+            .map_err(fail)?;
     let (user_id, disabled) = match existing {
         Some((id, disabled)) => {
-            query("UPDATE users SET kind = ?, username = ?, display_name = ?, email = ? WHERE id = ?")
-                .bind(kind)
-                .bind(&username)
-                .bind(&display_name)
-                .bind(email.map(clip))
-                .bind(id)
-                .execute(&tx)
-                .await
-                .map_err(fail)?;
+            query(
+                "UPDATE users SET kind = ?, username = ?, display_name = ?, email = ? WHERE id = ?",
+            )
+            .bind(kind)
+            .bind(&username)
+            .bind(&display_name)
+            .bind(email.map(clip))
+            .bind(id)
+            .execute(&tx)
+            .await
+            .map_err(fail)?;
             (id, disabled)
         }
         None => {
@@ -309,7 +364,11 @@ pub async fn upsert_external_user(
             (id, false)
         }
     };
-    query("DELETE FROM user_groups WHERE user_id = ?").bind(user_id).execute(&tx).await.map_err(fail)?;
+    query("DELETE FROM user_groups WHERE user_id = ?")
+        .bind(user_id)
+        .execute(&tx)
+        .await
+        .map_err(fail)?;
     let mut seen: Vec<String> = Vec::new();
     for g in groups {
         // Skip duplicates (also ones differing only by case, which some databases treat as equal).
@@ -357,12 +416,16 @@ impl KeyedThrottle {
     pub fn fail(&mut self, key: &str) {
         if self.attempts.len() >= Self::MAX_KEYS {
             // Under a spray of made-up logins, forget expired entries rather than grow without bound.
-            self.attempts.retain(|_, (_, since)| since.elapsed() <= Self::WINDOW);
+            self.attempts
+                .retain(|_, (_, since)| since.elapsed() <= Self::WINDOW);
             if self.attempts.len() >= Self::MAX_KEYS {
                 return;
             }
         }
-        self.attempts.entry(key.to_string()).or_insert((0, std::time::Instant::now())).0 += 1;
+        self.attempts
+            .entry(key.to_string())
+            .or_insert((0, std::time::Instant::now()))
+            .0 += 1;
     }
     pub fn reset(&mut self, key: &str) {
         self.attempts.remove(key);

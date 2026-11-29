@@ -1,7 +1,7 @@
 //! Agent console endpoints: history fragment, streaming chat, and per-column "Send To Agent".
-use crate::db::query;
 use crate::agent;
 use crate::auth::User;
+use crate::db::query;
 use crate::error::{bad, Res};
 use crate::markdown;
 use crate::ops;
@@ -18,8 +18,16 @@ use serde_json::Value;
 use std::convert::Infallible;
 use tokio_stream::wrappers::ReceiverStream;
 
-pub async fn history(State(state): State<AppState>, user: User, Path(board_id): Path<i64>) -> Res<Markup> {
-    require(board_access(&state.db, &user, board_id).await?.participant())?;
+pub async fn history(
+    State(state): State<AppState>,
+    user: User,
+    Path(board_id): Path<i64>,
+) -> Res<Markup> {
+    require(
+        board_access(&state.db, &user, board_id)
+            .await?
+            .participant(),
+    )?;
     let messages = agent::history(&state.db, board_id, user.id).await?;
     Ok(html! {
         @if messages.is_empty() {
@@ -75,7 +83,14 @@ fn tool_line(name: &str, arguments: &str) -> Markup {
     }
 }
 
-fn stream(state: AppState, user: User, board_id: i64, content: String, display: Option<String>, column: Option<ops::Column>) -> Response {
+fn stream(
+    state: AppState,
+    user: User,
+    board_id: i64,
+    content: String,
+    display: Option<String>,
+    column: Option<ops::Column>,
+) -> Response {
     let (tx, rx) = tokio::sync::mpsc::channel::<Value>(64);
     tokio::spawn(async move {
         let sync = state.sync.clone();
@@ -87,7 +102,9 @@ fn stream(state: AppState, user: User, board_id: i64, content: String, display: 
     });
     let events: std::pin::Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
         Box::pin(ReceiverStream::new(rx).map(|v| Ok(Event::default().data(v.to_string()))));
-    Sse::new(events).keep_alive(KeepAlive::default()).into_response()
+    Sse::new(events)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -95,8 +112,17 @@ pub struct ChatForm {
     message: String,
 }
 
-pub async fn chat(State(state): State<AppState>, user: User, Path(board_id): Path<i64>, Form(f): Form<ChatForm>) -> Res<Response> {
-    require(board_access(&state.db, &user, board_id).await?.participant())?;
+pub async fn chat(
+    State(state): State<AppState>,
+    user: User,
+    Path(board_id): Path<i64>,
+    Form(f): Form<ChatForm>,
+) -> Res<Response> {
+    require(
+        board_access(&state.db, &user, board_id)
+            .await?
+            .participant(),
+    )?;
     let message = f.message.trim().to_string();
     if message.is_empty() {
         return Err(bad("Message cannot be empty"));
@@ -104,19 +130,42 @@ pub async fn chat(State(state): State<AppState>, user: User, Path(board_id): Pat
     Ok(stream(state, user, board_id, message, None, None))
 }
 
-pub async fn send_column(State(state): State<AppState>, user: User, Path(column_id): Path<i64>) -> Res<Response> {
+pub async fn send_column(
+    State(state): State<AppState>,
+    user: User,
+    Path(column_id): Path<i64>,
+) -> Res<Response> {
     let column = ops::get_column(&state.db, column_id).await?;
-    require(board_access(&state.db, &user, column.board_id).await?.participant())?;
+    require(
+        board_access(&state.db, &user, column.board_id)
+            .await?
+            .participant(),
+    )?;
     if column.agent_prompt.trim().is_empty() {
         return Err(bad("This column has no agent prompt yet"));
     }
     let (content, display) = agent::column_message(&state.db, &column).await?;
     let board_id = column.board_id;
-    Ok(stream(state, user, board_id, content, Some(display), Some(column)))
+    Ok(stream(
+        state,
+        user,
+        board_id,
+        content,
+        Some(display),
+        Some(column),
+    ))
 }
 
-pub async fn reset(State(state): State<AppState>, user: User, Path(board_id): Path<i64>) -> Res<Response> {
-    require(board_access(&state.db, &user, board_id).await?.participant())?;
+pub async fn reset(
+    State(state): State<AppState>,
+    user: User,
+    Path(board_id): Path<i64>,
+) -> Res<Response> {
+    require(
+        board_access(&state.db, &user, board_id)
+            .await?
+            .participant(),
+    )?;
     query("DELETE FROM agent_messages WHERE board_id = ? AND user_id = ?")
         .bind(board_id)
         .bind(user.id)

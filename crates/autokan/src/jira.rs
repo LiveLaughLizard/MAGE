@@ -55,7 +55,18 @@ pub struct Settings {
     /// "own" (this project's own connection) or "platform" (the organization's).
     pub source: String,
 }
-crate::row_struct!(Settings { project_id, base_url, auth, username, token, project_key, issue_type, ca_cert, enabled, source });
+crate::row_struct!(Settings {
+    project_id,
+    base_url,
+    auth,
+    username,
+    token,
+    project_key,
+    issue_type,
+    ca_cert,
+    enabled,
+    source
+});
 
 impl Settings {
     pub fn uses_platform(&self) -> bool {
@@ -76,7 +87,10 @@ impl Settings {
 
 impl Settings {
     pub fn usable(&self) -> bool {
-        self.enabled && !self.base_url.is_empty() && !self.project_key.is_empty() && !self.token.is_empty()
+        self.enabled
+            && !self.base_url.is_empty()
+            && !self.project_key.is_empty()
+            && !self.token.is_empty()
     }
     pub fn browse_url(&self, issue_key: &str) -> String {
         format!("{}/browse/{issue_key}", self.base_url.trim_end_matches('/'))
@@ -93,7 +107,9 @@ pub async fn stored_settings(db: &Db, project_id: i64) -> anyhow::Result<Option<
 
 /// The connection a project actually uses: its own, or the organization's if it opted into that.
 pub async fn settings(db: &Db, project_id: i64) -> anyhow::Result<Option<Settings>> {
-    let Some(stored) = stored_settings(db, project_id).await? else { return Ok(None) };
+    let Some(stored) = stored_settings(db, project_id).await? else {
+        return Ok(None);
+    };
     if stored.uses_platform() {
         return Ok(Some(stored.with_platform(&platform(db).await)));
     }
@@ -109,7 +125,14 @@ pub struct Link {
     pub last_error: String,
     pub synced_at: Option<String>,
 }
-crate::row_struct!(Link { card_id, issue_key, pushed_summary, pushed_description, last_error, synced_at });
+crate::row_struct!(Link {
+    card_id,
+    issue_key,
+    pushed_summary,
+    pushed_description,
+    last_error,
+    synced_at
+});
 
 pub async fn link(db: &Db, card_id: i64) -> anyhow::Result<Option<Link>> {
     query_as("SELECT card_id, issue_key, pushed_summary, pushed_description, last_error, synced_at FROM jira_links WHERE card_id = ?")
@@ -132,12 +155,22 @@ pub struct Transition {
 
 impl Client {
     pub fn new(state: &AppState, cfg: &Settings) -> Result<Self, String> {
-        Ok(Client { http: crate::tls::http_client(&state.http, &cfg.ca_cert)?, cfg: cfg.clone() })
+        Ok(Client {
+            http: crate::tls::http_client(&state.http, &cfg.ca_cert)?,
+            cfg: cfg.clone(),
+        })
     }
 
     fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        let url = format!("{}/rest/api/2{path}", self.cfg.base_url.trim_end_matches('/'));
-        let req = self.http.request(method, url).timeout(Duration::from_secs(60)).header("Accept", "application/json");
+        let url = format!(
+            "{}/rest/api/2{path}",
+            self.cfg.base_url.trim_end_matches('/')
+        );
+        let req = self
+            .http
+            .request(method, url)
+            .timeout(Duration::from_secs(60))
+            .header("Accept", "application/json");
         // Jira Cloud: email + API token. Self-hosted: a personal access token (bearer), or username + password.
         if self.cfg.auth == "bearer" {
             req.bearer_auth(&self.cfg.token)
@@ -147,7 +180,10 @@ impl Client {
     }
 
     async fn finish(what: &str, req: reqwest::RequestBuilder) -> Result<Value, String> {
-        let resp = req.send().await.map_err(|e| format!("Could not reach Jira: {e}"))?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach Jira: {e}"))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -155,11 +191,24 @@ impl Client {
             return Ok(body);
         }
         // Jira reports problems as errorMessages: [..] and / or errors: {field: message}.
-        let mut details: Vec<String> = body["errorMessages"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(str::to_string)).collect();
+        let mut details: Vec<String> = body["errorMessages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.as_str().map(str::to_string))
+            .collect();
         if let Some(fields) = body["errors"].as_object() {
-            details.extend(fields.iter().map(|(k, v)| format!("{k}: {}", v.as_str().unwrap_or("invalid"))));
+            details.extend(
+                fields
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {}", v.as_str().unwrap_or("invalid"))),
+            );
         }
-        let detail = if details.is_empty() { String::new() } else { format!(": {}", details.join("; ")) };
+        let detail = if details.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", details.join("; "))
+        };
         let hint = match status.as_u16() {
             401 => " (check the username and token)",
             403 => " (the account lacks permission)",
@@ -169,7 +218,13 @@ impl Client {
         Err(format!("Jira could not {what}: {status}{hint}{detail}"))
     }
 
-    async fn call(&self, what: &str, method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+    async fn call(
+        &self,
+        what: &str,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
         let mut req = self.request(method, path);
         if let Some(b) = body {
             req = req.json(&b);
@@ -179,21 +234,54 @@ impl Client {
 
     /// Verify the credentials alone (the organization's connection has no Jira project of its own).
     pub async fn check_account(&self) -> Result<String, String> {
-        let me = self.call("identify the account", Method::GET, "/myself", None).await?;
-        Ok(format!("Connected as {}.", me["displayName"].as_str().or(me["name"].as_str()).unwrap_or("the configured account")))
+        let me = self
+            .call("identify the account", Method::GET, "/myself", None)
+            .await?;
+        Ok(format!(
+            "Connected as {}.",
+            me["displayName"]
+                .as_str()
+                .or(me["name"].as_str())
+                .unwrap_or("the configured account")
+        ))
     }
 
     /// Verify the credentials and that the project exists. Returns a short description.
     pub async fn check(&self) -> Result<String, String> {
-        let me = self.call("identify the account", Method::GET, "/myself", None).await?;
-        let project = self.call("open the project", Method::GET, &format!("/project/{}", self.cfg.project_key), None).await?;
-        let types: Vec<&str> = project["issueTypes"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).collect();
-        if !types.is_empty() && !types.iter().any(|t| t.eq_ignore_ascii_case(&self.cfg.issue_type)) {
-            return Err(format!("The project has no issue type “{}”. It offers: {}", self.cfg.issue_type, types.join(", ")));
+        let me = self
+            .call("identify the account", Method::GET, "/myself", None)
+            .await?;
+        let project = self
+            .call(
+                "open the project",
+                Method::GET,
+                &format!("/project/{}", self.cfg.project_key),
+                None,
+            )
+            .await?;
+        let types: Vec<&str> = project["issueTypes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        if !types.is_empty()
+            && !types
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(&self.cfg.issue_type))
+        {
+            return Err(format!(
+                "The project has no issue type “{}”. It offers: {}",
+                self.cfg.issue_type,
+                types.join(", ")
+            ));
         }
         Ok(format!(
             "Connected as {} to project “{}”.",
-            me["displayName"].as_str().or(me["name"].as_str()).unwrap_or("the configured account"),
+            me["displayName"]
+                .as_str()
+                .or(me["name"].as_str())
+                .unwrap_or("the configured account"),
             project["name"].as_str().unwrap_or(&self.cfg.project_key)
         ))
     }
@@ -205,13 +293,30 @@ impl Client {
             "summary": summary,
             "description": description,
         }});
-        let created = self.call("create the issue", Method::POST, "/issue", Some(body)).await?;
-        created["key"].as_str().map(str::to_string).ok_or_else(|| "Jira did not return the new issue's key".to_string())
+        let created = self
+            .call("create the issue", Method::POST, "/issue", Some(body))
+            .await?;
+        created["key"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "Jira did not return the new issue's key".to_string())
     }
 
-    async fn update_issue(&self, key: &str, summary: &str, description: &str) -> Result<(), String> {
+    async fn update_issue(
+        &self,
+        key: &str,
+        summary: &str,
+        description: &str,
+    ) -> Result<(), String> {
         let body = json!({ "fields": { "summary": summary, "description": description } });
-        self.call("update the issue", Method::PUT, &format!("/issue/{key}"), Some(body)).await.map(|_| ())
+        self.call(
+            "update the issue",
+            Method::PUT,
+            &format!("/issue/{key}"),
+            Some(body),
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn attach(&self, key: &str, filename: &str, bytes: Vec<u8>) -> Result<(), String> {
@@ -227,12 +332,29 @@ impl Client {
     }
 
     pub async fn status(&self, key: &str) -> Result<String, String> {
-        let issue = self.call("read the issue", Method::GET, &format!("/issue/{key}?fields=status"), None).await?;
-        Ok(issue["fields"]["status"]["name"].as_str().unwrap_or("Unknown").to_string())
+        let issue = self
+            .call(
+                "read the issue",
+                Method::GET,
+                &format!("/issue/{key}?fields=status"),
+                None,
+            )
+            .await?;
+        Ok(issue["fields"]["status"]["name"]
+            .as_str()
+            .unwrap_or("Unknown")
+            .to_string())
     }
 
     pub async fn transitions(&self, key: &str) -> Result<Vec<Transition>, String> {
-        let data = self.call("list the issue's transitions", Method::GET, &format!("/issue/{key}/transitions"), None).await?;
+        let data = self
+            .call(
+                "list the issue's transitions",
+                Method::GET,
+                &format!("/issue/{key}/transitions"),
+                None,
+            )
+            .await?;
         Ok(data["transitions"]
             .as_array()
             .into_iter()
@@ -249,7 +371,14 @@ impl Client {
 
     pub async fn transition(&self, key: &str, transition_id: &str) -> Result<(), String> {
         let body = json!({ "transition": { "id": transition_id } });
-        self.call("move the issue", Method::POST, &format!("/issue/{key}/transitions"), Some(body)).await.map(|_| ())
+        self.call(
+            "move the issue",
+            Method::POST,
+            &format!("/issue/{key}/transitions"),
+            Some(body),
+        )
+        .await
+        .map(|_| ())
     }
 }
 
@@ -261,7 +390,10 @@ impl Client {
 fn upload_ids(markdown: &str) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for part in markdown.split("/uploads/").skip(1) {
-        let id: String = part.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.').collect();
+        let id: String = part
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.')
+            .collect();
         let id = id.trim_end_matches('.').to_string();
         if !id.is_empty() && !ids.contains(&id) {
             ids.push(id);
@@ -271,7 +403,8 @@ fn upload_ids(markdown: &str) -> Vec<String> {
 }
 
 fn upload_id(url: &str) -> Option<&str> {
-    url.strip_prefix("/uploads/").map(|rest| rest.split(['?', '#']).next().unwrap_or(rest))
+    url.strip_prefix("/uploads/")
+        .map(|rest| rest.split(['?', '#']).next().unwrap_or(rest))
 }
 
 /// How to refer to a link or image target from inside Jira: an attachment on the issue if the
@@ -314,7 +447,24 @@ pub fn to_wiki(markdown: &str, files: &HashMap<String, String>, public_url: &str
                         CodeBlockKind::Fenced(lang) if !lang.trim().is_empty() => {
                             // Jira only accepts languages it knows; an unknown one breaks the block.
                             let lang = lang.trim().to_lowercase();
-                            let known = ["java", "javascript", "js", "python", "sql", "xml", "json", "bash", "sh", "ruby", "go", "c", "cpp", "yaml", "html", "css"];
+                            let known = [
+                                "java",
+                                "javascript",
+                                "js",
+                                "python",
+                                "sql",
+                                "xml",
+                                "json",
+                                "bash",
+                                "sh",
+                                "ruby",
+                                "go",
+                                "c",
+                                "cpp",
+                                "yaml",
+                                "html",
+                                "css",
+                            ];
                             if known.contains(&lang.as_str()) {
                                 out.push_str(&format!("{{code:{lang}}}\n"));
                             } else {
@@ -355,7 +505,10 @@ pub fn to_wiki(markdown: &str, files: &HashMap<String, String>, public_url: &str
                     skip_text += 1;
                     match resolve(&dest_url, files, public_url) {
                         Target::Attachment(name) => {
-                            let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+                            let ext = name
+                                .rsplit_once('.')
+                                .map(|(_, e)| e.to_ascii_lowercase())
+                                .unwrap_or_default();
                             if IMAGE_EXTS.contains(&ext.as_str()) {
                                 out.push_str(&format!("!{name}|thumbnail!"));
                             } else {
@@ -364,7 +517,10 @@ pub fn to_wiki(markdown: &str, files: &HashMap<String, String>, public_url: &str
                             }
                         }
                         Target::Url(url) => {
-                            let ext = url.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+                            let ext = url
+                                .rsplit_once('.')
+                                .map(|(_, e)| e.to_ascii_lowercase())
+                                .unwrap_or_default();
                             if VIDEO_EXTS.contains(&ext.as_str()) || url.contains("/uploads/") {
                                 out.push_str(&format!("[{url}]"));
                             } else {
@@ -474,7 +630,14 @@ async fn card_info(db: &Db, card_id: i64) -> Result<Option<CardInfo>, String> {
     .fetch_optional(db)
     .await
     .map_err(|e| format!("database error: {e:#}"))?;
-    Ok(row.map(|(board_id, project_id, title, description)| CardInfo { board_id, project_id, title, description }))
+    Ok(
+        row.map(|(board_id, project_id, title, description)| CardInfo {
+            board_id,
+            project_id,
+            title,
+            description,
+        }),
+    )
 }
 
 pub fn card_url(state: &AppState, board_id: i64, card_id: i64) -> String {
@@ -482,9 +645,17 @@ pub fn card_url(state: &AppState, board_id: i64, card_id: i64) -> String {
 }
 
 /// The issue description: a link back to the card, then (a couple of lines down) the card's own description.
-fn issue_description(state: &AppState, card_id: i64, card: &CardInfo, files: &HashMap<String, String>) -> String {
+fn issue_description(
+    state: &AppState,
+    card_id: i64,
+    card: &CardInfo,
+    files: &HashMap<String, String>,
+) -> String {
     let title = card.title.replace(['|', ']', '['], " ");
-    let mut out = format!("Autokan card: [{title}|{}]", card_url(state, card.board_id, card_id));
+    let mut out = format!(
+        "Autokan card: [{title}|{}]",
+        card_url(state, card.board_id, card_id)
+    );
     let body = to_wiki(&card.description, files, &state.cfg.public_url);
     if !body.is_empty() {
         out.push_str("\n\n\n");
@@ -496,37 +667,68 @@ fn issue_description(state: &AppState, card_id: i64, card: &CardInfo, files: &Ha
 /// Jira attachment names must be unique per issue for `!name!` references to be unambiguous.
 fn attachment_name(upload_id: &str, original: &str) -> String {
     let ext = upload_id.rsplit_once('.').map(|(_, e)| e).unwrap_or("bin");
-    let stem = original.rsplit_once('.').map(|(s, _)| s).unwrap_or(original);
-    let stem: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(60).collect();
-    let short: String = upload_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
-    format!("{}-{short}.{ext}", if stem.is_empty() { "file" } else { &stem })
+    let stem = original
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(original);
+    let stem: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(60)
+        .collect();
+    let short: String = upload_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    format!(
+        "{}-{short}.{ext}",
+        if stem.is_empty() { "file" } else { &stem }
+    )
 }
 
 /// Make sure every upload referenced by `texts` is attached to the issue. Returns upload id ->
 /// attachment name for all files on the issue. A file that cannot be attached is left out, and
 /// its reference then falls back to a link into Autokan.
-async fn ensure_files(state: &AppState, client: &Client, card_id: i64, board_id: i64, key: &str, texts: &[&str], problems: &mut Vec<String>) -> Result<HashMap<String, String>, String> {
+async fn ensure_files(
+    state: &AppState,
+    client: &Client,
+    card_id: i64,
+    board_id: i64,
+    key: &str,
+    texts: &[&str],
+    problems: &mut Vec<String>,
+) -> Result<HashMap<String, String>, String> {
     let db = &state.db;
     let dbe = |e: anyhow::Error| format!("database error: {e:#}");
-    let mut files: HashMap<String, String> = query_as::<(String, String)>("SELECT upload_id, filename FROM jira_files WHERE card_id = ?")
-        .bind(card_id)
-        .fetch_all(db)
-        .await
-        .map_err(dbe)?
-        .into_iter()
-        .collect();
+    let mut files: HashMap<String, String> = query_as::<(String, String)>(
+        "SELECT upload_id, filename FROM jira_files WHERE card_id = ?",
+    )
+    .bind(card_id)
+    .fetch_all(db)
+    .await
+    .map_err(dbe)?
+    .into_iter()
+    .collect();
     for text in texts {
         for id in upload_ids(text) {
             if files.contains_key(&id) {
                 continue;
             }
             // Only files that belong to this card's board are ever sent out.
-            let found: Option<(String,)> = query_as("SELECT filename FROM uploads WHERE id = ? AND board_id = ?")
-                .bind(&id)
-                .bind(board_id)
-                .fetch_optional(db)
-                .await
-                .map_err(dbe)?;
+            let found: Option<(String,)> =
+                query_as("SELECT filename FROM uploads WHERE id = ? AND board_id = ?")
+                    .bind(&id)
+                    .bind(board_id)
+                    .fetch_optional(db)
+                    .await
+                    .map_err(dbe)?;
             let Some((original,)) = found else { continue };
             let name = attachment_name(&id, &original);
             let bytes = match tokio::fs::read(state.uploads_dir().join(&id)).await {
@@ -559,14 +761,29 @@ pub async fn create(state: &AppState, card_id: i64) -> Result<String, String> {
     let _one_at_a_time = state.jira_lock.lock().await;
     let db = &state.db;
     let dbe = |e: anyhow::Error| format!("database error: {e:#}");
-    let card = card_info(db, card_id).await?.ok_or("The card no longer exists")?;
+    let card = card_info(db, card_id)
+        .await?
+        .ok_or("The card no longer exists")?;
     if link(db, card_id).await.map_err(dbe)?.is_some() {
         return Err("This card already has a Jira issue".into());
     }
-    let cfg = settings(db, card.project_id).await.map_err(dbe)?.filter(Settings::usable).ok_or("Jira is not set up for this project")?;
+    let cfg = settings(db, card.project_id)
+        .await
+        .map_err(dbe)?
+        .filter(Settings::usable)
+        .ok_or("Jira is not set up for this project")?;
     let client = Client::new(state, &cfg)?;
     // Created with the link only; the description follows once any files it shows are attached.
-    let first = issue_description(state, card_id, &CardInfo { description: String::new(), title: card.title.clone(), ..card }, &HashMap::new());
+    let first = issue_description(
+        state,
+        card_id,
+        &CardInfo {
+            description: String::new(),
+            title: card.title.clone(),
+            ..card
+        },
+        &HashMap::new(),
+    );
     let key = client.create_issue(&card.title, &first).await?;
     query("INSERT INTO jira_links (card_id, issue_key, pushed_summary, pushed_description) VALUES (?, ?, ?, ?)")
         .bind(card_id)
@@ -585,7 +802,9 @@ pub async fn create(state: &AppState, card_id: i64) -> Result<String, String> {
 /// Does nothing for a card without an issue. Failures are recorded on the link, not raised.
 pub async fn push(state: &AppState, card_id: i64) {
     let _one_at_a_time = state.jira_lock.lock().await;
-    let Ok(Some(existing)) = link(&state.db, card_id).await else { return };
+    let Ok(Some(existing)) = link(&state.db, card_id).await else {
+        return;
+    };
     let outcome = push_inner(state, &existing).await;
     let error = match &outcome {
         Ok(problems) if problems.is_empty() => String::new(),
@@ -593,7 +812,10 @@ pub async fn push(state: &AppState, card_id: i64) {
         Err(e) => e.clone(),
     };
     if !error.is_empty() {
-        tracing::warn!("Jira update for card {card_id} ({}) failed: {error}", existing.issue_key);
+        tracing::warn!(
+            "Jira update for card {card_id} ({}) failed: {error}",
+            existing.issue_key
+        );
     }
     let _ = query("UPDATE jira_links SET last_error = ?, synced_at = ? WHERE card_id = ?")
         .bind(error.chars().take(2000).collect::<String>())
@@ -608,8 +830,14 @@ async fn push_inner(state: &AppState, existing: &Link) -> Result<Vec<String>, St
     let dbe = |e: anyhow::Error| format!("database error: {e:#}");
     let card_id = existing.card_id;
     let key = existing.issue_key.as_str();
-    let Some(card) = card_info(db, card_id).await? else { return Ok(Vec::new()) };
-    let cfg = settings(db, card.project_id).await.map_err(dbe)?.filter(Settings::usable).ok_or("Jira is no longer set up for this project")?;
+    let Some(card) = card_info(db, card_id).await? else {
+        return Ok(Vec::new());
+    };
+    let cfg = settings(db, card.project_id)
+        .await
+        .map_err(dbe)?
+        .filter(Settings::usable)
+        .ok_or("Jira is no longer set up for this project")?;
     let client = Client::new(state, &cfg)?;
     let mut problems = Vec::new();
 
@@ -622,7 +850,16 @@ async fn push_inner(state: &AppState, existing: &Link) -> Result<Vec<String>, St
     .map_err(dbe)?;
     let mut texts: Vec<&str> = vec![card.description.as_str()];
     texts.extend(comments.iter().map(|c| c.1.as_str()));
-    let files = ensure_files(state, &client, card_id, card.board_id, key, &texts, &mut problems).await?;
+    let files = ensure_files(
+        state,
+        &client,
+        card_id,
+        card.board_id,
+        key,
+        &texts,
+        &mut problems,
+    )
+    .await?;
 
     // Summary and description.
     let description = issue_description(state, card_id, &card, &files);
@@ -638,18 +875,33 @@ async fn push_inner(state: &AppState, existing: &Link) -> Result<Vec<String>, St
     }
 
     // Comments: new ones are added, edited ones updated, deleted ones removed.
-    let sent: Vec<(i64, String, String)> = query_as("SELECT comment_id, jira_comment_id, pushed_body FROM jira_comments WHERE card_id = ?")
-        .bind(card_id)
-        .fetch_all(db)
-        .await
-        .map_err(dbe)?;
+    let sent: Vec<(i64, String, String)> = query_as(
+        "SELECT comment_id, jira_comment_id, pushed_body FROM jira_comments WHERE card_id = ?",
+    )
+    .bind(card_id)
+    .fetch_all(db)
+    .await
+    .map_err(dbe)?;
     for (comment_id, body, author) in &comments {
         // The Jira comment is posted by the integration's account, so say who actually wrote it.
-        let text = format!("*{}* commented in Autokan:\n\n{}", author.as_deref().unwrap_or("Someone").replace('*', ""), to_wiki(body, &files, &state.cfg.public_url));
+        let text = format!(
+            "*{}* commented in Autokan:\n\n{}",
+            author.as_deref().unwrap_or("Someone").replace('*', ""),
+            to_wiki(body, &files, &state.cfg.public_url)
+        );
         match sent.iter().find(|s| s.0 == *comment_id) {
             None => {
-                let created = client.call("add the comment", Method::POST, &format!("/issue/{key}/comment"), Some(json!({ "body": text }))).await?;
-                let jira_id = created["id"].as_str().ok_or("Jira did not return the new comment's id")?;
+                let created = client
+                    .call(
+                        "add the comment",
+                        Method::POST,
+                        &format!("/issue/{key}/comment"),
+                        Some(json!({ "body": text })),
+                    )
+                    .await?;
+                let jira_id = created["id"]
+                    .as_str()
+                    .ok_or("Jira did not return the new comment's id")?;
                 query("INSERT INTO jira_comments (comment_id, card_id, jira_comment_id, pushed_body) VALUES (?, ?, ?, ?)")
                     .bind(comment_id)
                     .bind(card_id)
@@ -660,20 +912,44 @@ async fn push_inner(state: &AppState, existing: &Link) -> Result<Vec<String>, St
                     .map_err(dbe)?;
             }
             Some((_, jira_id, pushed)) if *pushed != text => {
-                client.call("update the comment", Method::PUT, &format!("/issue/{key}/comment/{jira_id}"), Some(json!({ "body": text }))).await?;
-                query("UPDATE jira_comments SET pushed_body = ? WHERE comment_id = ?").bind(&text).bind(comment_id).execute(db).await.map_err(dbe)?;
+                client
+                    .call(
+                        "update the comment",
+                        Method::PUT,
+                        &format!("/issue/{key}/comment/{jira_id}"),
+                        Some(json!({ "body": text })),
+                    )
+                    .await?;
+                query("UPDATE jira_comments SET pushed_body = ? WHERE comment_id = ?")
+                    .bind(&text)
+                    .bind(comment_id)
+                    .execute(db)
+                    .await
+                    .map_err(dbe)?;
             }
             Some(_) => {}
         }
     }
     for (comment_id, jira_id, _) in sent.iter().filter(|s| !comments.iter().any(|c| c.0 == s.0)) {
         // Already gone on the Jira side is fine.
-        if let Err(e) = client.call("remove the comment", Method::DELETE, &format!("/issue/{key}/comment/{jira_id}"), None).await {
+        if let Err(e) = client
+            .call(
+                "remove the comment",
+                Method::DELETE,
+                &format!("/issue/{key}/comment/{jira_id}"),
+                None,
+            )
+            .await
+        {
             if !e.contains("404") {
                 return Err(e);
             }
         }
-        query("DELETE FROM jira_comments WHERE comment_id = ?").bind(comment_id).execute(db).await.map_err(dbe)?;
+        query("DELETE FROM jira_comments WHERE comment_id = ?")
+            .bind(comment_id)
+            .execute(db)
+            .await
+            .map_err(dbe)?;
     }
     Ok(problems)
 }

@@ -73,7 +73,7 @@ PostgreSQL, MySQL or SQL Server. `values.yaml` documents every setting.
 | `AUTOKAN_BREAKGLASS_PASSWORD` | generated | only read when the account is first created |
 | `AUTOKAN_MAX_UPLOAD_MB` | `200` | per-file upload limit |
 
-Lost the break glass password? `autokan reset-breakglass` prints a new one and signs the account out.
+Lost the break glass password? `crack kanban reset-breakglass` prints a new one and signs the account out.
 
 Run it behind a TLS-terminating reverse proxy that preserves the `Host` header.
 

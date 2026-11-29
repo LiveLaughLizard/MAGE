@@ -1,6 +1,6 @@
 //! Team / project level access. Platform permissions live on `auth::User`.
-use crate::db::query_as;
 use crate::auth::User;
+use crate::db::query_as;
 use crate::db::Db;
 use crate::error::{AppError, Res};
 
@@ -19,15 +19,19 @@ pub struct TeamAccess {
 }
 
 pub async fn team_access(db: &Db, user: &User, team_id: i64) -> Res<TeamAccess> {
-    let exists: Option<(i64,)> = query_as("SELECT id FROM teams WHERE id = ?").bind(team_id).fetch_optional(db).await?;
+    let exists: Option<(i64,)> = query_as("SELECT id FROM teams WHERE id = ?")
+        .bind(team_id)
+        .fetch_optional(db)
+        .await?;
     if exists.is_none() {
         return Err(AppError::NotFound);
     }
-    let role: Option<(String,)> = query_as("SELECT role FROM team_members WHERE team_id = ? AND user_id = ?")
-        .bind(team_id)
-        .bind(user.id)
-        .fetch_optional(db)
-        .await?;
+    let role: Option<(String,)> =
+        query_as("SELECT role FROM team_members WHERE team_id = ? AND user_id = ?")
+            .bind(team_id)
+            .bind(user.id)
+            .fetch_optional(db)
+            .await?;
     let access = TeamAccess {
         admin: user.has("teams.manage") || role.as_ref().is_some_and(|r| r.0 == "admin"),
         member: role.is_some(),

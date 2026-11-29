@@ -1,17 +1,21 @@
-mod agent;
-mod auth;
-mod db;
-mod error;
+//! Autokan: a self-hosted kanban with single sign-on, group-based RBAC and board
+//! agents. Crack uses it as a library: its boards show natively in crack's window, and
+//! `crack kanban serve` runs this server for browsers and other crack clients.
+
+pub mod agent;
+pub mod auth;
+pub mod db;
+pub mod error;
 mod handlers;
-mod jira;
+pub mod jira;
 mod ldap;
-mod llm;
+pub mod llm;
 mod markdown;
 mod oidc;
-mod ops;
-mod perm;
+pub mod ops;
+pub mod perm;
 mod saml;
-mod sync;
+pub mod sync;
 mod tls;
 mod views;
 
@@ -27,13 +31,20 @@ pub struct Config {
 }
 
 impl Config {
-    fn from_env() -> Self {
+    /// The settings from `AUTOKAN_*` variables, with the defaults the README lists.
+    pub fn from_env() -> Self {
         let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
         Config {
-            public_url: var("AUTOKAN_PUBLIC_URL", "http://localhost:3000").trim_end_matches('/').to_string(),
+            public_url: var("AUTOKAN_PUBLIC_URL", "http://localhost:3000")
+                .trim_end_matches('/')
+                .to_string(),
             bind: var("AUTOKAN_BIND", "127.0.0.1:3000"),
             data_dir: PathBuf::from(var("AUTOKAN_DATA_DIR", "data")),
-            max_upload_bytes: var("AUTOKAN_MAX_UPLOAD_MB", "200").parse::<usize>().unwrap_or(200) * 1024 * 1024,
+            max_upload_bytes: var("AUTOKAN_MAX_UPLOAD_MB", "200")
+                .parse::<usize>()
+                .unwrap_or(200)
+                * 1024
+                * 1024,
         }
     }
 }
@@ -57,51 +68,28 @@ impl AppState {
     }
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
-        println!("autokan {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
-    }
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "autokan=info,tower_http=warn".into()),
-        )
-        .init();
-
-    let cfg = Config::from_env();
-
-    // `autokan healthcheck`: for container health checks, where the image has no shell or curl.
-    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
-        let port = cfg.bind.rsplit(':').next().unwrap_or("3000");
-        let ok = reqwest::Client::new()
-            .get(format!("http://127.0.0.1:{port}/healthz"))
-            .timeout(std::time::Duration::from_secs(5))
-            .send()
-            .await
-            .is_ok_and(|r| r.status().is_success());
-        std::process::exit(if ok { 0 } else { 1 });
-    }
+/// The database the settings name: `AUTOKAN_DATABASE_URL`, else SQLite in the data
+/// directory.
+pub async fn open_db(cfg: &Config) -> anyhow::Result<db::Db> {
     std::fs::create_dir_all(cfg.data_dir.join("uploads"))?;
-    // SQLite in the data directory unless AUTOKAN_DATABASE_URL names another backend.
     let database_url = std::env::var("AUTOKAN_DATABASE_URL")
         .ok()
         .filter(|u| !u.trim().is_empty())
         .unwrap_or_else(|| format!("sqlite://{}", cfg.data_dir.join("autokan.db").display()));
     let db = db::connect(&database_url).await?;
     tracing::info!("database: {}", db::Conn::dialect(&db).name());
+    Ok(db)
+}
 
-    if std::env::args().nth(1).as_deref() == Some("reset-breakglass") {
-        let (username, password) = auth::reset_breakglass(&db).await?;
-        println!("Break glass account reset.\n  username: {username}\n  password: {password}");
-        return Ok(());
-    }
-
+/// Opens the database (creating the schema and the break glass account when they're
+/// new) and starts the background sync worker: everything the server and crack's
+/// window share.
+pub async fn start(cfg: Config) -> anyhow::Result<AppState> {
+    let db = open_db(&cfg).await?;
     auth::ensure_breakglass(&db).await?;
     if db::column_exists(&db, "boards", "agent_base_url").await? {
         llm::migrate_legacy(&db).await?;
     }
-
     let (sync_handle, sync_requests) = sync::channel();
     let state = AppState {
         sync: sync_handle,
@@ -114,15 +102,43 @@ async fn main() -> anyhow::Result<()> {
         ldap_throttle: Default::default(),
         cfg: Arc::new(cfg),
     };
-
     sync::spawn(state.clone(), sync_requests);
+    Ok(state)
+}
 
+/// Serves the web UI on the configured address until the process stops.
+pub async fn serve(state: AppState) -> anyhow::Result<()> {
     let app = handlers::router(state.clone())
-        .layer(axum::middleware::from_fn_with_state(state.clone(), auth::origin_guard))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth::origin_guard,
+        ))
         .layer(tower_http::trace::TraceLayer::new_for_http());
-
     let listener = tokio::net::TcpListener::bind(&state.cfg.bind).await?;
-    tracing::info!("autokan listening on http://{} (public URL {})", state.cfg.bind, state.cfg.public_url);
+    tracing::info!(
+        "autokan listening on http://{} (public URL {})",
+        state.cfg.bind,
+        state.cfg.public_url
+    );
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// A new break glass password (the account is signed out everywhere): its username and
+/// password.
+pub async fn reset_breakglass(cfg: &Config) -> anyhow::Result<(String, String)> {
+    let db = open_db(cfg).await?;
+    auth::reset_breakglass(&db).await
+}
+
+/// For container health checks (the image has no shell or curl): whether the server on
+/// this machine answers `/healthz`.
+pub async fn healthcheck(cfg: &Config) -> bool {
+    let port = cfg.bind.rsplit(':').next().unwrap_or("3000");
+    reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{port}/healthz"))
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success())
 }

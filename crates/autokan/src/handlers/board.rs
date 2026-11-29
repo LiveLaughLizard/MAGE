@@ -1,29 +1,37 @@
 //! Board page, columns, labels and board settings.
-use crate::db::{query, query_as};
 use super::{redirect, REFRESH};
 use crate::auth::User;
+use crate::db::{query, query_as};
 use crate::error::{bad, AppError, Res};
+use crate::llm;
 use crate::ops::{self, clean_name, BoardData, Card};
 use crate::perm::{board_access, project_access, require, Access};
-use crate::llm;
-use crate::views::{avatar, crumbs, label_badge, label_class, page, panel, target_select, LABEL_COLORS};
-use crate::AppState;
 use crate::sync;
+use crate::views::{
+    avatar, crumbs, label_badge, label_class, page, panel, target_select, LABEL_COLORS,
+};
+use crate::AppState;
 use axum::extract::{Path, Query, State};
-use std::collections::HashMap;
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::Form;
 use maud::{html, Markup};
 use serde::Deserialize;
+use std::collections::HashMap;
 
-pub const REFRESH_CLOSE: [(&str, &str); 1] = [("HX-Trigger", r#"{"board-refresh":true,"close-modal":true}"#)];
+pub const REFRESH_CLOSE: [(&str, &str); 1] =
+    [("HX-Trigger", r#"{"board-refresh":true,"close-modal":true}"#)];
 
 #[derive(Deserialize)]
 pub struct NameForm {
     name: String,
 }
 
-pub async fn create_board(State(state): State<AppState>, user: User, Path(pid): Path<i64>, Form(f): Form<NameForm>) -> Res<Response> {
+pub async fn create_board(
+    State(state): State<AppState>,
+    user: User,
+    Path(pid): Path<i64>,
+    Form(f): Form<NameForm>,
+) -> Res<Response> {
     require(project_access(&state.db, &user, pid).await?.manage)?;
     let id = ops::create_board(&state.db, pid, &f.name).await?;
     Ok(redirect(format!("/boards/{id}")))
@@ -58,7 +66,12 @@ fn card_tile(data: &BoardData, card: &Card, access: &Access, user: &User) -> Mar
     }
 }
 
-fn columns_view(data: &BoardData, services: &[llm::Service], access: &Access, user: &User) -> Markup {
+fn columns_view(
+    data: &BoardData,
+    services: &[llm::Service],
+    access: &Access,
+    user: &User,
+) -> Markup {
     let board_id = data.board.id;
     html! {
         div id="columns" class="flex gap-4 items-start h-full" {
@@ -107,17 +120,22 @@ fn columns_view(data: &BoardData, services: &[llm::Service], access: &Access, us
     }
 }
 
-pub async fn board_page(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Markup> {
+pub async fn board_page(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Markup> {
     let access = board_access(&state.db, &user, id).await?;
     let data = ops::load_board(&state.db, id).await?;
     let services = llm::services(&state.db).await?;
     let chat_target = llm::resolve(&state.db, access.project_id, None).await;
     let synced = sync::link(&state.db, id).await?.is_some_and(|l| l.enabled);
-    let (project_name, team_name): (String, String) =
-        query_as("SELECT p.name, t.name FROM projects p JOIN teams t ON t.id = p.team_id WHERE p.id = ?")
-            .bind(access.project_id)
-            .fetch_one(&state.db)
-            .await?;
+    let (project_name, team_name): (String, String) = query_as(
+        "SELECT p.name, t.name FROM projects p JOIN teams t ON t.id = p.team_id WHERE p.id = ?",
+    )
+    .bind(access.project_id)
+    .fetch_one(&state.db)
+    .await?;
     Ok(page(
         Some(&user),
         &data.board.name,
@@ -182,14 +200,23 @@ pub async fn board_page(State(state): State<AppState>, user: User, Path(id): Pat
     ))
 }
 
-pub async fn columns_fragment(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Markup> {
+pub async fn columns_fragment(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Markup> {
     let access = board_access(&state.db, &user, id).await?;
     let data = ops::load_board(&state.db, id).await?;
     let services = llm::services(&state.db).await?;
     Ok(columns_view(&data, &services, &access, &user))
 }
 
-pub async fn create_column(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<NameForm>) -> Res<Response> {
+pub async fn create_column(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<NameForm>,
+) -> Res<Response> {
     require(board_access(&state.db, &user, id).await?.manage)?;
     ops::create_column(&state.db, id, &f.name).await?;
     state.sync.poke(id);
@@ -202,15 +229,28 @@ pub struct OrderForm {
     ids: String,
 }
 
-pub async fn order_columns(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<OrderForm>) -> Res<Response> {
+pub async fn order_columns(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<OrderForm>,
+) -> Res<Response> {
     require(board_access(&state.db, &user, id).await?.manage)?;
-    let ids: Vec<i64> = f.ids.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    let ids: Vec<i64> = f
+        .ids
+        .split(',')
+        .filter_map(|s| s.trim().parse().ok())
+        .collect();
     ops::set_column_order(&state.db, id, &ids).await?;
     state.sync.poke(id);
     Ok(REFRESH.into_response())
 }
 
-pub async fn column_modal(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Markup> {
+pub async fn column_modal(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Markup> {
     let col = ops::get_column(&state.db, id).await?;
     let access = board_access(&state.db, &user, col.board_id).await?;
     require(access.manage)?;
@@ -257,7 +297,12 @@ pub struct ColumnForm {
     agent_target: String,
 }
 
-pub async fn update_column(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<ColumnForm>) -> Res<Response> {
+pub async fn update_column(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<ColumnForm>,
+) -> Res<Response> {
     let col = ops::get_column(&state.db, id).await?;
     require(board_access(&state.db, &user, col.board_id).await?.manage)?;
     let (service_id, model) = llm::parse_target(&state.db, &f.agent_target).await?;
@@ -273,7 +318,11 @@ pub async fn update_column(State(state): State<AppState>, user: User, Path(id): 
     Ok(REFRESH_CLOSE.into_response())
 }
 
-pub async fn delete_column(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn delete_column(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     let col = ops::get_column(&state.db, id).await?;
     require(board_access(&state.db, &user, col.board_id).await?.manage)?;
     ops::delete_column(&state.db, id).await?;
@@ -439,11 +488,26 @@ pub fn check_base_url(url: &str) -> Res<()> {
     }
 }
 
-pub async fn save_settings(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<SettingsForm>) -> Res<Response> {
+pub async fn save_settings(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<SettingsForm>,
+) -> Res<Response> {
     let access = board_access(&state.db, &user, id).await?;
     require(access.manage)?;
     query("UPDATE boards SET name = ?, agent_system_prompt = ? WHERE id = ?")
-        .bind(ops::unique_name(&state.db, ops::Named::Board { project_id: access.project_id }, &f.name, Some(id)).await?)
+        .bind(
+            ops::unique_name(
+                &state.db,
+                ops::Named::Board {
+                    project_id: access.project_id,
+                },
+                &f.name,
+                Some(id),
+            )
+            .await?,
+        )
         .bind(f.agent_system_prompt.trim())
         .bind(id)
         .execute(&state.db)
@@ -451,7 +515,11 @@ pub async fn save_settings(State(state): State<AppState>, user: User, Path(id): 
     Ok(redirect(format!("/boards/{id}/settings")))
 }
 
-pub async fn delete_board(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn delete_board(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     let access = board_access(&state.db, &user, id).await?;
     require(access.manage)?;
     ops::delete_board(&state.db, id).await?;
@@ -464,7 +532,12 @@ pub struct LabelForm {
     color: String,
 }
 
-pub async fn create_label(State(state): State<AppState>, user: User, Path(id): Path<i64>, Form(f): Form<LabelForm>) -> Res<Response> {
+pub async fn create_label(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+    Form(f): Form<LabelForm>,
+) -> Res<Response> {
     require(board_access(&state.db, &user, id).await?.manage)?;
     if !LABEL_COLORS.iter().any(|(c, _)| *c == f.color) {
         return Err(bad("Unknown label colour"));
@@ -478,7 +551,11 @@ pub async fn create_label(State(state): State<AppState>, user: User, Path(id): P
     Ok(redirect(format!("/boards/{id}/settings")))
 }
 
-pub async fn delete_label(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn delete_label(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     let (board_id,): (i64,) = query_as("SELECT board_id FROM labels WHERE id = ?")
         .bind(id)
         .fetch_optional(&state.db)
@@ -506,7 +583,11 @@ pub async fn link_sync(
     // is reserved for team admins rather than everyone who can manage the board.
     require(board_access(&state.db, &user, id).await?.team_admin)?;
     let field = |k: &str| f.get(k).map(|s| s.trim().to_string()).unwrap_or_default();
-    let (provider, base_url, token) = (field("provider"), field("base_url").trim_end_matches('/').to_string(), field("token"));
+    let (provider, base_url, token) = (
+        field("provider"),
+        field("base_url").trim_end_matches('/').to_string(),
+        field("token"),
+    );
     if !sync::PROVIDERS.iter().any(|p| p.0 == provider) {
         return Err(bad("Unknown service"));
     }
@@ -518,7 +599,11 @@ pub async fn link_sync(
         Ok(t) => t,
         Err(e) => return Ok(sync_back(id, "error", &e)),
     };
-    for sql in ["DELETE FROM sync_cards WHERE board_id = ?", "DELETE FROM sync_columns WHERE board_id = ?", "DELETE FROM board_sync WHERE board_id = ?"] {
+    for sql in [
+        "DELETE FROM sync_cards WHERE board_id = ?",
+        "DELETE FROM sync_columns WHERE board_id = ?",
+        "DELETE FROM board_sync WHERE board_id = ?",
+    ] {
         query(sql).bind(id).execute(&state.db).await?;
     }
     query("INSERT INTO board_sync (board_id, provider, base_url, token, target, user_id, enabled) VALUES (?, ?, ?, ?, ?, ?, 1)")
@@ -533,11 +618,19 @@ pub async fn link_sync(
     tracing::warn!("board {id} linked to {provider} by {}", user.username);
     Ok(match sync::sync_board(&state, id).await {
         Ok(s) => sync_back(id, "msg", &format!("Linked. {}", s.describe())),
-        Err(e) => sync_back(id, "error", &format!("Linked, but the first sync failed: {e}")),
+        Err(e) => sync_back(
+            id,
+            "error",
+            &format!("Linked, but the first sync failed: {e}"),
+        ),
     })
 }
 
-pub async fn sync_now(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn sync_now(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     require(board_access(&state.db, &user, id).await?.manage)?;
     Ok(match sync::sync_board(&state, id).await {
         Ok(s) => sync_back(id, "msg", &s.describe()),
@@ -545,10 +638,22 @@ pub async fn sync_now(State(state): State<AppState>, user: User, Path(id): Path<
     })
 }
 
-pub async fn unlink_sync(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> Res<Response> {
+pub async fn unlink_sync(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Res<Response> {
     require(board_access(&state.db, &user, id).await?.team_admin)?;
-    for sql in ["DELETE FROM sync_cards WHERE board_id = ?", "DELETE FROM sync_columns WHERE board_id = ?", "DELETE FROM board_sync WHERE board_id = ?"] {
+    for sql in [
+        "DELETE FROM sync_cards WHERE board_id = ?",
+        "DELETE FROM sync_columns WHERE board_id = ?",
+        "DELETE FROM board_sync WHERE board_id = ?",
+    ] {
         query(sql).bind(id).execute(&state.db).await?;
     }
-    Ok(sync_back(id, "msg", "Unlinked. Nothing was deleted on either side."))
+    Ok(sync_back(
+        id,
+        "msg",
+        "Unlinked. Nothing was deleted on either side.",
+    ))
 }

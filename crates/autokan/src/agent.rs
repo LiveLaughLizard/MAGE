@@ -1,8 +1,8 @@
 //! Board agent: a tool-calling chat loop whose tools operate on one board, always with the
 //! permissions of the user who is talking to it. The model call itself lives in `llm`.
-use crate::db::{query, query_as};
 use crate::auth::User;
 use crate::db::{get_setting, Db};
+use crate::db::{query, query_as};
 use crate::error::{bad, AppError, Res};
 use crate::llm::{self, AgentDefaults, Session};
 use crate::ops::{self, Card, Column};
@@ -18,7 +18,10 @@ fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
-        format!("{}… [truncated, use get_card for the full text]", s.chars().take(max).collect::<String>())
+        format!(
+            "{}… [truncated, use get_card for the full text]",
+            s.chars().take(max).collect::<String>()
+        )
     }
 }
 
@@ -176,7 +179,9 @@ fn int_arg(args: &Value, key: &str) -> Res<i64> {
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Res<&'a str> {
-    args[key].as_str().ok_or_else(|| bad(format!("Missing string argument '{key}'")))
+    args[key]
+        .as_str()
+        .ok_or_else(|| bad(format!("Missing string argument '{key}'")))
 }
 
 fn bool_arg(args: &Value, key: &str) -> Res<bool> {
@@ -192,7 +197,9 @@ fn opt_pos(args: &Value) -> Option<usize> {
 
 /// Tools can only ever reach cards and columns of the board the console is open on.
 async fn card_on_board(db: &Db, board_id: i64, args: &Value) -> Res<Card> {
-    let card = ops::get_card(db, int_arg(args, "card_id")?).await.map_err(|_| bad("No such card on this board"))?;
+    let card = ops::get_card(db, int_arg(args, "card_id")?)
+        .await
+        .map_err(|_| bad("No such card on this board"))?;
     if card.board_id != board_id {
         return Err(bad("No such card on this board"));
     }
@@ -200,7 +207,9 @@ async fn card_on_board(db: &Db, board_id: i64, args: &Value) -> Res<Card> {
 }
 
 async fn column_on_board(db: &Db, board_id: i64, args: &Value) -> Res<Column> {
-    let col = ops::get_column(db, int_arg(args, "column_id")?).await.map_err(|_| bad("No such column on this board"))?;
+    let col = ops::get_column(db, int_arg(args, "column_id")?)
+        .await
+        .map_err(|_| bad("No such column on this board"))?;
     if col.board_id != board_id {
         return Err(bad("No such column on this board"));
     }
@@ -218,7 +227,14 @@ async fn exec_tool(db: &Db, user: &User, board_id: i64, name: &str, args: &Value
         "create_card" => {
             require(access.create_cards)?;
             let col = column_on_board(db, board_id, args).await?;
-            let id = ops::create_card(db, &col, user.id, str_arg(args, "title")?, args["description"].as_str().unwrap_or("")).await?;
+            let id = ops::create_card(
+                db,
+                &col,
+                user.id,
+                str_arg(args, "title")?,
+                args["description"].as_str().unwrap_or(""),
+            )
+            .await?;
             if let Some(p) = opt_pos(args) {
                 ops::move_card(db, &ops::get_card(db, id).await?, col.id, Some(p)).await?;
             }
@@ -227,7 +243,13 @@ async fn exec_tool(db: &Db, user: &User, board_id: i64, name: &str, args: &Value
         "update_card" => {
             let card = card_on_board(db, board_id, args).await?;
             require(access.can_edit_card(card.created_by, user.id))?;
-            ops::update_card(db, card.id, args["title"].as_str(), args["description"].as_str()).await?;
+            ops::update_card(
+                db,
+                card.id,
+                args["title"].as_str(),
+                args["description"].as_str(),
+            )
+            .await?;
             Ok(ok)
         }
         "move_card" => {
@@ -257,7 +279,9 @@ async fn exec_tool(db: &Db, user: &User, board_id: i64, name: &str, args: &Value
                 .await?
                 .into_iter()
                 .find(|l| l.name.to_lowercase() == wanted)
-                .ok_or_else(|| bad("No such label on this board. Create it first with create_label."))?;
+                .ok_or_else(|| {
+                    bad("No such label on this board. Create it first with create_label.")
+                })?;
             ops::set_card_label(db, &card, label.id, Some(bool_arg(args, "applied")?)).await?;
             Ok(ok)
         }
@@ -270,7 +294,14 @@ async fn exec_tool(db: &Db, user: &User, board_id: i64, name: &str, args: &Value
                 .into_iter()
                 .find(|m| m.username.to_lowercase() == wanted)
                 .ok_or_else(|| bad("No project member with that username"))?;
-            ops::set_card_assignee(db, &card, access.project_id, member.id, Some(bool_arg(args, "assigned")?)).await?;
+            ops::set_card_assignee(
+                db,
+                &card,
+                access.project_id,
+                member.id,
+                Some(bool_arg(args, "assigned")?),
+            )
+            .await?;
             Ok(ok)
         }
         "create_column" => {
@@ -292,7 +323,11 @@ async fn exec_tool(db: &Db, user: &User, board_id: i64, name: &str, args: &Value
                     .await?;
             }
             if let Some(p) = args["agent_prompt"].as_str() {
-                query("UPDATE columns SET agent_prompt = ? WHERE id = ?").bind(p.trim()).bind(col.id).execute(db).await?;
+                query("UPDATE columns SET agent_prompt = ? WHERE id = ?")
+                    .bind(p.trim())
+                    .bind(col.id)
+                    .execute(db)
+                    .await?;
             }
             if let Some(p) = opt_pos(args) {
                 ops::move_column(db, board_id, col.id, p).await?;
@@ -336,12 +371,17 @@ async fn persist(db: &Db, board_id: i64, user_id: i64, msg: &Value) -> Result<()
 }
 
 pub async fn history(db: &Db, board_id: i64, user_id: i64) -> Res<Vec<Value>> {
-    let rows: Vec<(String,)> = query_as("SELECT message FROM agent_messages WHERE board_id = ? AND user_id = ? ORDER BY id")
-        .bind(board_id)
-        .bind(user_id)
-        .fetch_all(db)
-        .await?;
-    Ok(rows.into_iter().filter_map(|(m,)| serde_json::from_str(&m).ok()).collect())
+    let rows: Vec<(String,)> = query_as(
+        "SELECT message FROM agent_messages WHERE board_id = ? AND user_id = ? ORDER BY id",
+    )
+    .bind(board_id)
+    .bind(user_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(m,)| serde_json::from_str(&m).ok())
+        .collect())
 }
 
 /// Makes a stored conversation safe to replay: every tool call gets exactly one result directly
@@ -396,7 +436,9 @@ pub async fn run(
     tx: Sender<Value>,
 ) {
     if let Err(message) = run_inner(&state, &user, board_id, content, display, column, &tx).await {
-        let _ = tx.send(json!({ "type": "error", "message": message })).await;
+        let _ = tx
+            .send(json!({ "type": "error", "message": message }))
+            .await;
     }
     let _ = tx.send(json!({ "type": "done" })).await;
 }
@@ -430,7 +472,9 @@ async fn run_inner(
     }
     let mut messages = repair_history(messages);
 
-    let snap = snapshot(db, board_id, access.project_id).await.map_err(msg)?;
+    let snap = snapshot(db, board_id, access.project_id)
+        .await
+        .map_err(msg)?;
     let mut system = format!(
         "You are the agent built into the kanban board \"{}\" in Autokan. You manage cards and columns for the user with the provided tools.\n\
          - You act on behalf of {} (username {}), and are limited to what they are permitted to do. If a tool reports a permission error, tell the user instead of retrying.\n\
@@ -442,10 +486,13 @@ async fn run_inner(
         board.name, user.display_name, user.username
     );
     let defaults: AgentDefaults = get_setting(db, "agent").await;
-    let extra: Vec<&str> = [defaults.system_prompt.trim(), board.agent_system_prompt.trim()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect();
+    let extra: Vec<&str> = [
+        defaults.system_prompt.trim(),
+        board.agent_system_prompt.trim(),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect();
     if !extra.is_empty() {
         system.push_str("\n\nAdditional instructions from the administrators:\n");
         system.push_str(&extra.join("\n\n"));
@@ -466,7 +513,8 @@ async fn run_inner(
 
     for _ in 0..MAX_STEPS {
         let reply = session.step(&state.http, tx).await?;
-        let mut assistant = json!({ "role": "assistant", "content": reply.content, "model": label });
+        let mut assistant =
+            json!({ "role": "assistant", "content": reply.content, "model": label });
         if reply.tool_calls.is_empty() {
             persist(db, board_id, user.id, &assistant).await?;
             return Ok(());
@@ -488,23 +536,33 @@ async fn run_inner(
         for call in &reply.tool_calls {
             // Strict parse: the provider does not validate streamed tool input for us.
             let result = match serde_json::from_str::<Value>(&call.arguments) {
-                Ok(args) if args.is_object() => match exec_tool(db, user, board_id, &call.name, &args).await {
-                    Ok(v) => v,
-                    Err(e) => {
-                        if let AppError::Internal(err) = &e {
-                            tracing::error!("agent tool {} failed: {err:#}", call.name);
+                Ok(args) if args.is_object() => {
+                    match exec_tool(db, user, board_id, &call.name, &args).await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            if let AppError::Internal(err) = &e {
+                                tracing::error!("agent tool {} failed: {err:#}", call.name);
+                            }
+                            json!({ "ok": false, "error": e.message() })
                         }
-                        json!({ "ok": false, "error": e.message() })
                     }
-                },
+                }
                 Ok(_) => json!({ "ok": false, "error": "Arguments must be a JSON object" }),
-                Err(e) => json!({ "ok": false, "error": format!("Arguments were not valid JSON: {e}") }),
+                Err(e) => {
+                    json!({ "ok": false, "error": format!("Arguments were not valid JSON: {e}") })
+                }
             };
             let failed = result["ok"] == false;
             let text = result.to_string();
             // Never bail out between tool results: every stored tool call needs its stored result.
             // A disconnected browser is noticed on the next model call.
-            persist(db, board_id, user.id, &json!({ "role": "tool", "tool_call_id": call.id, "content": text })).await?;
+            persist(
+                db,
+                board_id,
+                user.id,
+                &json!({ "role": "tool", "tool_call_id": call.id, "content": text }),
+            )
+            .await?;
             results.push((call.id.clone(), text));
             let _ = tx.send(json!({ "type": "tool", "name": call.name, "arguments": call.arguments, "ok": !failed })).await;
             if !failed && !call.name.starts_with("get_") {
@@ -513,5 +571,7 @@ async fn run_inner(
         }
         session.tool_results(&results);
     }
-    Err(format!("Stopped after {MAX_STEPS} agent steps without finishing."))
+    Err(format!(
+        "Stopped after {MAX_STEPS} agent steps without finishing."
+    ))
 }

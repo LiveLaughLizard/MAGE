@@ -1,7 +1,7 @@
 //! Board data access and mutations shared by the HTTP handlers and the agent tools.
 //! Callers are responsible for permission checks (see `perm`).
-use crate::db::{now, query, query_as, Conn};
 use crate::db::Db;
+use crate::db::{now, query, query_as, Conn};
 use crate::error::{bad, AppError, Res};
 use std::collections::HashMap;
 
@@ -90,8 +90,18 @@ pub enum Named {
 pub async fn unique_name(db: &Db, kind: Named, name: &str, except: Option<i64>) -> Res<String> {
     let (what, table, scope, place) = match kind {
         Named::Team => ("Team name", "teams", None, "There is already a team"),
-        Named::Project { team_id } => ("Project name", "projects", Some(("team_id", team_id)), "This team already has a project"),
-        Named::Board { project_id } => ("Board name", "boards", Some(("project_id", project_id)), "This project already has a board"),
+        Named::Project { team_id } => (
+            "Project name",
+            "projects",
+            Some(("team_id", team_id)),
+            "This team already has a project",
+        ),
+        Named::Board { project_id } => (
+            "Board name",
+            "boards",
+            Some(("project_id", project_id)),
+            "This project already has a board",
+        ),
     };
     let name = clean_name(name, what)?;
     // LOWER() on both sides is the one case-insensitive comparison every backend agrees on.
@@ -99,13 +109,17 @@ pub async fn unique_name(db: &Db, kind: Named, name: &str, except: Option<i64>) 
     if let Some((column, _)) = scope {
         sql.push_str(&format!(" AND {column} = ?"));
     }
-    let mut lookup = query_as::<(i64,)>(&sql).bind(&name).bind(except.unwrap_or(-1));
+    let mut lookup = query_as::<(i64,)>(&sql)
+        .bind(&name)
+        .bind(except.unwrap_or(-1));
     if let Some((_, id)) = scope {
         lookup = lookup.bind(id);
     }
     let taken = lookup.fetch_optional(db).await?;
     if taken.is_some() {
-        return Err(bad(format!("{place} named “{name}”. Choose a different name.")));
+        return Err(bad(format!(
+            "{place} named “{name}”. Choose a different name."
+        )));
     }
     Ok(name)
 }
@@ -142,10 +156,12 @@ pub async fn columns(db: &Db, board_id: i64) -> Res<Vec<Column>> {
 }
 
 pub async fn labels(db: &Db, board_id: i64) -> Res<Vec<Label>> {
-    Ok(query_as("SELECT id, name, color FROM labels WHERE board_id = ? ORDER BY name")
-        .bind(board_id)
-        .fetch_all(db)
-        .await?)
+    Ok(
+        query_as("SELECT id, name, color FROM labels WHERE board_id = ? ORDER BY name")
+            .bind(board_id)
+            .fetch_all(db)
+            .await?,
+    )
 }
 
 pub async fn card_labels(db: &Db, card_id: i64) -> Res<Vec<Label>> {
@@ -178,10 +194,12 @@ pub async fn project_members(db: &Db, project_id: i64) -> Res<Vec<Person>> {
 
 pub async fn load_board(db: &Db, board_id: i64) -> Res<BoardData> {
     let board = get_board(db, board_id).await?;
-    let cards: Vec<Card> = query_as(&format!("{CARD_SELECT} WHERE c.board_id = ? ORDER BY c.position, c.id"))
-        .bind(board_id)
-        .fetch_all(db)
-        .await?;
+    let cards: Vec<Card> = query_as(&format!(
+        "{CARD_SELECT} WHERE c.board_id = ? ORDER BY c.position, c.id"
+    ))
+    .bind(board_id)
+    .fetch_all(db)
+    .await?;
     let mut card_labels: HashMap<i64, Vec<Label>> = HashMap::new();
     let rows: Vec<(i64, i64, String, String)> = query_as(
         "SELECT cl.card_id, l.id, l.name, l.color FROM card_labels cl JOIN labels l ON l.id = cl.label_id WHERE l.board_id = ? ORDER BY l.name",
@@ -190,7 +208,10 @@ pub async fn load_board(db: &Db, board_id: i64) -> Res<BoardData> {
     .fetch_all(db)
     .await?;
     for (card_id, id, name, color) in rows {
-        card_labels.entry(card_id).or_default().push(Label { id, name, color });
+        card_labels
+            .entry(card_id)
+            .or_default()
+            .push(Label { id, name, color });
     }
     let mut card_assignees: HashMap<i64, Vec<Person>> = HashMap::new();
     let rows: Vec<(i64, i64, String, String)> = query_as(
@@ -201,7 +222,11 @@ pub async fn load_board(db: &Db, board_id: i64) -> Res<BoardData> {
     .fetch_all(db)
     .await?;
     for (card_id, id, username, display_name) in rows {
-        card_assignees.entry(card_id).or_default().push(Person { id, username, display_name });
+        card_assignees.entry(card_id).or_default().push(Person {
+            id,
+            username,
+            display_name,
+        });
     }
     let jira: Vec<(i64, String)> =
         query_as("SELECT l.card_id, l.issue_key FROM jira_links l JOIN cards c ON c.id = l.card_id WHERE c.board_id = ?")
@@ -242,16 +267,19 @@ pub async fn create_board(db: &Db, project_id: i64, name: &str) -> Res<i64> {
 
 pub async fn create_column(db: &Db, board_id: i64, name: &str) -> Res<i64> {
     let name = clean_name(name, "Column name")?;
-    let (position,): (i64,) = query_as("SELECT COALESCE(MAX(position), -1) + 1 FROM columns WHERE board_id = ?")
-        .bind(board_id)
-        .fetch_one(db)
-        .await?;
-    Ok(query("INSERT INTO columns (board_id, name, position) VALUES (?, ?, ?)")
-        .bind(board_id)
-        .bind(name)
-        .bind(position)
-        .insert(db)
-        .await?)
+    let (position,): (i64,) =
+        query_as("SELECT COALESCE(MAX(position), -1) + 1 FROM columns WHERE board_id = ?")
+            .bind(board_id)
+            .fetch_one(db)
+            .await?;
+    Ok(
+        query("INSERT INTO columns (board_id, name, position) VALUES (?, ?, ?)")
+            .bind(board_id)
+            .bind(name)
+            .bind(position)
+            .insert(db)
+            .await?,
+    )
 }
 
 /// Apply a full or partial ordering; ids that are not on the board are rejected.
@@ -286,12 +314,19 @@ pub async fn move_column(db: &Db, board_id: i64, column_id: i64, index: usize) -
     set_column_order(db, board_id, &order).await
 }
 
-pub async fn create_card(db: &Db, column: &Column, user_id: i64, title: &str, description: &str) -> Res<i64> {
+pub async fn create_card(
+    db: &Db,
+    column: &Column,
+    user_id: i64,
+    title: &str,
+    description: &str,
+) -> Res<i64> {
     let title = clean_name(title, "Card title")?;
-    let (position,): (i64,) = query_as("SELECT COALESCE(MAX(position), -1) + 1 FROM cards WHERE column_id = ?")
-        .bind(column.id)
-        .fetch_one(db)
-        .await?;
+    let (position,): (i64,) =
+        query_as("SELECT COALESCE(MAX(position), -1) + 1 FROM cards WHERE column_id = ?")
+            .bind(column.id)
+            .fetch_one(db)
+            .await?;
     let now = now();
     Ok(query(
         "INSERT INTO cards (board_id, column_id, title, description, created_by, position, created_at, updated_at) \
@@ -316,11 +351,12 @@ pub async fn move_card(db: &Db, card: &Card, column_id: i64, index: Option<usize
         return Err(bad("Column does not belong to this board"));
     }
     let tx = db.begin().await?;
-    let rows: Vec<(i64,)> = query_as("SELECT id FROM cards WHERE column_id = ? AND id != ? ORDER BY position, id")
-        .bind(column_id)
-        .bind(card.id)
-        .fetch_all(&tx)
-        .await?;
+    let rows: Vec<(i64,)> =
+        query_as("SELECT id FROM cards WHERE column_id = ? AND id != ? ORDER BY position, id")
+            .bind(column_id)
+            .bind(card.id)
+            .fetch_all(&tx)
+            .await?;
     let mut order: Vec<i64> = rows.into_iter().map(|r| r.0).collect();
     let at = index.unwrap_or(order.len()).min(order.len());
     order.insert(at, card.id);
@@ -341,7 +377,12 @@ pub async fn move_card(db: &Db, card: &Card, column_id: i64, index: Option<usize
     Ok(())
 }
 
-pub async fn update_card(db: &Db, card_id: i64, title: Option<&str>, description: Option<&str>) -> Res<()> {
+pub async fn update_card(
+    db: &Db,
+    card_id: i64,
+    title: Option<&str>,
+    description: Option<&str>,
+) -> Res<()> {
     if let Some(t) = title {
         query("UPDATE cards SET title = ?, updated_at = ? WHERE id = ?")
             .bind(clean_name(t, "Card title")?)
@@ -371,11 +412,12 @@ pub async fn set_card_label(db: &Db, card: &Card, label_id: i64, on: Option<bool
     if ok.is_none() {
         return Err(bad("Label does not belong to this board"));
     }
-    let has: Option<(i64,)> = query_as("SELECT 1 FROM card_labels WHERE card_id = ? AND label_id = ?")
-        .bind(card.id)
-        .bind(label_id)
-        .fetch_optional(db)
-        .await?;
+    let has: Option<(i64,)> =
+        query_as("SELECT 1 FROM card_labels WHERE card_id = ? AND label_id = ?")
+            .bind(card.id)
+            .bind(label_id)
+            .fetch_optional(db)
+            .await?;
     let sql = match (on.unwrap_or(has.is_none()), has.is_some()) {
         (true, false) => "INSERT INTO card_labels (card_id, label_id) VALUES (?, ?)",
         (false, true) => "DELETE FROM card_labels WHERE card_id = ? AND label_id = ?",
@@ -386,21 +428,31 @@ pub async fn set_card_label(db: &Db, card: &Card, label_id: i64, on: Option<bool
 }
 
 /// `on = None` toggles. Only project members can be assigned.
-pub async fn set_card_assignee(db: &Db, card: &Card, project_id: i64, user_id: i64, on: Option<bool>) -> Res<()> {
-    let has: Option<(i64,)> = query_as("SELECT 1 FROM card_assignees WHERE card_id = ? AND user_id = ?")
-        .bind(card.id)
-        .bind(user_id)
-        .fetch_optional(db)
-        .await?;
+pub async fn set_card_assignee(
+    db: &Db,
+    card: &Card,
+    project_id: i64,
+    user_id: i64,
+    on: Option<bool>,
+) -> Res<()> {
+    let has: Option<(i64,)> =
+        query_as("SELECT 1 FROM card_assignees WHERE card_id = ? AND user_id = ?")
+            .bind(card.id)
+            .bind(user_id)
+            .fetch_optional(db)
+            .await?;
     let sql = match (on.unwrap_or(has.is_none()), has.is_some()) {
         (true, false) => {
-            let member: Option<(i64,)> = query_as("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?")
-                .bind(project_id)
-                .bind(user_id)
-                .fetch_optional(db)
-                .await?;
+            let member: Option<(i64,)> =
+                query_as("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?")
+                    .bind(project_id)
+                    .bind(user_id)
+                    .fetch_optional(db)
+                    .await?;
             if member.is_none() {
-                return Err(bad("Only users who have joined the project can be assigned"));
+                return Err(bad(
+                    "Only users who have joined the project can be assigned",
+                ));
             }
             "INSERT INTO card_assignees (card_id, user_id) VALUES (?, ?)"
         }
@@ -415,13 +467,15 @@ pub async fn add_comment(db: &Db, card_id: i64, user_id: i64, body: &str) -> Res
     if body.trim().is_empty() {
         return Err(bad("Comment cannot be empty"));
     }
-    Ok(query("INSERT INTO comments (card_id, user_id, body, created_at) VALUES (?, ?, ?, ?)")
-        .bind(card_id)
-        .bind(user_id)
-        .bind(body)
-        .bind(now())
-        .insert(db)
-        .await?)
+    Ok(
+        query("INSERT INTO comments (card_id, user_id, body, created_at) VALUES (?, ?, ?, ?)")
+            .bind(card_id)
+            .bind(user_id)
+            .bind(body)
+            .bind(now())
+            .insert(db)
+            .await?,
+    )
 }
 
 // ---- Deletes -----------------------------------------------------------------------------
@@ -479,11 +533,23 @@ async fn delete_board_in<C: Conn + ?Sized>(conn: &C, id: i64) -> Res<()> {
 }
 
 async fn delete_project_in<C: Conn + ?Sized>(conn: &C, id: i64) -> Res<()> {
-    let boards: Vec<(i64,)> = query_as("SELECT id FROM boards WHERE project_id = ?").bind(id).fetch_all(conn).await?;
+    let boards: Vec<(i64,)> = query_as("SELECT id FROM boards WHERE project_id = ?")
+        .bind(id)
+        .fetch_all(conn)
+        .await?;
     for (board_id,) in boards {
         delete_board_in(conn, board_id).await?;
     }
-    run_all(conn, &["DELETE FROM jira_settings WHERE project_id = ?", "DELETE FROM project_members WHERE project_id = ?", "DELETE FROM projects WHERE id = ?"], id).await
+    run_all(
+        conn,
+        &[
+            "DELETE FROM jira_settings WHERE project_id = ?",
+            "DELETE FROM project_members WHERE project_id = ?",
+            "DELETE FROM projects WHERE id = ?",
+        ],
+        id,
+    )
+    .await
 }
 
 pub async fn delete_card(db: &Db, id: i64) -> Res<()> {
@@ -514,7 +580,15 @@ pub async fn delete_column(db: &Db, id: i64) -> Res<()> {
 
 pub async fn delete_label(db: &Db, id: i64) -> Res<()> {
     let tx = db.begin().await?;
-    run_all(&tx, &["DELETE FROM card_labels WHERE label_id = ?", "DELETE FROM labels WHERE id = ?"], id).await?;
+    run_all(
+        &tx,
+        &[
+            "DELETE FROM card_labels WHERE label_id = ?",
+            "DELETE FROM labels WHERE id = ?",
+        ],
+        id,
+    )
+    .await?;
     Ok(tx.commit().await?)
 }
 
@@ -532,17 +606,53 @@ pub async fn delete_project(db: &Db, id: i64) -> Res<()> {
 
 pub async fn delete_team(db: &Db, id: i64) -> Res<()> {
     let tx = db.begin().await?;
-    let projects: Vec<(i64,)> = query_as("SELECT id FROM projects WHERE team_id = ?").bind(id).fetch_all(&tx).await?;
+    let projects: Vec<(i64,)> = query_as("SELECT id FROM projects WHERE team_id = ?")
+        .bind(id)
+        .fetch_all(&tx)
+        .await?;
     for (project_id,) in projects {
         delete_project_in(&tx, project_id).await?;
     }
-    run_all(&tx, &["DELETE FROM team_members WHERE team_id = ?", "DELETE FROM teams WHERE id = ?"], id).await?;
+    run_all(
+        &tx,
+        &[
+            "DELETE FROM team_members WHERE team_id = ?",
+            "DELETE FROM teams WHERE id = ?",
+        ],
+        id,
+    )
+    .await?;
     Ok(tx.commit().await?)
 }
 // Row decoding
 // Row decoding: fields are read in the order the queries above select them.
-crate::row_struct!(Board { id, name, agent_system_prompt });
-crate::row_struct!(Column { id, board_id, name, agent_prompt, agent_service_id, agent_model });
-crate::row_struct!(Card { id, board_id, column_id, title, description, created_by, created_at, author, comment_count });
+crate::row_struct!(Board {
+    id,
+    name,
+    agent_system_prompt
+});
+crate::row_struct!(Column {
+    id,
+    board_id,
+    name,
+    agent_prompt,
+    agent_service_id,
+    agent_model
+});
+crate::row_struct!(Card {
+    id,
+    board_id,
+    column_id,
+    title,
+    description,
+    created_by,
+    created_at,
+    author,
+    comment_count
+});
 crate::row_struct!(Label { id, name, color });
-crate::row_struct!(Person { id, username, display_name });
+crate::row_struct!(Person {
+    id,
+    username,
+    display_name
+});
