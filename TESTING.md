@@ -114,6 +114,11 @@ and how it feels to use.
   → result, desktop and phone-width layouts, `/web` starting it from the window, and
   HTTPS with a self-signed certificate.
 
+- [ ] **Image generation against each real service** (OpenAI, xAI, Google, fal,
+  Replicate, Black Forest Labs, MiniMax): request shapes and replies are written from
+  their docs. Checked against the mock (OpenAI's shape): files saved, shown inline in
+  the window and the web UI, and sent to the model.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

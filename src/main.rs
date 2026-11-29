@@ -34,6 +34,8 @@ mod learn;
 mod logging;
 mod lsp;
 mod mcp;
+#[cfg(feature = "cloud")]
+mod media;
 mod memory;
 mod noise;
 mod patch;

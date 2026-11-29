@@ -1089,3 +1089,38 @@ fn the_web_ui_runs_turns_and_relays_approvals() {
     );
     assert!(saved.contains("Scheduled j1"), "{saved}");
 }
+
+#[test]
+fn generated_images_are_saved_shown_and_sent_to_the_model() {
+    let env = Env::new("images");
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        format!("image_model = \"openai/gpt-image-1\"\n[provider.openai]\nbase_url = \"{}\"\napi_key = \"k\"\n[permissions]\nallow = [\"generate_image\"]\n", mock_url()),
+    )
+    .unwrap();
+    let events = env.run(
+        &steps(json!([["generate_image", {"prompt": "a purple gradient", "count": 2}]])),
+        &[],
+    );
+    let result = events
+        .iter()
+        .find(|e| e["type"] == "tool_result")
+        .unwrap_or_else(|| panic!("{events:#?}"));
+    assert_eq!(result["is_error"], false, "{result:#}");
+    let output = result["output"].as_str().unwrap();
+    assert!(
+        output.contains("Made 2 image(s) with openai/gpt-image-1"),
+        "{output}"
+    );
+    for path in output.lines().skip(1) {
+        let bytes = std::fs::read(path).unwrap();
+        assert_eq!(&bytes[1..4], b"PNG", "{path}");
+    }
+    // The model sees what it made in its next request.
+    let requests = env.requests();
+    let last = requests.last().unwrap().to_string();
+    assert!(
+        last.contains("data:image/png;base64,"),
+        "the image went back to the model"
+    );
+}

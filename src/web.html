@@ -45,6 +45,8 @@
   .tool.error .mark, .tool.error { color: var(--error); }
   .tool details summary { cursor: pointer; list-style: none; }
   .tool pre { max-height: 300px; color: var(--muted); font-size: 12px; white-space: pre-wrap; }
+  .gallery { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0 1.4em; }
+  .gallery img { max-width: min(360px, 100%); max-height: 360px; display: block; }
   .notice, .footer { color: var(--muted); font-size: 12px; }
   .error-line { color: var(--error); white-space: pre-wrap; }
   .card { background: var(--raised); border: 1px solid var(--selected); padding: 12px 14px; }
@@ -162,7 +164,19 @@ function renderEntry(e) {
     case "user": add(escape(e.text), "user"); break;
     case "text": add(markdown(e.text), "text"); break;
     case "thinking": add(`<details><summary>Thinking</summary>${escape(e.text)}</details>`, "thinking"); break;
-    case "tool": toolRow(e.id, (e.meta && e.meta.title) || e.name, e.state, e.meta && e.meta.detail); break;
+    case "tool":
+      if (e.meta && e.meta.kind === "media" && e.state === "done") {
+        const row = toolRow(e.id, e.meta.title || e.name, e.state);
+        const files = (e.meta.detail || "").split("\n").filter(Boolean);
+        row.insertAdjacentHTML("beforeend", '<div class="gallery">' + files.map((f) => {
+          const parts = f.split(/[\\/]/);
+          const src = `/api/generated/${encodeURIComponent(parts[parts.length - 2])}/${encodeURIComponent(parts[parts.length - 1])}`;
+          return `<a href="${src}" target="_blank"><img src="${src}" alt=""></a>`;
+        }).join("") + "</div>");
+      } else {
+        toolRow(e.id, (e.meta && e.meta.title) || e.name, e.state, e.meta && e.meta.detail);
+      }
+      break;
     case "footer": add(`${escape(e.model)} · ${Number(e.seconds).toFixed(1)}s${e.interrupted ? " · interrupted" : ""}`, "footer"); break;
     case "notice": add(escape(e.text), "notice"); break;
     case "aside": add("btw: " + escape(e.text), "user"); break;

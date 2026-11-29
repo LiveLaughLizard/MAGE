@@ -450,6 +450,31 @@ formatter = false
 formatter = { rs = "cargo fmt -- {file}", py = "ruff format {file}" }
 ```
 
+## Generating images
+
+The model can make pictures (a logo, an icon, an illustration, a mockup) with its
+`generate_image` tool. Each one is saved under crack's data directory, shown in the
+transcript (click for full size) and in the web UI, and shown to the model so it can
+check its work; it asks you first, since it costs money (`allow = ["generate_image"]`
+to stop asking).
+
+```toml
+image_model = "openai/gpt-image-1"   # or leave it out: the first service with a key
+```
+
+| Service | Key | Default model | Build |
+|---|---|---|---|
+| OpenAI | `OPENAI_API_KEY` | `gpt-image-1` | `cloud` |
+| xAI | `XAI_API_KEY` | `grok-2-image` | `cloud` |
+| Google | `GEMINI_API_KEY` | `imagen-4.0-generate-001` | `cloud` |
+| fal | `FAL_KEY` | `fal-ai/flux/dev` | `cloud` |
+| Replicate | `REPLICATE_API_TOKEN` | `black-forest-labs/flux-schnell` | `cloud` |
+| Black Forest Labs | `BFL_API_KEY` | `flux-pro-1.1` | `intl` |
+| MiniMax | `MINIMAX_API_KEY` | `image-01` | `china` |
+
+Keys set in a provider's config (`[provider.openai] api_key`) count too; fal, Replicate
+and Black Forest Labs take `[provider.fal] api_key` and so on.
+
 ## Web UI
 
 crack can serve itself to a browser, for using it from another room or a phone:

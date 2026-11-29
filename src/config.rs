@@ -94,6 +94,9 @@ pub struct Config {
     /// `web_ui_port` (default 7420), on this machine only.
     pub web_ui: Option<bool>,
     pub web_ui_port: Option<u16>,
+    /// The image service for `generate_image` (`<backend>/<model>`); unset, the first
+    /// with a key.
+    pub image_model: Option<String>,
     /// Models to carry a turn on with when the chosen one fails (`provider/model`).
     pub fallback: Vec<String>,
     /// The browser for the `browser` tool (default: the first Chrome, Chromium, Brave or
@@ -339,6 +342,9 @@ impl Config {
         }
         if layer.auto_title.is_some() {
             self.auto_title = layer.auto_title;
+        }
+        if layer.image_model.is_some() {
+            self.image_model = layer.image_model;
         }
         if layer.web_ui.is_some() {
             self.web_ui = layer.web_ui;

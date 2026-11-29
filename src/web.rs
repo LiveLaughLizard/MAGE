@@ -86,6 +86,7 @@ pub async fn start(options: Options) -> anyhow::Result<Server> {
         .route("/", get(page))
         .route("/api/state", get(state))
         .route("/api/sessions/{id}", get(session))
+        .route("/api/generated/{session}/{name}", get(generated))
         .route("/api/turns", post(start_turn))
         .route("/api/turns/{id}/events", get(events))
         .route("/api/turns/{id}/reply", post(reply))
@@ -232,6 +233,40 @@ async fn session(
                 .into_response()
         }
         _ => (StatusCode::NOT_FOUND, "no such session").into_response(),
+    }
+}
+
+/// A generated image, from crack's own folder of them (nothing else is served).
+async fn generated(
+    State(shared): State<Arc<Shared>>,
+    UrlPath((session, name)): UrlPath<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if !authorized(&headers, &shared) {
+        return refuse();
+    }
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            && !s.starts_with('.')
+    };
+    if !plain(&session) || !plain(&name) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let path = crate::config::data_dir()
+        .join("generated")
+        .join(&session)
+        .join(&name);
+    let media = match path.extension().and_then(|e| e.to_str()) {
+        Some("png") => "image/png",
+        Some("jpg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, media)], bytes).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }
 

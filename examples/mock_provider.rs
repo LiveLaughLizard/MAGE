@@ -105,6 +105,28 @@ async fn handle(socket: &mut tokio::net::TcpStream) -> anyhow::Result<()> {
         socket.write_all(response.as_bytes()).await?;
         return Ok(());
     }
+    // Image generation: a gradient as big as asked for, `n` of them.
+    if method == "POST" && path.ends_with("/images/generations") {
+        let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let n = request["n"].as_u64().unwrap_or(1);
+        let picture = image::RgbImage::from_fn(96, 64, |x, y| {
+            image::Rgb([(x * 2) as u8, (y * 3) as u8, 160])
+        });
+        let mut png = Vec::new();
+        picture
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        let body = json!({"data": (0..n).map(|_| json!({"b64_json": data})).collect::<Vec<_>>()})
+            .to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await?;
+        return Ok(());
+    }
     let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     eprintln!(
         "{method} {path} effort={} reasoning={}",

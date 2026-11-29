@@ -679,6 +679,38 @@ impl CrackView {
                         .child(status.clone()),
                 );
             }
+            // Generated images, under their call; a click opens one full size.
+            if meta.kind == DisplayKind::Media
+                && !running
+                && !failed
+                && let Some(files) = &meta.detail
+            {
+                let mut gallery = div()
+                    .pl(px(30.))
+                    .pt(px(6.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(8.));
+                for (n, file) in files.lines().enumerate() {
+                    let url = format!("file://{file}");
+                    gallery = gallery.child(
+                        div()
+                            .id(("media", index * 8 + n))
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| cx.open_url(&url))
+                            .child(
+                                gpui::StyledImage::object_fit(
+                                    gpui::img(std::path::PathBuf::from(file)),
+                                    gpui::ObjectFit::Contain,
+                                )
+                                .w(px(320.))
+                                .h(px(320.)),
+                            ),
+                    );
+                }
+                row = row.child(gallery);
+            }
             if !running && let Some(link) = meta.link.clone() {
                 return row
                     .child(

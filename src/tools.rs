@@ -87,6 +87,9 @@ pub struct ToolContext {
     pub lsp_wait: Duration,
     /// How `websearch` searches.
     pub web: Arc<crate::websearch::Settings>,
+    /// The whole config, for tools that need more of it (image generation).
+    #[cfg_attr(not(feature = "cloud"), allow(dead_code))]
+    pub config: Arc<crate::config::Config>,
     /// Trim long, noisy shell output (the full output is saved to a file).
     pub trim_output: bool,
 }
@@ -101,6 +104,8 @@ pub enum DisplayKind {
     Diff,
     Write,
     Todos,
+    /// Generated images: `detail` lists their files, one a line.
+    Media,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -367,6 +372,8 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     all.push(question_spec());
     all.push(crate::execute::spec());
     all.push(crate::schedule::spec());
+    #[cfg(feature = "cloud")]
+    all.push(crate::media::spec());
     #[cfg(feature = "cloud")]
     all.push(crate::browser::spec());
     // Offered to the models trained on it (see `agent::turn_specs`).
@@ -749,6 +756,7 @@ pub fn title(name: &str, input: &Value) -> String {
             }
         }
         "schedule" => format!("Schedule ({}): {}", arg("when"), arg("prompt")),
+        "generate_image" => format!("Generate an image: {}", arg("prompt")),
         "execute" => {
             let lines = input["code"].as_str().map_or(0, |c| c.lines().count());
             format!(
@@ -982,6 +990,49 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                 })
         }
         "todowrite" => todowrite(input, ctx),
+        #[cfg(feature = "cloud")]
+        "generate_image" => {
+            async {
+                let prompt = str_arg(input, "prompt").unwrap_or_default();
+                if prompt.trim().is_empty() {
+                    anyhow::bail!("missing prompt");
+                }
+                let size = str_arg(input, "size").unwrap_or("1024x1024");
+                let count = input["count"].as_u64().unwrap_or(1).clamp(1, 4) as u32;
+                let out = crate::config::data_dir()
+                    .join("generated")
+                    .join(&ctx.session_id);
+                let (files, by) =
+                    crate::media::generate(&ctx.config, &ctx.http, prompt, size, count, &out)
+                        .await?;
+                let mut images = Vec::new();
+                for file in &files {
+                    if let Ok(doc) = std::fs::read(file)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|b| crate::docs::image(&b))
+                    {
+                        images.extend(doc.images);
+                    }
+                }
+                let listed: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+                let mut output = ToolOutput::ok(
+                    format!(
+                        "Made {} image(s) with {by} (shown below):\n{}",
+                        files.len(),
+                        listed.join("\n")
+                    ),
+                    ToolMeta {
+                        kind: DisplayKind::Media,
+                        title: title.clone(),
+                        detail: Some(listed.join("\n")),
+                        ..Default::default()
+                    },
+                );
+                output.images = images;
+                Ok(output)
+            }
+            .await
+        }
         "schedule" => {
             let when = str_arg(input, "when").unwrap_or_default().to_owned();
             let prompt = str_arg(input, "prompt").unwrap_or_default().to_owned();
@@ -2053,6 +2104,7 @@ pub(crate) mod tests {
             mcp_on_demand: None,
             lsp_wait: Duration::from_secs(3),
             web: Default::default(),
+            config: Default::default(),
             trim_output: true,
             mcp: crate::mcp::McpHub::new(Default::default(), reqwest::Client::new()),
             sandbox: None,

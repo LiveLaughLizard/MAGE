@@ -763,6 +763,11 @@ impl Policy {
         if tool == "git_commit" {
             return Decision::Ask("commits always ask first".into());
         }
+        // Generating media costs money: ask, unless a rule allows it (or in YOLO mode).
+        if tool == "generate_image" && !self.yolo() && !self.allow.iter().any(|r| r.matches(&call))
+        {
+            return Decision::Ask("generating an image costs money".into());
+        }
         // Nor is a job that will run later on its own.
         if tool == "schedule" {
             return Decision::Ask("scheduled jobs always ask first".into());
