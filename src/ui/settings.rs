@@ -35,16 +35,7 @@ impl CrackView {
         let sandbox = crate::policy::Sandbox::resolve(&self.ws.config.permissions);
         let effort = self.selection.effort.as_str().to_owned();
         let mut items = vec![
-            item(
-                "theme",
-                "Theme",
-                if theme::is_light() {
-                    "light".into()
-                } else {
-                    "dark".into()
-                },
-                false,
-            ),
+            item("theme", "Theme", theme::theme_name(), false),
             item("font", "Font", theme::font().to_string(), false),
             item("effort", "Reasoning effort", effort, false),
             item(
@@ -130,10 +121,17 @@ impl CrackView {
     pub(super) fn settings_value_items(&self, cx: &App) -> Vec<PickerItem> {
         let choice = |id: &str, title: &str, current: bool| item(id, title, String::new(), current);
         match self.settings_target.as_deref() {
-            Some("theme") => vec![
-                choice("dark", "Dark", !theme::is_light()),
-                choice("light", "Light", theme::is_light()),
-            ],
+            Some("theme") => {
+                let current = theme::theme_name();
+                [
+                    ("dark".to_owned(), "Dark".to_owned()),
+                    ("light".to_owned(), "Light".to_owned()),
+                ]
+                .into_iter()
+                .chain(theme::user_themes().into_iter().map(|n| (n.clone(), n)))
+                .map(|(id, title)| choice(&id, &title, current == id))
+                .collect()
+            }
             Some("font") => {
                 let installed = cx.text_system().all_font_names();
                 let current = theme::font();
@@ -260,7 +258,7 @@ impl CrackView {
         };
         match key.as_str() {
             "theme" => {
-                theme::set_light(value == "light");
+                theme::set_theme(value);
                 crate::state::State::update(|s| s.theme = Some(value.to_owned()));
                 cx.refresh_windows();
             }

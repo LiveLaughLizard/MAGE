@@ -1,5 +1,7 @@
 //! Colors and type: a purple dark palette by default, with a light variant on
-//! `CRACK_THEME=light` or `theme = "light"` in the config.
+//! `CRACK_THEME=light` or `theme = "light"` in the config, and user themes in
+//! `~/.config/crack/themes/<name>.toml`: a `base` (`dark` or `light`) and any of the
+//! palette's colors as hex strings (`bg = "#101418"`).
 
 use gpui::{App, Hsla, Pixels, SharedString, px, rgb};
 
@@ -33,6 +35,7 @@ pub struct Palette {
     chip: u32,
     on_chip: u32,
     backdrop: u32,
+    sub_header: u32,
 }
 
 /// Background #15121E, panel #1F182C, hover #2B243D, border #312A43,
@@ -67,6 +70,7 @@ const DARK: Palette = Palette {
     chip: 0x623DA6,
     on_chip: 0xE8E6F2,
     backdrop: 0x080B12,
+    sub_header: 0x957FD1,
 };
 
 /// The light variant.
@@ -100,16 +104,17 @@ const LIGHT: Palette = Palette {
     chip: 0x422B7A,
     on_chip: 0xE8E6F2,
     backdrop: 0x2D2242,
+    sub_header: 0x6D58AF,
 };
 
-static LIGHT_THEME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The palette in use: one of the built-ins, or a user theme (leaked, since themes
+/// change only on a choice in Settings).
+static CURRENT: std::sync::atomic::AtomicPtr<Palette> =
+    std::sync::atomic::AtomicPtr::new(&DARK as *const Palette as *mut Palette);
 
 fn p() -> &'static Palette {
-    if LIGHT_THEME.load(std::sync::atomic::Ordering::Relaxed) {
-        &LIGHT
-    } else {
-        &DARK
-    }
+    // SAFETY: CURRENT only ever holds a pointer to DARK, LIGHT or a leaked palette.
+    unsafe { &*CURRENT.load(std::sync::atomic::Ordering::Relaxed) }
 }
 
 /// Picks the palette: `CRACK_THEME`, then the Settings choice, then the config.
@@ -119,16 +124,135 @@ pub fn init_palette(name: Option<&str>) {
         .ok()
         .or(chosen)
         .or(name.map(str::to_owned));
-    set_light(theme.as_deref() == Some("light"));
+    set_theme(theme.as_deref().unwrap_or("dark"));
 }
 
-pub fn set_light(light: bool) {
-    LIGHT_THEME.store(light, std::sync::atomic::Ordering::Relaxed);
+/// Switches to the theme called `name` (dark when there's no such theme).
+pub fn set_theme(name: &str) {
+    let palette: &'static Palette = match name {
+        "light" => &LIGHT,
+        "dark" => &DARK,
+        _ => match load_theme(name) {
+            Ok(palette) => Box::leak(Box::new(palette)),
+            Err(error) => {
+                tracing::warn!(theme = name, error = %format!("{error:#}"), "couldn't load the theme");
+                &DARK
+            }
+        },
+    };
+    CURRENT.store(
+        palette as *const Palette as *mut Palette,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    *THEME_NAME.lock().unwrap_or_else(|e| e.into_inner()) = name.to_owned();
 }
 
-pub fn is_light() -> bool {
-    LIGHT_THEME.load(std::sync::atomic::Ordering::Relaxed)
+static THEME_NAME: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The theme in use, by name.
+pub fn theme_name() -> String {
+    let name = THEME_NAME.lock().unwrap_or_else(|e| e.into_inner());
+    if name.is_empty() {
+        "dark".to_owned()
+    } else {
+        name.clone()
+    }
 }
+
+/// The user themes in `~/.config/crack/themes`, by name.
+pub fn user_themes() -> Vec<String> {
+    let Some(dir) = crate::config::global_dir().map(|d| d.join("themes")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension()? != "toml" {
+                return None;
+            }
+            Some(path.file_stem()?.to_string_lossy().into_owned())
+        })
+        .filter(|n| n != "dark" && n != "light")
+        .collect();
+    names.sort();
+    names
+}
+
+fn load_theme(name: &str) -> anyhow::Result<Palette> {
+    let dir = crate::config::global_dir().ok_or_else(|| anyhow::anyhow!("no config directory"))?;
+    let path = dir.join("themes").join(format!("{name}.toml"));
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    parse_theme(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
+}
+
+macro_rules! palette_fields {
+    ($($name:ident),* $(,)?) => {
+        /// A theme file: its base palette with the colors it sets.
+        fn parse_theme(text: &str) -> anyhow::Result<Palette> {
+            let table: toml::Table = text.parse()?;
+            let base = match table.get("base").and_then(|v| v.as_str()).unwrap_or("dark") {
+                "light" => &LIGHT,
+                "dark" => &DARK,
+                other => anyhow::bail!("base is dark or light, not {other:?}"),
+            };
+            let mut palette = Palette { $($name: base.$name,)* };
+            for (key, value) in &table {
+                if key == "base" {
+                    continue;
+                }
+                let hex = value
+                    .as_str()
+                    .and_then(|v| u32::from_str_radix(v.trim_start_matches('#'), 16).ok())
+                    .ok_or_else(|| anyhow::anyhow!("{key}: a color like \"#15121E\""))?;
+                match key.as_str() {
+                    $(stringify!($name) => palette.$name = hex,)*
+                    other => anyhow::bail!(
+                        "no color called {other:?}; the colors are: {}",
+                        [$(stringify!($name)),*].join(", ")
+                    ),
+                }
+            }
+            Ok(palette)
+        }
+    };
+}
+
+palette_fields!(
+    bg,
+    raised,
+    raised_high,
+    raised_max,
+    prompt_bg,
+    text,
+    text_soft,
+    muted,
+    border,
+    primary,
+    secondary,
+    selected_bg,
+    error,
+    warning,
+    success,
+    md_heading,
+    md_code,
+    md_strong,
+    md_emphasis,
+    md_link,
+    md_list,
+    diff_added,
+    diff_removed,
+    diff_context,
+    diff_added_bg,
+    diff_removed_bg,
+    chip,
+    on_chip,
+    backdrop,
+    sub_header,
+);
 
 pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()
@@ -188,17 +312,7 @@ pub fn selection() -> Hsla {
 }
 
 pub fn thinking() -> Hsla {
-    ca(p().sub_header(), 0.85)
-}
-
-impl Palette {
-    fn sub_header(&self) -> u32 {
-        if std::ptr::eq(self, &LIGHT) {
-            0x6D58AF
-        } else {
-            0x957FD1
-        }
-    }
+    ca(p().sub_header, 0.85)
 }
 
 pub fn agent_color(agent: crate::tools::Agent) -> Hsla {
@@ -259,4 +373,28 @@ pub fn font() -> SharedString {
         .ok()
         .and_then(|f| f.clone())
         .unwrap_or_else(|| "monospace".into())
+}
+
+#[cfg(test)]
+mod theme_tests {
+    #[test]
+    fn theme_files_override_their_base() {
+        let palette =
+            super::parse_theme("base = \"light\"\nbg = \"#101418\"\nprimary = \"ff8800\"").unwrap();
+        assert_eq!((palette.bg, palette.primary), (0x101418, 0xff8800));
+        assert_eq!(
+            palette.text,
+            super::LIGHT.text,
+            "the rest comes from the base"
+        );
+        let error = super::parse_theme("bgg = \"#000000\"")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("no color called \"bgg\"") && error.contains("raised_high"),
+            "{error}"
+        );
+        assert!(super::parse_theme("bg = \"blue\"").is_err());
+    }
 }

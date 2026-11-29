@@ -184,7 +184,7 @@ Self-hosted or extra providers go in the config file:
 model = "anthropic/claude-opus-5-5"
 effort = "high"            # default, minimal, low, medium, high, xhigh, max
 agent = "build"            # build or plan
-theme = "dark"             # dark or light
+theme = "dark"             # dark, light, or a theme in ~/.config/crack/themes
 instructions = ["~/notes/house-style.md"]
 skills = ["~/shared-skills"]
 
@@ -754,6 +754,17 @@ servers off, or `lsp_wait_ms` to change how long crack waits for diagnostics aft
 
 Changes apply at once. Theme and font are remembered; permission choices are saved to
 your own `~/.config/crack/config.toml`.
+
+A theme of your own is a file in `~/.config/crack/themes/<name>.toml`: a base and the
+colors you want different (an unknown name gets the list of colors back). It shows up
+in Settings with the built-ins.
+
+```toml
+base = "dark"          # or "light"
+bg = "#0F1A14"
+prompt_bg = "#1E3328"
+primary = "#7CE0A3"
+```
 
 ## Mentions
 
