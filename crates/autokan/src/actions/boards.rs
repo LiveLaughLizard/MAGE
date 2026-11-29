@@ -360,6 +360,12 @@ pub async fn link_sync(
         return Err(bad("Unknown service"));
     }
     ops::check_base_url(&base_url)?;
+    if base_url.is_empty() && !crate::net::INTERNET {
+        return Ok(Err(
+            "This build doesn't connect to the internet: give your own GitHub Enterprise or GitLab server's address"
+                .into(),
+        ));
+    }
     if token.is_empty() {
         return Ok(Err("An access token is required".into()));
     }

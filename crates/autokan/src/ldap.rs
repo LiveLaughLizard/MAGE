@@ -114,6 +114,7 @@ fn unavailable(what: &str) -> impl Fn(ldap3::LdapError) -> LdapError + '_ {
 }
 
 async fn connect(cfg: &LdapConfig) -> Result<Ldap, LdapError> {
+    crate::net::check(&cfg.url).map_err(LdapError::Unavailable)?;
     let mut settings = LdapConnSettings::new()
         .set_conn_timeout(TIMEOUT)
         .set_starttls(cfg.starttls);

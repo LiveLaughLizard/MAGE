@@ -31,8 +31,8 @@ pub fn http_client(shared: &reqwest::Client, pem: &str) -> Result<reqwest::Clien
     if parse_ca(pem)?.is_empty() {
         return Ok(shared.clone());
     }
-    let mut builder =
-        reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(15));
+    let mut builder = crate::net::guard(reqwest::Client::builder())
+        .connect_timeout(std::time::Duration::from_secs(15));
     for cert in reqwest::Certificate::from_pem_bundle(pem.trim().as_bytes())
         .map_err(|e| format!("The CA certificate could not be read: {e}"))?
     {

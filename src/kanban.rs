@@ -532,6 +532,11 @@ mod tests {
         (client, dir)
     }
 
+    #[test]
+    fn the_kanban_reaches_the_internet_only_in_builds_with_cloud() {
+        assert_eq!(autokan::net::INTERNET, cfg!(feature = "cloud"));
+    }
+
     #[tokio::test]
     async fn the_tool_reads_and_works_through_a_board() {
         let (client, dir) = fresh().await;

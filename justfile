@@ -80,6 +80,7 @@ check:
     cargo test -p autokan --no-default-features
     cargo clippy --all-targets --no-default-features --features cloud -- -D warnings
     cargo clippy --all-targets --no-default-features -- -D warnings
+    cargo clippy --all-targets --no-default-features --features kanban -- -D warnings
     cargo clippy --all-targets --no-default-features --features cloud,china -- -D warnings
     cargo clippy --all-targets --no-default-features --features cloud,intl -- -D warnings
     cargo clippy --all-targets --features force-sandbox -- -D warnings

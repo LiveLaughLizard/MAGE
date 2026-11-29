@@ -13,6 +13,7 @@ pub mod jira;
 mod ldap;
 pub mod llm;
 mod markdown;
+pub mod net;
 mod oidc;
 pub mod ops;
 pub mod perm;
@@ -97,7 +98,7 @@ pub async fn start(cfg: Config) -> anyhow::Result<AppState> {
         sync: sync_handle,
         jira_lock: Default::default(),
         db,
-        http: reqwest::Client::builder()
+        http: net::guard(reqwest::Client::builder())
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()?,
         throttle: Default::default(),

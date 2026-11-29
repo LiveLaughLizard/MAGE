@@ -420,9 +420,24 @@ async fn admins_see_settings_without_secrets_and_save_them() {
     let (status, _) = s.call(&ana_token, Method::GET, "/api/v1/admin", None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "no admin permission");
 
-    // A service, its key stored but never shown back.
+    // A service, its key stored but never shown back. Builds that stay off the internet
+    // only take one on this network.
+    let service = json!({"name": "Claude", "kind": "anthropic", "api_key": "sk-secret", "models": "claude-opus-5-5\nclaude-sonnet-5-5", "enabled": "on"});
+    let mut service = service;
+    if !autokan::net::INTERNET {
+        let refused = s
+            .call(
+                &root,
+                Method::POST,
+                "/api/v1/admin/services",
+                Some(service.clone()),
+            )
+            .await;
+        assert_eq!(refused.0, StatusCode::BAD_REQUEST, "{}", refused.1);
+        service["base_url"] = json!("http://models.internal:8080");
+    }
     let saved = s
-        .send(&root, Method::POST, "/api/v1/admin/services", json!({"name": "Claude", "kind": "anthropic", "api_key": "sk-secret", "models": "claude-opus-5-5\nclaude-sonnet-5-5", "enabled": "on"}))
+        .send(&root, Method::POST, "/api/v1/admin/services", service)
         .await;
     assert_eq!(saved["ok"], true, "{saved}");
     let overview = s.get(&root, "/api/v1/admin").await;

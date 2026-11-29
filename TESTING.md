@@ -173,6 +173,10 @@ and how it feels to use.
   methods, roles and mappings, agent services, Jira, board sync) and check the server
   kept it. The JSON API behind them is tested (`crates/autokan/tests/api.rs`); the
   forms aren't.
+- [ ] **An air-gapped kanban against real local services**: a build without `cloud`,
+  with a Keycloak, an LDAP server, a Jira and a GitLab on the local network, works with
+  each, and refuses a public address when saving it. The address rule is unit-tested
+  and the refusal is tested against the HTTP client; real services aren't.
 - [ ] **Signing in to a shared kanban server**: set `kanban_server`, sign in with a
   password, LDAP, and single sign-on through the browser (the localhost callback).
 

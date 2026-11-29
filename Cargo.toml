@@ -146,7 +146,8 @@ languages = ["lang-rust", "lang-typescript", "lang-javascript", "lang-python", "
 default = ["cloud", "china", "intl", "yolo", "languages", "web-ui", "kanban"]
 # Hosted providers (Anthropic, OpenAI, Gemini, Bedrock, Vertex AI, Azure, OpenRouter, ...)
 # and the webfetch tool.
-cloud = []
+# Its kanban reaches the internet too.
+cloud = ["autokan?/internet"]
 # Chinese model clouds (Qwen, Kimi, Z.ai / GLM, MiniMax, DeepSeek), and Z.ai's web
 # search.
 china = ["cloud"]

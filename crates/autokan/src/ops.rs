@@ -70,7 +70,7 @@ const CARD_SELECT: &str = "SELECT c.id, c.board_id, c.column_id, c.title, c.desc
 /// A service's address: empty (its default) or an http(s) URL.
 pub fn check_base_url(url: &str) -> Res<()> {
     if url.is_empty() || url.starts_with("http://") || url.starts_with("https://") {
-        Ok(())
+        crate::net::check(url).map_err(bad)
     } else {
         Err(bad("Base URL must start with http:// or https://"))
     }

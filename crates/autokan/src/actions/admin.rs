@@ -67,6 +67,8 @@ pub async fn save_oidc(state: &AppState, user: &User, f: OidcForm) -> Said {
     if problem.is_none() && cfg.enabled {
         if cfg.issuer.is_empty() || cfg.client_id.is_empty() {
             problem = Some("Issuer URL and client ID are required".to_string());
+        } else if let Err(e) = crate::net::check(&cfg.issuer) {
+            problem = Some(e);
         } else if !cfg.scopes().split_whitespace().any(|s| s == "openid") {
             problem = Some("Scopes must include 'openid'".to_string());
         } else {
@@ -308,6 +310,7 @@ pub async fn save_saml(state: &AppState, user: &User, f: SamlForm) -> Said {
                     "The IdP metadata URL must use https:// (or paste the XML instead)".to_string(),
                 );
             }
+            crate::net::check(&cfg.idp_metadata_url)?;
             let http = crate::tls::http_client(&state.http, &cfg.ca_cert)?;
             let resp = http
                 .get(&cfg.idp_metadata_url)
@@ -509,6 +512,16 @@ fn service_fields(f: &ServiceForm) -> Res<(String, String, String, String)> {
     }
     let base_url = f.base_url.trim().trim_end_matches('/').to_string();
     check_base_url(&base_url)?;
+    // Left empty, the address is the provider's public one.
+    let public = llm::KINDS
+        .iter()
+        .find(|k| k.0 == f.kind)
+        .map_or("", |k| k.2);
+    if base_url.is_empty() {
+        crate::net::check(public).map_err(|_| {
+            bad("This build doesn't connect to the internet: give the address of a model server on this network")
+        })?;
+    }
     if f.kind == "compatible" && base_url.is_empty() {
         return Err(bad("An OpenAI-compatible service needs a base URL"));
     }

@@ -41,7 +41,11 @@ percent-encoding = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [features]
-default = ["saml"]
+default = ["saml", "internet"]
+# Connecting to the internet: identity providers, GitHub, GitLab, Jira and model
+# services anywhere. Without it autokan reaches only this computer and its local
+# network (see src/net.rs).
+internet = []
 # SAML sign-in. Needs the libxml2 and xmlsec1 C libraries (and libclang for bindgen) at build time;
 # build with `--no-default-features` to leave it out.
 saml = ["dep:samael"]

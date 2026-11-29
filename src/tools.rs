@@ -1029,17 +1029,22 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
         }
         "todowrite" => todowrite(input, ctx),
         #[cfg(feature = "kanban")]
-        "kanban" => crate::kanban::tool(input, ctx.config.kanban_server.as_deref())
-            .await
-            .map(|text| {
-                ToolOutput::ok(
-                    text,
-                    ToolMeta {
-                        title: title.clone(),
-                        ..Default::default()
-                    },
-                )
-            }),
+        // Boxed: autokan's futures are deep, and inline they push the turn's past the
+        // compiler's limit.
+        "kanban" => Box::pin(crate::kanban::tool(
+            input,
+            ctx.config.kanban_server.as_deref(),
+        ))
+        .await
+        .map(|text| {
+            ToolOutput::ok(
+                text,
+                ToolMeta {
+                    title: title.clone(),
+                    ..Default::default()
+                },
+            )
+        }),
         #[cfg(feature = "cloud")]
         "generate_video" => {
             async {

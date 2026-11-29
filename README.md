@@ -566,7 +566,11 @@ unless `AUTOKAN_DATABASE_URL` names PostgreSQL, MySQL or SQL Server. The break g
 password is printed once, on first start. For a server, `deploy/kanban/` has a
 distroless container image (`docker build -f deploy/kanban/Dockerfile .`), a Compose
 file and a Helm chart; `just kanban` lists the recipes (run, mock servers, databases,
-containers). Builds without the `kanban` feature leave autokan out; `kanban-saml` adds
+containers). Builds without `cloud` keep the kanban on this network: its single
+sign-on, directory, Jira, GitHub, GitLab and model services must be on this computer
+or the local network (private addresses, single-label names, `.internal`, `.local`
+and the like), and anything else is refused. Builds without the `kanban` feature leave
+autokan out; `kanban-saml` adds
 SAML sign-in (it needs the libxml2 and xmlsec1 libraries, which the dev shell has).
 
 ## Usage analytics
