@@ -298,7 +298,19 @@ pub(crate) async fn turn_loop(
     events: &Events,
 ) -> anyhow::Result<()> {
     let client = ctx.http.clone();
-    let specs = turn_specs(config, ctx);
+    // MCP tools this session used before are loaded again (when they come on demand).
+    tools::load_mcp(
+        &ctx.session_id,
+        history
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|p| match p {
+                Part::ToolUse { name, .. } if name.starts_with("mcp__") => Some(name.clone()),
+                _ => None,
+            }),
+    );
+    let mut specs = turn_specs(config, ctx);
+    let mut mcp_loaded = tools::mcp_loaded(&ctx.session_id).len();
     let mut steps = 0;
     let mut context = config.context_tokens;
     let mut compact_failed = false;
@@ -394,6 +406,12 @@ pub(crate) async fn turn_loop(
     }
 
     loop {
+        // Tools `mcp_search` loaded join from the next step.
+        let loaded_now = tools::mcp_loaded(&ctx.session_id).len();
+        if loaded_now != mcp_loaded {
+            mcp_loaded = loaded_now;
+            specs = turn_specs(config, ctx);
+        }
         // A subagent: the main agent's messages arrive before its next request.
         if let Some(link) = &config.team_link
             && let Some(text) = link.take_messages()

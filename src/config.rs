@@ -87,6 +87,9 @@ pub struct Config {
     /// Keep the prompt cache warm while a session sits idle, for this many minutes
     /// after each turn (a small request every 4½ minutes; off by default).
     pub cache_warm_minutes: Option<u64>,
+    /// Offer MCP tools through a search instead of all at once: `true`, `false`, or
+    /// unset for when there are more than 30 of them.
+    pub mcp_on_demand: Option<bool>,
     /// Models to carry a turn on with when the chosen one fails (`provider/model`).
     pub fallback: Vec<String>,
     /// The browser for the `browser` tool (default: the first Chrome, Chromium, Brave or
@@ -332,6 +335,9 @@ impl Config {
         }
         if layer.auto_title.is_some() {
             self.auto_title = layer.auto_title;
+        }
+        if layer.mcp_on_demand.is_some() {
+            self.mcp_on_demand = layer.mcp_on_demand;
         }
         if layer.cache_warm_minutes.is_some() {
             self.cache_warm_minutes = layer.cache_warm_minutes;

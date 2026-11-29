@@ -1126,6 +1126,10 @@ project root down to the working directory, and `~/.config/crack/mcp.json`. `${V
 `${VAR:-default}` are expanded in commands, arguments, URLs, environment variables and
 headers.
 
+- **Many tools:** past 30 MCP tools (or with `mcp_on_demand = true`), the model gets
+  an `mcp_search` tool instead of every schema, so they don't fill the context. What it
+  finds is loaded from its next step for the rest of the session (and tools a resumed
+  session used before come back). `mcp_on_demand = false` always sends them all.
 - **Where status shows:** the home screen footer (`⊙ 3 MCP`, in green, amber or red)
   and the sidebar. `/mcp` lists each server's status and error; choosing one reconnects
   it.

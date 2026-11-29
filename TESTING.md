@@ -99,6 +99,10 @@ and how it feels to use.
   next turn reading the cache (`cache_read_tokens` in `/usage`). Checked against the
   mock: the keep-alive goes out at 4½ minutes with the turn's exact prefix.
 
+- [ ] **MCP tools on demand with a real many-tool server** (GitHub's, say) and a live
+  model finding what it needs. Checked with the mock MCP server and mock model: only
+  `mcp_search` at first, the matches in the next request.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

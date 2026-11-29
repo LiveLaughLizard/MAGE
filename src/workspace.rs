@@ -236,6 +236,7 @@ impl Workspace {
             lsp_wait: std::time::Duration::from_millis(self.config.lsp_wait_ms.unwrap_or(3000)),
             web: Arc::new(crate::websearch::Settings::from_config(&self.config)),
             trim_output: self.config.trim_output.unwrap_or(true),
+            mcp_on_demand: self.config.mcp_on_demand,
         }
     }
 

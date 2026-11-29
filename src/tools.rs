@@ -79,6 +79,8 @@ pub struct ToolContext {
     /// The browser the `browser` tool uses (unused in builds without it).
     #[cfg_attr(not(feature = "cloud"), allow(dead_code))]
     pub browser: Arc<BrowserSettings>,
+    /// MCP tools through `mcp_search` (`None`: when there are many).
+    pub mcp_on_demand: Option<bool>,
     /// Use language servers: diagnostics after edits, and the LSP tools.
     pub lsp: bool,
     /// How long to wait for a language server's diagnostics after an edit.
@@ -178,6 +180,7 @@ const READ_ONLY: &[&str] = &[
     "references",
     "hover",
     "read_mcp_resource",
+    "mcp_search",
     "remember",
     "recall",
     "forget",
@@ -426,7 +429,38 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     }
     // MCP tools can change things, so only Build gets them.
     if agent == Agent::Build {
-        for tool in ctx.mcp.tools() {
+        let tools = ctx.mcp.tools();
+        let on_demand = mcp_on_demand(ctx, tools.len());
+        let loaded = if on_demand {
+            mcp_loaded(&ctx.session_id)
+        } else {
+            Default::default()
+        };
+        if on_demand {
+            let mut servers: Vec<&str> = tools.iter().map(|t| t.server.as_str()).collect();
+            servers.dedup();
+            all.push(spec(
+                "mcp_search",
+                &format!(
+                    "Find tools from the connected MCP servers ({}: {} tools in all) by what they do. \
+                     The matches are loaded and you can call them from your next step. Search \
+                     before saying a server can't do something.",
+                    servers.join(", "),
+                    tools.len()
+                ),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Words describing the tool, or a server name, or exact tool names."}
+                    },
+                    "required": ["query"]
+                }),
+            ));
+        }
+        for tool in tools {
+            if on_demand && !loaded.contains(&tool.exposed) {
+                continue;
+            }
             let description = if tool.description.is_empty() {
                 format!("{} (from the {} MCP server)", tool.name, tool.server)
             } else {
@@ -443,6 +477,66 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
                 .is_none_or(|allow| allow.iter().any(|a| allows(a, &tool.name)))
     });
     all
+}
+
+/// Whether MCP tools come through `mcp_search`.
+fn mcp_on_demand(ctx: &ToolContext, count: usize) -> bool {
+    ctx.mcp_on_demand.unwrap_or(count > 30)
+}
+
+/// MCP tools each session has loaded through `mcp_search` (or used before).
+static MCP_LOADED: std::sync::LazyLock<
+    Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+pub fn mcp_loaded(session: &str) -> std::collections::HashSet<String> {
+    MCP_LOADED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session)
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub fn load_mcp(session: &str, names: impl IntoIterator<Item = String>) {
+    MCP_LOADED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(session.to_owned())
+        .or_default()
+        .extend(names);
+}
+
+/// The MCP tools that best match `query` (name and description words), best first.
+fn search_mcp(tools: &[crate::mcp::McpTool], query: &str) -> Vec<crate::mcp::McpTool> {
+    let query = query.to_lowercase();
+    let words: Vec<&str> = query
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| w.len() > 1)
+        .collect();
+    let mut scored: Vec<(usize, &crate::mcp::McpTool)> = tools
+        .iter()
+        .filter_map(|tool| {
+            let name = tool.exposed.to_lowercase();
+            if query
+                .split_whitespace()
+                .any(|q| q == name || q == tool.name.to_lowercase())
+            {
+                return Some((1_000, tool));
+            }
+            let text = format!("{} {} {}", tool.server, tool.name, tool.description).to_lowercase();
+            let score: usize = words
+                .iter()
+                .map(|w| {
+                    let in_name = name.contains(w) as usize * 3;
+                    in_name + text.contains(w) as usize
+                })
+                .sum();
+            (score > 0).then_some((score, tool))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.exposed.cmp(&b.1.exposed)));
+    scored.into_iter().take(8).map(|(_, t)| t.clone()).collect()
 }
 
 /// An allow-list entry matches a tool by name; `mcp` allows every MCP tool and
@@ -643,6 +737,7 @@ pub fn title(name: &str, input: &Value) -> String {
         "webfetch" => format!("WebFetch {}", arg("url")),
         "websearch" => format!("Search \"{}\"", arg("query")),
         "read_mcp_resource" => format!("Read {}:{}", arg("server"), arg("uri")),
+        "mcp_search" => format!("Search MCP tools: {}", arg("query")),
         "todowrite" => "Todos".into(),
         "browser" => {
             let action = arg("action");
@@ -799,6 +894,40 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
         "grep" => grep(input, ctx).await,
         "list" => list(input, ctx).await,
         "read_mcp_resource" => read_mcp_resource(input, ctx, &title).await,
+        "mcp_search" => {
+            let found = search_mcp(
+                &ctx.mcp.tools(),
+                str_arg(input, "query").unwrap_or_default(),
+            );
+            let text = if found.is_empty() {
+                "No MCP tools match; try other words, or a server name.".to_owned()
+            } else {
+                load_mcp(&ctx.session_id, found.iter().map(|t| t.exposed.clone()));
+                let mut text = format!(
+                    "Loaded {} tool(s); call them from your next step:\n",
+                    found.len()
+                );
+                for tool in &found {
+                    let description: String = tool
+                        .description
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(200)
+                        .collect();
+                    text.push_str(&format!("- {}: {description}\n", tool.exposed));
+                }
+                text
+            };
+            Ok(ToolOutput::ok(
+                text,
+                ToolMeta {
+                    title: title.clone(),
+                    ..Default::default()
+                },
+            ))
+        }
         #[cfg(feature = "cloud")]
         "webfetch" => webfetch(input, ctx).await,
         #[cfg(feature = "cloud")]
@@ -1858,6 +1987,40 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn mcp_search_finds_tools_by_what_they_do() {
+        let tool = |server: &str, name: &str, description: &str| crate::mcp::McpTool {
+            server: server.into(),
+            name: name.into(),
+            description: description.into(),
+            schema: json!({}),
+            exposed: format!("mcp__{server}__{name}"),
+        };
+        let tools = vec![
+            tool(
+                "github",
+                "create_issue",
+                "Create a new issue in a repository.",
+            ),
+            tool("github", "list_pull_requests", "List pull requests."),
+            tool("math", "add", "Add two numbers."),
+            tool("files", "read_file", "Read a file."),
+        ];
+        let names = |q: &str| {
+            search_mcp(&tools, q)
+                .into_iter()
+                .map(|t| t.exposed)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("add numbers")[0], "mcp__math__add");
+        assert_eq!(names("open an issue")[0], "mcp__github__create_issue");
+        assert_eq!(names("pull requests"), ["mcp__github__list_pull_requests"]);
+        assert_eq!(names("mcp__files__read_file"), ["mcp__files__read_file"]);
+        assert!(names("weather").is_empty());
+        load_mcp("s-test", ["mcp__math__add".to_owned()]);
+        assert!(mcp_loaded("s-test").contains("mcp__math__add") && mcp_loaded("other").is_empty());
+    }
+
+    #[test]
     fn answers_read_back_as_questions_and_picks() {
         let input = json!({"questions": [
             {"question": "Which?", "options": [{"label": "A"}, {"label": "B"}]},
@@ -1887,6 +2050,7 @@ pub(crate) mod tests {
             review: false,
             format: Default::default(),
             browser: Default::default(),
+            mcp_on_demand: None,
             lsp_wait: Duration::from_secs(3),
             web: Default::default(),
             trim_output: true,
