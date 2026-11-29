@@ -278,6 +278,7 @@ async fn review(
     // Skills the review has looked at (or made): it patches only those.
     let mut seen: HashSet<String> = HashSet::new();
     let mut spent = crate::providers::Usage::default();
+    let mut trimmed = false;
     for _ in 0..MAX_REVIEW_STEPS {
         let mut sink = |_| {};
         let completion = config
@@ -290,7 +291,11 @@ async fn review(
                     messages: &history,
                     tools: &specs,
                     effort: config.effort,
-                    max_tokens: config.max_tokens,
+                    max_tokens: crate::agent::fit_output(
+                        config.max_tokens,
+                        config.context_window,
+                        crate::agent::estimate_tokens(&history),
+                    ),
                     compaction: false,
                     clear_tool_results_at: config.clear_tool_results.then(|| {
                         config
@@ -298,12 +303,28 @@ async fn review(
                             .map_or(100_000, |w| (w / 2).max(50_000))
                     }),
                     web_search: false,
-
                     sampling: config.caps.sampling(),
                 },
                 &mut sink,
             )
-            .await?;
+            .await;
+        let completion = match completion {
+            Ok(completion) => completion,
+            // Too big for the window: drop old tool output from the review's own copy
+            // (the user's conversation stays as it is) and try once more.
+            Err(error) if crate::providers::is_context_overflow(&error) && !trimmed => {
+                trimmed = true;
+                let claude = matches!(config.endpoint, crate::providers::Endpoint::Anthropic(_));
+                match crate::agent::trim_tool_output(&history, 2, claude) {
+                    Some((smaller, _, _)) => {
+                        history = smaller;
+                        continue;
+                    }
+                    None => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
         // Its tokens count in the session's cost, not its context.
         let cost = crate::agent::log_usage(config, &ctx.session_id, &ctx.cwd, &completion.usage);
         let _ = events.send(AgentEvent::SubagentUsage(completion.usage));

@@ -563,9 +563,28 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
             // After an edit, the language server's errors for that file go to the model.
             match result {
                 Ok(mut output) if name != "bash" && !output.is_error && ctx.lsp => {
-                    if let Some(path) = str_arg(input, "path") {
-                        let path = resolve(&ctx.cwd, path);
-                        let hub = crate::lsp::Hub::for_project(&ctx.cwd, ctx.sandbox.clone());
+                    // The files the call changed (a patch can change several).
+                    let changed: Vec<PathBuf> = if name == "apply_patch" {
+                        match input.get("__writes").and_then(Value::as_array) {
+                            Some(writes) => writes
+                                .iter()
+                                .filter(|w| w["delete"] != Value::Bool(true))
+                                .filter_map(|w| w["path"].as_str())
+                                .map(|p| resolve(&ctx.cwd, p))
+                                .collect(),
+                            None => crate::patch::plan_paths(
+                                str_arg(input, "patch").unwrap_or_default(),
+                                &ctx.cwd,
+                            ),
+                        }
+                    } else {
+                        str_arg(input, "path")
+                            .map(|p| resolve(&ctx.cwd, p))
+                            .into_iter()
+                            .collect()
+                    };
+                    let hub = crate::lsp::Hub::for_project(&ctx.cwd, ctx.sandbox.clone());
+                    for path in changed.into_iter().filter(|p| p.is_file()) {
                         if let Some(report) = hub.diagnostics_after_edit(&path, ctx.lsp_wait).await
                         {
                             output.content.push_str(&format!("\n\n{report}"));

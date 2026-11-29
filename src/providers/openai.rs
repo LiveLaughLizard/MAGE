@@ -208,14 +208,17 @@ impl OpenAiEndpoint {
                     .tools
                     .iter()
                     .map(|tool| {
-                        json!({
-                            "type": "function",
-                            "function": {
-                                "name": tool.name,
-                                "description": tool.description,
-                                "parameters": tool.schema,
-                            }
-                        })
+                        let mut function = json!({
+                            "name": tool.name,
+                            "description": tool.description,
+                            "parameters": tool.schema,
+                        });
+                        // OpenAI's own API: say plainly the schemas aren't strict ones
+                        // (strict mode would refuse optional properties).
+                        if official_openai {
+                            function["strict"] = json!(false);
+                        }
+                        json!({"type": "function", "function": function})
                     })
                     .collect(),
             );
@@ -256,6 +259,7 @@ impl OpenAiEndpoint {
         // GLM on Z.ai keeps earlier turns' reasoning only when asked to, and streams
         // tool call arguments as they're written.
         if zai && family == Family::Glm {
+            // (Checked on the coding plan: GLM 5.2 to 5.4 all accept turning it off.)
             let off = request.effort == Effort::Minimal;
             body["thinking"] = if off {
                 json!({"type": "disabled"})
@@ -281,12 +285,26 @@ impl OpenAiEndpoint {
         } else {
             family::Sampling::recommended(request.model)
         };
-        let sampling = request.sampling.or(recommended);
+        let sampling = request.sampling.or(recommended).for_model(request.model);
         if let Some(temperature) = sampling.temperature {
             body["temperature"] = json!(temperature);
         }
         if let Some(top_p) = sampling.top_p {
             body["top_p"] = json!(top_p);
+        }
+        if let Some(top_k) = sampling.top_k {
+            body["top_k"] = json!(top_k);
+        }
+        if official_openai {
+            // Requests with the same instructions and tools share a cache shard.
+            let mut key = String::from(request.system);
+            for tool in request.tools {
+                key.push_str(&tool.name);
+            }
+            let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+                (h ^ b as u64).wrapping_mul(0x100000001b3)
+            });
+            body["prompt_cache_key"] = json!(format!("crack-{hash:016x}"));
         }
         // GPT-5: shorter prose between tool calls (OpenAI's own API takes the field).
         if family == Family::OpenAiReasoning && official_openai {
@@ -294,6 +312,35 @@ impl OpenAiEndpoint {
         }
         for (key, value) in &self.extra_body {
             body[key] = value.clone();
+        }
+        // Whatever this server refused before stays out (see `adapt`).
+        let learned = super::adapt::get(&format!("openai|{}|{}", self.base_url, request.model));
+        for field in &learned.fields {
+            if let Some(object) = body.as_object_mut() {
+                object.remove(field);
+            }
+            match field.as_str() {
+                "reasoning_content" => {
+                    for message in body["messages"].as_array_mut().into_iter().flatten() {
+                        if let Some(m) = message.as_object_mut() {
+                            m.remove("reasoning_content");
+                        }
+                    }
+                }
+                "clear_thinking" => {
+                    if let Some(t) = body["thinking"].as_object_mut() {
+                        t.remove("clear_thinking");
+                    }
+                }
+                "strict" => {
+                    for tool in body["tools"].as_array_mut().into_iter().flatten() {
+                        if let Some(f) = tool["function"].as_object_mut() {
+                            f.remove("strict");
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         body
     }
@@ -450,6 +497,7 @@ fn message_json(message: &Message, replay: Replay) -> Vec<Value> {
                             text,
                             signature: None,
                             redacted: None,
+                            ..
                         } => Some(text.as_str()),
                         _ => None,
                     })
@@ -571,6 +619,7 @@ async fn read_stream(
             text: thinking,
             signature: None,
             redacted: None,
+            model: None,
         });
     }
     if !text.is_empty() {
@@ -743,6 +792,7 @@ mod tests {
                         text: "plan".into(),
                         signature: None,
                         redacted: None,
+                        model: None,
                     },
                     Part::ToolUse {
                         id: "c1".into(),
@@ -949,6 +999,7 @@ mod tests {
                     text: "x".into(),
                     signature: Some("s".into()),
                     redacted: None,
+                    model: None,
                 },
                 Part::ToolUse {
                     id: "c1".into(),

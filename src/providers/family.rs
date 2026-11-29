@@ -117,11 +117,37 @@ pub fn stream_idle(model: &str) -> std::time::Duration {
     std::time::Duration::from_secs(seconds)
 }
 
+/// Whether the model takes temperature and top_p at all. Claude from Opus 4.7 on and
+/// OpenAI's reasoning models (gpt-5, the o-series) refuse them.
+pub fn takes_sampling(model: &str) -> bool {
+    let id = short_id(model);
+    match of(model) {
+        Family::Claude => {
+            const OLDER: [&str; 9] = [
+                "claude-3",
+                "-4-0",
+                "-4-1",
+                "-4-5",
+                "-4-6",
+                "opus-4@",
+                "sonnet-4@",
+                "opus-4-2",
+                "sonnet-4-2",
+            ];
+            OLDER.iter().any(|m| id.contains(m))
+        }
+        Family::OpenAiReasoning => id.contains("-chat"),
+        _ => true,
+    }
+}
+
 /// Temperature and nucleus sampling for a request. `None` leaves the provider's default.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sampling {
     pub temperature: Option<f64>,
     pub top_p: Option<f64>,
+    /// Top-k sampling (only where the user sets it; APIs differ on whether they take it).
+    pub top_k: Option<u32>,
 }
 
 impl Sampling {
@@ -132,6 +158,7 @@ impl Sampling {
         let set = |temperature: f64, top_p: Option<f64>| Sampling {
             temperature: Some(temperature),
             top_p,
+            top_k: None,
         };
         match of(model) {
             Family::Qwen => set(0.55, Some(1.0)),
@@ -154,6 +181,22 @@ impl Sampling {
         Sampling {
             temperature: self.temperature.or(base.temperature),
             top_p: self.top_p.or(base.top_p),
+            top_k: self.top_k.or(base.top_k),
+        }
+    }
+
+    /// Nothing, for a model that refuses sampling parameters (see [`takes_sampling`]).
+    pub fn for_model(self, model: &str) -> Sampling {
+        if takes_sampling(model) {
+            self
+        } else {
+            if self != Sampling::default() {
+                tracing::info!(
+                    model,
+                    "not sending sampling settings: this model refuses them"
+                );
+            }
+            Sampling::default()
         }
     }
 }
@@ -206,14 +249,20 @@ mod tests {
         );
         let mine = Sampling {
             temperature: Some(0.2),
-            top_p: None,
+            ..Default::default()
         };
         assert_eq!(
             mine.or(Sampling::recommended("qwen3")),
             Sampling {
                 temperature: Some(0.2),
-                top_p: Some(1.0)
+                top_p: Some(1.0),
+                top_k: None,
             }
         );
+        // Models that refuse sampling never get it, even when set.
+        assert_eq!(mine.for_model("claude-opus-5-5"), Sampling::default());
+        assert_eq!(mine.for_model("claude-sonnet-4-6"), mine);
+        assert_eq!(mine.for_model("gpt-5.4"), Sampling::default());
+        assert_eq!(mine.for_model("glm-5.4"), mine);
     }
 }

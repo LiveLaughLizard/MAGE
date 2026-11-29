@@ -180,6 +180,23 @@ pub fn paths(patch: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The files a patch leaves in place (added, updated, moved to), as full paths.
+pub fn plan_paths(patch: &str, cwd: &std::path::Path) -> Vec<PathBuf> {
+    parse(patch)
+        .map(|changes| {
+            changes
+                .into_iter()
+                .filter_map(|c| match c {
+                    Change::Add { path, .. } => Some(path),
+                    Change::Update { path, to, .. } => Some(to.unwrap_or(path)),
+                    Change::Delete { .. } => None,
+                })
+                .map(|p| crate::tools::resolve_path(cwd, &p))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Where `wanted` occurs in `lines` at or after `from`: exactly, else ignoring trailing
 /// space, else ignoring indentation too.
 fn seek(lines: &[&str], wanted: &[&str], from: usize, at_end: bool) -> Option<usize> {
@@ -289,18 +306,24 @@ pub fn spec() -> crate::providers::ToolSpec {
     }
 }
 
-pub async fn tool(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
-    let patch = input
-        .get("patch")
-        .or_else(|| input.get("input"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow::anyhow!("missing patch"))?;
+/// One file a patch changes, worked out before anything is written.
+pub struct Planned {
+    pub path: PathBuf,
+    /// The path as the patch named it.
+    pub shown: String,
+    pub before: String,
+    /// The new contents; `None` deletes the file.
+    pub after: Option<String>,
+}
+
+/// What every file would become, checked in full before any is written: `Err` when a
+/// hunk doesn't apply or a file is missing (or already there, for an add). Also the
+/// one-line summary of each change.
+pub fn plan(patch: &str, cwd: &std::path::Path) -> anyhow::Result<(Vec<Planned>, Vec<String>)> {
     let changes = parse(patch)?;
-    let resolve = |p: &str| crate::tools::resolve_path(&ctx.cwd, p);
-    // Work out every file's new contents before writing any.
-    let mut writes: Vec<(PathBuf, Option<String>, String)> = Vec::new();
+    let resolve = |p: &str| crate::tools::resolve_path(cwd, p);
+    let mut planned = Vec::new();
     let mut summary = Vec::new();
-    let mut diffs = String::new();
     for change in &changes {
         match change {
             Change::Add { path, content } => {
@@ -308,16 +331,24 @@ pub async fn tool(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput
                 if target.exists() {
                     anyhow::bail!("{path} already exists; update it instead of adding it");
                 }
-                diffs.push_str(&crate::tools::unified_diff(path, "", content));
-                writes.push((target, Some(content.clone()), String::new()));
+                planned.push(Planned {
+                    path: target,
+                    shown: path.clone(),
+                    before: String::new(),
+                    after: Some(content.clone()),
+                });
                 summary.push(format!("A {path}"));
             }
             Change::Delete { path } => {
                 let target = resolve(path);
                 let before = std::fs::read_to_string(&target)
                     .map_err(|e| anyhow::anyhow!("can't delete {path}: {e}"))?;
-                diffs.push_str(&crate::tools::unified_diff(path, &before, ""));
-                writes.push((target, None, before));
+                planned.push(Planned {
+                    path: target,
+                    shown: path.clone(),
+                    before,
+                    after: None,
+                });
                 summary.push(format!("D {path}"));
             }
             Change::Update { path, to, hunks } => {
@@ -325,31 +356,66 @@ pub async fn tool(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput
                 let before = std::fs::read_to_string(&source)
                     .map_err(|e| anyhow::anyhow!("can't update {path}: {e}"))?;
                 let after = apply(path, &before, hunks)?;
-                let shown = to.as_deref().unwrap_or(path);
-                diffs.push_str(&crate::tools::unified_diff(shown, &before, &after));
                 match to {
                     Some(dest) => {
-                        writes.push((resolve(dest), Some(after), String::new()));
-                        writes.push((source, None, before));
+                        planned.push(Planned {
+                            path: resolve(dest),
+                            shown: dest.clone(),
+                            before: String::new(),
+                            after: Some(after),
+                        });
+                        planned.push(Planned {
+                            path: source,
+                            shown: path.clone(),
+                            before,
+                            after: None,
+                        });
                         summary.push(format!("R {path} -> {dest}"));
                     }
                     None => {
-                        writes.push((source, Some(after), before));
+                        planned.push(Planned {
+                            path: source,
+                            shown: path.clone(),
+                            before,
+                            after: Some(after),
+                        });
                         summary.push(format!("M {path}"));
                     }
                 }
             }
         }
     }
-    for (path, content, _) in &writes {
-        match content {
+    Ok((planned, summary))
+}
+
+pub async fn tool(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
+    // Review mode, some hunks kept: the files as the user left them.
+    if let Some(writes) = input.get("__writes").and_then(Value::as_array) {
+        return partial(writes, input, ctx);
+    }
+    let patch = input
+        .get("patch")
+        .or_else(|| input.get("input"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("missing patch"))?;
+    let (planned, summary) = plan(patch, &ctx.cwd)?;
+    let mut diffs = String::new();
+    for file in &planned {
+        diffs.push_str(&crate::tools::unified_diff(
+            &file.shown,
+            &file.before,
+            file.after.as_deref().unwrap_or(""),
+        ));
+    }
+    for file in &planned {
+        match &file.after {
             Some(text) => {
-                if let Some(parent) = path.parent() {
+                if let Some(parent) = file.path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                std::fs::write(path, text)?;
+                std::fs::write(&file.path, text)?;
             }
-            None => std::fs::remove_file(path)?,
+            None => std::fs::remove_file(&file.path)?,
         }
     }
     let files = summary.len();
@@ -358,6 +424,46 @@ pub async fn tool(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput
         ToolMeta {
             kind: DisplayKind::Diff,
             title: format!("Patch {files} file{}", if files == 1 { "" } else { "s" }),
+            detail: Some(crate::tools::truncate_middle(&diffs, 12_000)),
+            link: None,
+        },
+    ))
+}
+
+/// Writes the files of a patch the user accepted in part (review mode): each entry
+/// is `{path, content}`, or `{path, delete: true}`.
+fn partial(writes: &[Value], input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
+    let mut diffs = String::new();
+    let mut changed = Vec::new();
+    for write in writes {
+        let shown = write["path"].as_str().unwrap_or_default();
+        let path = crate::tools::resolve_path(&ctx.cwd, shown);
+        let before = std::fs::read_to_string(&path).unwrap_or_default();
+        if write["delete"] == Value::Bool(true) {
+            std::fs::remove_file(&path)?;
+            diffs.push_str(&crate::tools::unified_diff(shown, &before, ""));
+        } else {
+            let content = write["content"].as_str().unwrap_or_default();
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, content)?;
+            diffs.push_str(&crate::tools::unified_diff(shown, &before, content));
+        }
+        changed.push(shown.to_owned());
+    }
+    let note = input["__review_note"].as_str().unwrap_or_default();
+    Ok(ToolOutput::ok(
+        format!("{note}\n\nWrote: {}", changed.join(", "))
+            .trim()
+            .to_owned(),
+        ToolMeta {
+            kind: DisplayKind::Diff,
+            title: format!(
+                "Patch {} file{} (in part)",
+                changed.len(),
+                if changed.len() == 1 { "" } else { "s" }
+            ),
             detail: Some(crate::tools::truncate_middle(&diffs, 12_000)),
             link: None,
         },

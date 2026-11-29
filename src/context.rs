@@ -182,10 +182,19 @@ library or import.\n\
 const GPT_PROMPT: &str = "\n# Working style\n\
 - Lead with the outcome. Between tool calls, write only what adds information; don't \
 narrate routine reads.\n\
+- Progress notes are for news. Never put the final answer, or a question you need \
+answered before going on, in a progress note: end the turn with it.\n\
 - A message from the user mid-task adjusts the task; it doesn't replace it.\n\
 - Never revert changes you didn't make, and don't run `git reset --hard` or \
 `git checkout --` on files.\n\
 - Do what was asked; don't take on work beyond the request without saying so.\n";
+
+/// Kimi.
+const KIMI_PROMPT: &str = "\n# Working style\n\
+- Reply in the language the user writes in.\n\
+- Make the smallest change that does what was asked, and keep it simple.\n\
+- Ask before any git command that changes history or the remote (commit, push, rebase, \
+reset), every time.\n";
 
 /// Claude.
 const CLAUDE_PROMPT: &str = "\n# Comments\n\
@@ -228,6 +237,7 @@ fn family_prompts(model: &str, agent: Agent) -> Vec<&'static str> {
     match family {
         Family::Gemini | Family::Gemma => out.push(GEMINI_PROMPT),
         Family::OpenAiReasoning => out.push(GPT_PROMPT),
+        Family::Kimi => out.push(KIMI_PROMPT),
         _ => {}
     }
     if agent == Agent::Build {

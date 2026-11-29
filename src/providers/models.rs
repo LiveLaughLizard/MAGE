@@ -24,6 +24,8 @@ pub struct ModelCaps {
     pub temperature: Option<f64>,
     /// Nucleus sampling (`top_p`) to send.
     pub top_p: Option<f64>,
+    /// Top-k sampling to send (not every API takes it).
+    pub top_k: Option<u32>,
 }
 
 impl ModelCaps {
@@ -38,6 +40,7 @@ impl ModelCaps {
             cache_write_price: self.cache_write_price.or(base.cache_write_price),
             temperature: self.temperature.or(base.temperature),
             top_p: self.top_p.or(base.top_p),
+            top_k: self.top_k.or(base.top_k),
         }
     }
 
@@ -46,6 +49,7 @@ impl ModelCaps {
         super::family::Sampling {
             temperature: self.temperature,
             top_p: self.top_p,
+            top_k: self.top_k,
         }
     }
 

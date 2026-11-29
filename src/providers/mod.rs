@@ -11,6 +11,7 @@
 //! The agent works with the provider-neutral types in this module; each protocol
 //! translates them to and from its own JSON.
 
+pub mod adapt;
 pub mod anthropic;
 pub mod catalog;
 pub mod family;
@@ -57,6 +58,9 @@ pub enum Part {
         /// Encrypted reasoning (`redacted_thinking`), passed back as-is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         redacted: Option<String>,
+        /// The model that signed it: a signature only holds for that model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     ToolUse {
         id: String,
@@ -287,6 +291,14 @@ impl Endpoint {
         }
     }
 
+    /// What [`adapt`] files this endpoint's lessons under, for one model.
+    pub(crate) fn adapt_key(&self, model: &str) -> String {
+        match self {
+            Endpoint::Anthropic(endpoint) => format!("anthropic|{}|{model}", endpoint.key()),
+            Endpoint::OpenAi(endpoint) => format!("openai|{}|{model}", endpoint.base_url),
+        }
+    }
+
     pub async fn complete(
         &self,
         client: &reqwest::Client,
@@ -295,37 +307,104 @@ impl Endpoint {
     ) -> anyhow::Result<Completion> {
         request.effort = self.effective_effort(request.effort);
         let anthropic_api = matches!(self, Endpoint::Anthropic(_));
-        // Tool schemas the receiving provider accepts, and tool call ids in its shape.
+        let key = self.adapt_key(request.model);
         let flavor = schema::Flavor::pick(anthropic_api, request.model);
-        let original = request.tools;
-        let tools: Vec<ToolSpec> = original
-            .iter()
-            .map(|tool| ToolSpec {
-                schema: schema::sanitize(&tool.schema, flavor),
-                ..tool.clone()
-            })
-            .collect();
-        request.tools = &tools;
-        let rewritten = wire::normalize(
-            request.messages,
-            wire::IdRule::pick(anthropic_api, request.model),
-        );
-        if let Some(messages) = &rewritten {
-            request.messages = messages;
-        }
-        let mut completion = match self {
-            Endpoint::Anthropic(endpoint) => endpoint.complete(client, request, sink).await,
-            Endpoint::OpenAi(endpoint) => endpoint.complete(client, request, sink).await,
-        }?;
-        // Property names the sanitizer changed come back as the tool knows them.
-        for part in &mut completion.message.parts {
-            if let Part::ToolUse { name, input, .. } = part
-                && let Some(tool) = original.iter().find(|t| t.name == *name)
-            {
-                schema::restore_keys(input, &tool.schema);
+        let original_tools = request.tools;
+        let original_messages = request.messages;
+        // A broken stream is sent again when nothing of it had arrived; a refusal is,
+        // once something was learned from it.
+        let mut broken_retries = 0;
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let learned = adapt::get(&key);
+            // Tool schemas the receiving provider accepts…
+            let strip = schema::Strip {
+                patterns: learned.strip_patterns,
+                slash_enums: learned.slash_enums,
+            };
+            let tools: Vec<ToolSpec> = original_tools
+                .iter()
+                .map(|tool| ToolSpec {
+                    schema: schema::sanitize_with(&tool.schema, flavor, strip),
+                    ..tool.clone()
+                })
+                .collect();
+            // …tool call ids in its shape, and no images or foreign thinking it refuses.
+            let mut messages = wire::normalize(
+                original_messages,
+                wire::IdRule::pick(anthropic_api, request.model),
+            );
+            let text_only =
+                learned.no_images || family::of(request.model) == family::Family::DeepSeek;
+            if text_only || learned.no_signed_thinking {
+                let list = messages.get_or_insert_with(|| original_messages.to_vec());
+                strip_parts(list, text_only, learned.no_signed_thinking);
+            }
+            let attempt = ChatRequest {
+                tools: &tools,
+                messages: messages.as_deref().unwrap_or(original_messages),
+                ..request
+            };
+            let mut streamed = false;
+            let mut counting = |event: StreamEvent| {
+                streamed = true;
+                sink(event)
+            };
+            let result = match self {
+                Endpoint::Anthropic(endpoint) => {
+                    endpoint.complete(client, attempt, &mut counting).await
+                }
+                Endpoint::OpenAi(endpoint) => {
+                    endpoint.complete(client, attempt, &mut counting).await
+                }
+            };
+            match result {
+                Ok(mut completion) => {
+                    // Property names the sanitizer changed come back as the tool knows them.
+                    for part in &mut completion.message.parts {
+                        if let Part::ToolUse { name, input, .. } = part
+                            && let Some(tool) = original_tools.iter().find(|t| t.name == *name)
+                        {
+                            schema::restore_keys(input, &tool.schema);
+                        }
+                    }
+                    return Ok(completion);
+                }
+                Err(error)
+                    if !streamed && broken_retries < 2 && adapt::interrupted_stream(&error) =>
+                {
+                    broken_retries += 1;
+                    tracing::warn!(
+                        "the response stream broke before anything arrived; sending again: {error:#}"
+                    );
+                }
+                Err(error) if attempts < 4 && adapt::learn(&key, &error, anthropic_api) => {}
+                Err(error) => return Err(error),
             }
         }
-        Ok(completion)
+    }
+}
+
+/// Takes images (for a model that can't read them) and signed thinking (that a model
+/// refused) out of a history, leaving a note where an image was.
+fn strip_parts(messages: &mut [Message], images: bool, signed_thinking: bool) {
+    for message in messages {
+        let parts = std::mem::take(&mut message.parts);
+        message.parts = parts
+            .into_iter()
+            .filter_map(|part| match part {
+                Part::Image { .. } if images => Some(Part::Text {
+                    text: "[An image was attached here, but this model can't read images. Tell the user if it matters.]".into(),
+                }),
+                Part::Thinking { signature, redacted, .. }
+                    if signed_thinking && (signature.is_some() || redacted.is_some()) =>
+                {
+                    None
+                }
+                other => Some(other),
+            })
+            .collect();
     }
 }
 
@@ -386,49 +465,176 @@ pub fn is_context_overflow(error: &anyhow::Error) -> bool {
     text.contains("http 413") || PHRASES.iter().any(|p| text.contains(p))
 }
 
-/// Sends a request, retrying rate limits, overload and server errors with backoff.
+/// What a failed response means for retrying it.
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    /// Out of credit or over a plan's quota: retrying won't help.
+    Quota,
+    /// Busy or rate limited: wait, then try again.
+    Busy,
+    /// A server error worth another try.
+    Server,
+    /// Anything else (the request itself is wrong).
+    Final,
+}
+
+fn classify(status: u16, body: &str) -> Failure {
+    let lower = body.to_ascii_lowercase();
+    let quota = [
+        "insufficient_quota",
+        "exceeded your current quota",
+        "billing",
+        "credit balance",
+        "insufficient balance",
+        "insufficient_balance",
+        "余额不足",
+        "payment required",
+        "quota exceeded",
+        "out of credits",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
+        // Z.ai's codes for no balance and an expired plan.
+        || (lower.contains("\"code\":\"1113\"") || lower.contains("\"code\":1113"));
+    match status {
+        402 => Failure::Quota,
+        429 if quota => Failure::Quota,
+        429 | 529 => Failure::Busy,
+        // Overloaded servers sometimes answer 503 or even 400 with a busy message.
+        _ if lower.contains("overloaded")
+            || lower.contains("server is busy")
+            || lower.contains("\"code\":\"1305\"")
+            || lower.contains("\"code\":1305") =>
+        {
+            Failure::Busy
+        }
+        408 | 409 | 500.. => Failure::Server,
+        _ => Failure::Final,
+    }
+}
+
+/// How long the server asks to wait: `retry-after-ms`, or `retry-after` in seconds or
+/// as an HTTP date.
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duration> {
+    let text = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+    };
+    if let Some(ms) = text("retry-after-ms").and_then(|v| v.parse::<f64>().ok()) {
+        return Some(std::time::Duration::from_millis(ms.max(0.0) as u64));
+    }
+    let value = text("retry-after")?;
+    if let Ok(seconds) = value.parse::<f64>() {
+        return Some(std::time::Duration::from_millis(
+            (seconds.max(0.0) * 1000.0) as u64,
+        ));
+    }
+    let when = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+    let wait = when
+        .signed_duration_since(chrono::Utc::now())
+        .num_milliseconds();
+    Some(std::time::Duration::from_millis(wait.max(0) as u64))
+}
+
+/// The error for a failed response whose body was already read.
+fn error_from(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
+    let detail = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|json| {
+            json.pointer("/error/message")
+                .or_else(|| json.pointer("/message"))
+                .or_else(|| json.pointer("/error"))
+                .and_then(|v| v.as_str().map(str::to_owned))
+        })
+        .unwrap_or_else(|| body.chars().take(600).collect());
+    anyhow::anyhow!("HTTP {status}: {detail}")
+}
+
+/// Sends a request, retrying rate limits, overload and server errors with backoff
+/// (honouring `retry-after` and `x-should-retry`), and network failures on a budget of
+/// their own. Quota and billing errors fail at once: waiting won't fix them.
 /// `build` makes a fresh request each attempt (signatures and tokens can expire).
 pub(crate) async fn send_with_retry<F, Fut>(build: F) -> anyhow::Result<reqwest::Response>
 where
     F: Fn() -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<reqwest::RequestBuilder>>,
 {
-    const ATTEMPTS: u32 = 5;
-    let mut delay = std::time::Duration::from_secs(2);
-    for attempt in 1..=ATTEMPTS {
+    use std::time::Duration;
+    const ATTEMPTS: u32 = 6;
+    const NETWORK_ATTEMPTS: u32 = 8;
+    let (mut attempts, mut network_attempts) = (0, 0);
+    let mut busy_streak = 0u32;
+    loop {
         let result = build().await?.send().await;
-        let retry = match &result {
-            Ok(response) => {
-                let status = response.status().as_u16();
-                if status == 429 || status == 529 || status >= 500 {
-                    // Honour retry-after when the server sends one.
-                    if let Some(seconds) = response
-                        .headers()
-                        .get("retry-after")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.parse::<u64>().ok())
-                    {
-                        delay = std::time::Duration::from_secs(seconds.min(60));
-                    }
-                    true
-                } else {
-                    false
+        let response = match result {
+            Ok(response) => response,
+            // Couldn't connect, or the connection dropped: its own, longer budget.
+            Err(error) if error.is_connect() || error.is_timeout() || error.is_request() => {
+                network_attempts += 1;
+                if network_attempts >= NETWORK_ATTEMPTS {
+                    return Err(error.into());
                 }
+                let delay = Duration::from_secs((2u64 << network_attempts.min(4)).min(30));
+                tracing::warn!(
+                    attempt = network_attempts,
+                    delay_secs = delay.as_secs(),
+                    "can't reach the model's server; retrying: {error}"
+                );
+                tokio::time::sleep(delay).await;
+                continue;
             }
-            Err(error) => error.is_connect() || error.is_timeout(),
+            Err(error) => return Err(error.into()),
         };
-        if !retry || attempt == ATTEMPTS {
-            let response = result?;
-            if !response.status().is_success() {
-                return Err(http_error(response).await);
-            }
+        let status = response.status();
+        if status.is_success() {
             return Ok(response);
         }
-        tracing::warn!(attempt, delay_secs = delay.as_secs(), status = ?result.as_ref().ok().map(|r| r.status().as_u16()), error = ?result.as_ref().err().map(|e| e.to_string()), "model request failed; retrying");
+        attempts += 1;
+        let should_retry = response
+            .headers()
+            .get("x-should-retry")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.eq_ignore_ascii_case("true"));
+        let wait = retry_after(response.headers());
+        let body = response.text().await.unwrap_or_default();
+        let failure = classify(status.as_u16(), &body);
+        let retry = match should_retry {
+            Some(said) => said && failure != Failure::Quota,
+            None => matches!(failure, Failure::Busy | Failure::Server),
+        };
+        if !retry || attempts >= ATTEMPTS {
+            if failure == Failure::Quota {
+                return Err(anyhow::anyhow!(
+                    "{}\n(This is a quota or billing limit; retrying won't help. Check the provider account, or switch models.)",
+                    error_from(status, &body)
+                ));
+            }
+            return Err(error_from(status, &body));
+        }
+        let backoff = Duration::from_secs((2u64 << attempts.min(5)).min(60));
+        // A provider that stays overloaded (Z.ai's coding plan does) gets longer waits.
+        if failure == Failure::Busy {
+            busy_streak += 1;
+        }
+        let floor = if busy_streak >= 2 {
+            Duration::from_secs(30 * busy_streak.min(4) as u64)
+        } else {
+            Duration::ZERO
+        };
+        let delay = wait
+            .map(|w| w.min(Duration::from_secs(900)))
+            .unwrap_or(backoff)
+            .max(floor);
+        tracing::warn!(
+            attempt = attempts,
+            status = status.as_u16(),
+            delay_secs = delay.as_secs(),
+            "model request failed; retrying"
+        );
         tokio::time::sleep(delay).await;
-        delay = (delay * 2).min(std::time::Duration::from_secs(60));
     }
-    unreachable!()
 }
 
 /// With `CRACK_DUMP_REQUESTS=<folder>`, saves every request body there as numbered
@@ -464,6 +670,129 @@ mod tests {
             extra_body: vec![],
             max_output_tokens: None,
         })
+    }
+
+    /// A server that refuses any request carrying `temperature`, else streams "ok".
+    async fn picky_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buffer = vec![0u8; 65536];
+                let mut request = Vec::new();
+                // Read headers and the body (by content-length).
+                loop {
+                    let n = socket.read(&mut buffer).await.unwrap();
+                    request.extend_from_slice(&buffer[..n]);
+                    let text = String::from_utf8_lossy(&request).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length: usize = text
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if request.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&request).to_string();
+                let reply = if text.contains("\"temperature\"") {
+                    let body = r#"{"error":{"message":"Unsupported parameter: 'temperature' is not supported with this model."}}"#;
+                    format!(
+                        "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else {
+                    let body = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        (format!("http://{addr}/v1"), count)
+    }
+
+    #[tokio::test]
+    async fn a_refused_field_is_learned_and_the_request_sent_again() {
+        let (url, count) = picky_server().await;
+        let Endpoint::OpenAi(mut inner) = openai(ReasoningParam::None) else {
+            unreachable!()
+        };
+        inner.base_url = url;
+        let endpoint = Endpoint::OpenAi(inner);
+        let history = [Message::user_text("hi")];
+        let request = || ChatRequest {
+            // Qwen gets a recommended temperature, which this server refuses.
+            model: "qwen3-coder",
+            system: "",
+            messages: &history,
+            tools: &[],
+            effort: Effort::Default,
+            max_tokens: 100,
+            compaction: false,
+            clear_tool_results_at: None,
+            web_search: false,
+            sampling: Default::default(),
+        };
+        let client = reqwest::Client::new();
+        let mut sink = |_| {};
+        let done = endpoint
+            .complete(&client, request(), &mut sink)
+            .await
+            .unwrap();
+        assert_eq!(done.message.text(), "ok");
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // Learned: the next request leaves it out from the start.
+        let mut sink = |_| {};
+        endpoint
+            .complete(&client, request(), &mut sink)
+            .await
+            .unwrap();
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn failures_are_classified_for_retrying() {
+        assert_eq!(
+            classify(429, "{\"error\":{\"code\":\"insufficient_quota\"}}"),
+            Failure::Quota
+        );
+        assert_eq!(classify(429, "Rate limit reached"), Failure::Busy);
+        assert_eq!(classify(402, ""), Failure::Quota);
+        assert_eq!(classify(503, "The server is overloaded"), Failure::Busy);
+        assert_eq!(classify(500, "oops"), Failure::Server);
+        assert_eq!(classify(400, "bad tool schema"), Failure::Final);
+        assert_eq!(
+            classify(
+                429,
+                "{\"error\":{\"code\":\"1113\",\"message\":\"余额不足\"}}"
+            ),
+            Failure::Quota
+        );
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("retry-after-ms", "1500".parse().unwrap());
+        assert_eq!(
+            retry_after(&headers),
+            Some(std::time::Duration::from_millis(1500))
+        );
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("retry-after", "7".parse().unwrap());
+        assert_eq!(
+            retry_after(&headers),
+            Some(std::time::Duration::from_secs(7))
+        );
     }
 
     #[test]

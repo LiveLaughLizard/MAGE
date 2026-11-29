@@ -255,7 +255,11 @@ pub(crate) fn turn_specs(
         specs.extend(env.specs(config.agent));
     }
     // `apply_patch` only for the models trained on it.
-    if !tools::uses_patch(&config.model) {
+    // GPT-5 and Codex edit with `apply_patch` alone (they misuse text replacement);
+    // everyone else with `edit`.
+    if tools::uses_patch(&config.model) {
+        specs.retain(|s| s.name != "edit");
+    } else {
         specs.retain(|s| s.name != "apply_patch");
     }
     // Claude searches with Anthropic's own tool instead of crack's.
@@ -501,7 +505,11 @@ pub(crate) async fn turn_loop(
                     messages: history,
                     tools: &specs,
                     effort: config.effort,
-                    max_tokens: config.max_tokens,
+                    max_tokens: fit_output(
+                        config.max_tokens,
+                        config.context_window,
+                        context.max(estimate_tokens(history)),
+                    ),
                     compaction: false,
                     // Clear old tool results at half the window, well before compacting.
                     clear_tool_results_at: config.clear_tool_results.then(|| {
@@ -1051,6 +1059,10 @@ async fn permit(
                      (`[permissions] allow` in crack's config) or which --permission-mode to use."
                 )));
             };
+            // Review mode: a patch is shown file by file, hunk by hunk, like edits.
+            if name == "apply_patch" && config.policy.mode == crate::policy::Mode::Review {
+                return review_patch(config, id, input, &reason, events, approvals).await;
+            }
             let suggestion =
                 crate::policy::suggest_rule(name, input, &config.policy.root, &config.policy.cwd);
             // Notification hooks run alongside, without holding up the question.
@@ -1140,6 +1152,22 @@ seeing it. Include, under short markdown headings:
 - the todo list and anything still open or failing;
 - the exact next step.
 Be concise but leave out nothing needed to continue. Reply with the summary only.";
+
+/// The output limit to ask for: the configured one, unless the prompt leaves less room
+/// than that in the context window (with a margin for the estimate), in which case what
+/// fits, but never under 1,024. Servers refuse a request whose prompt and limit
+/// together pass the window.
+pub(crate) fn fit_output(max_tokens: u32, window: Option<u64>, prompt: u64) -> u32 {
+    let Some(window) = window else {
+        return max_tokens;
+    };
+    let room = (window as f64 * 0.99 - prompt as f64 * 1.15).max(0.0) as u64;
+    if room >= max_tokens as u64 {
+        max_tokens
+    } else {
+        room.max(1_024) as u32
+    }
+}
 
 /// A rough token count (four characters a token), used until the model reports usage.
 pub fn estimate_tokens(history: &[Message]) -> u64 {
@@ -1287,6 +1315,122 @@ async fn server_compact(
         .into_iter()
         .find(|p| matches!(p, Part::Compaction { .. }));
     Ok((block, completion.usage))
+}
+
+/// Review mode for `apply_patch`: asks about every file it changes at once, hunk by
+/// hunk. All kept runs the patch; some kept writes just those hunks.
+async fn review_patch(
+    config: &TurnConfig,
+    id: &str,
+    input: &Value,
+    reason: &str,
+    events: &Events,
+    approvals: &mpsc::UnboundedSender<ApprovalRequest>,
+) -> Result<Option<(String, Value)>, tools::ToolOutput> {
+    use crate::policy::Answer;
+    let title = tools::title("apply_patch", input);
+    let refuse = |text: String| tools::ToolOutput::refused(text, title.clone());
+    let cwd = &config.policy.cwd;
+    // A patch that doesn't apply needs no review: the tool reports why.
+    let Ok((planned, _)) = crate::patch::plan(input["patch"].as_str().unwrap_or_default(), cwd)
+    else {
+        return Ok(None);
+    };
+    let changes: Vec<Value> = planned
+        .iter()
+        .map(|file| {
+            json!({"tool": "write", "input": {
+                "path": tools::display_path(cwd, &file.path),
+                "content": file.after.clone().unwrap_or_default(),
+            }})
+        })
+        .collect();
+    let _ = events.send(AgentEvent::Approval {
+        id: id.to_owned(),
+        reason: reason.to_owned(),
+    });
+    let (respond, answer) = tokio::sync::oneshot::channel();
+    let request = ApprovalRequest {
+        tool: "review_batch".into(),
+        input: json!({ "changes": changes }),
+        reason: reason.to_owned(),
+        suggestion: String::new(),
+        respond,
+    };
+    if approvals.send(request).is_err() {
+        return Err(refuse(
+            "Couldn't ask for approval; the window is gone.".into(),
+        ));
+    }
+    match answer.await {
+        Ok(Answer::Once) | Ok(Answer::Session(_)) | Ok(Answer::Always(_)) => Ok(None),
+        Ok(Answer::Deny(note)) => {
+            denied(config, "apply_patch", input, "the user said no", events).await;
+            Err(refuse(match note {
+                Some(note) => format!("The user denied this patch: {note}"),
+                None => "The user denied this patch. Don't retry it; ask what they'd like instead."
+                    .into(),
+            }))
+        }
+        Ok(Answer::Partial(ticks)) => match patch_partial(&planned, &ticks, cwd) {
+            Some(input) => Ok(Some(("apply_patch".to_owned(), input))),
+            None => Err(refuse(
+                "The user rejected every change in this patch. Don't redo it unless they ask."
+                    .into(),
+            )),
+        },
+        Err(_) => Err(refuse("The approval was cancelled.".into())),
+    }
+}
+
+/// A patch the user accepted hunk by hunk (`ticks`, file after file): the input that
+/// writes just what they kept, or `None` when they kept nothing.
+fn patch_partial(
+    planned: &[crate::patch::Planned],
+    ticks: &[bool],
+    cwd: &std::path::Path,
+) -> Option<Value> {
+    let mut at = 0;
+    let mut writes = Vec::new();
+    let mut notes = Vec::new();
+    for file in planned {
+        let proposal = crate::review::Proposal {
+            path: file.path.clone(),
+            old: file.before.clone(),
+            new: file.after.clone().unwrap_or_default(),
+        };
+        let n = crate::review::hunks(&proposal.old, &proposal.new).len();
+        let mine: Vec<bool> = ticks.iter().skip(at).take(n).copied().collect();
+        at += n;
+        let shown = tools::display_path(cwd, &file.path);
+        if !mine.iter().any(|t| *t) {
+            notes.push(format!("{shown}: rejected"));
+            continue;
+        }
+        if mine.iter().all(|t| *t) {
+            writes.push(match &file.after {
+                Some(text) => json!({"path": shown, "content": text}),
+                None => json!({"path": shown, "delete": true}),
+            });
+            notes.push(format!("{shown}: kept"));
+            continue;
+        }
+        let part = crate::review::partial_input(&proposal, cwd, &mine);
+        writes.push(json!({"path": shown, "content": part["content"]}));
+        notes.push(format!(
+            "{shown}: {}",
+            part["__review_note"].as_str().unwrap_or_default()
+        ));
+    }
+    (!writes.is_empty()).then(|| {
+        json!({
+            "__writes": writes,
+            "__review_note": format!(
+                "The user reviewed this patch and kept only part of it.\n{}",
+                notes.join("\n")
+            ),
+        })
+    })
 }
 
 /// Review mode: the calls (by index) whose file changes are asked about together. Two
@@ -1604,6 +1748,7 @@ mod tests {
                         text: "hmm".into(),
                         signature: Some("sig".into()),
                         redacted: None,
+                        model: None,
                     },
                     Part::ToolUse {
                         id: format!("t{i}"),
@@ -1629,6 +1774,38 @@ mod tests {
             Part::ToolResult { content, .. } => content,
             _ => panic!("not a tool result"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_patch_accepted_in_part_writes_only_the_kept_hunks() {
+        let dir = std::env::temp_dir().join(format!("crack-review-patch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(dir.join("a.txt"), &old).unwrap();
+        std::fs::write(dir.join("b.txt"), "keep me\n").unwrap();
+        let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-line 2\n+LINE 2\n@@\n-line 18\n+LINE 18\n*** Delete File: b.txt\n*** End Patch";
+        let (planned, _) = crate::patch::plan(patch, &dir).unwrap();
+        // Keep a.txt's first hunk, reject its second and the delete.
+        let input = patch_partial(&planned, &[true, false, false], &dir).unwrap();
+        let ctx = crate::tools::tests::ctx(&dir);
+        let out = crate::patch::tool(&input, &ctx).await.unwrap();
+        assert!(out.content.contains("kept only part"), "{}", out.content);
+        let now = std::fs::read_to_string(dir.join("a.txt")).unwrap();
+        assert!(now.contains("LINE 2\n") && now.contains("line 18\n"));
+        assert!(dir.join("b.txt").exists());
+        // Nothing kept: nothing to write.
+        assert!(patch_partial(&planned, &[false, false, false], &dir).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn output_limits_fit_the_window() {
+        assert_eq!(fit_output(64_000, None, 500_000), 64_000);
+        assert_eq!(fit_output(64_000, Some(1_000_000), 100_000), 64_000);
+        // 200k window, 150k prompt: about 25k left.
+        let fitted = fit_output(64_000, Some(200_000), 150_000);
+        assert!((20_000..30_000).contains(&fitted), "{fitted}");
+        assert_eq!(fit_output(64_000, Some(200_000), 199_000), 1_024);
     }
 
     #[test]

@@ -69,10 +69,31 @@ fn wire_key(key: &str) -> String {
     format!("{out}_{:06x}", hash & 0xffffff)
 }
 
+/// Fixes learned from a provider's refusals (see [`super::adapt`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Strip {
+    /// `pattern` and `format`, which grammar-based servers (llama.cpp) can't compile.
+    pub patterns: bool,
+    /// Enum values containing `/` (xAI's grammar compiler).
+    pub slash_enums: bool,
+}
+
+#[cfg(test)]
 pub fn sanitize(schema: &Value, flavor: Flavor) -> Value {
+    sanitize_with(schema, flavor, Strip::default())
+}
+
+pub fn sanitize_with(schema: &Value, flavor: Flavor, strip: Strip) -> Value {
     let mut out = schema.clone();
     if !out.is_object() {
         out = json!({});
+    }
+    // Gemini and Moonshot don't follow references: write them out in place.
+    if matches!(flavor, Flavor::Gemini | Flavor::Moonshot) {
+        inline_refs(&mut out);
+    }
+    if strip.patterns || strip.slash_enums {
+        strip_features(&mut out, strip);
     }
     // The top level is always an object.
     {
@@ -150,6 +171,91 @@ fn clean(node: &mut Value, flavor: Flavor) {
             }
             _ => {}
         }
+    }
+}
+
+/// Replaces local `$ref`s (`#/$defs/X`, `#/definitions/X`) with what they point at.
+/// A reference back into itself (a recursive type) stops at a plain object.
+fn inline_refs(root: &mut Value) {
+    let mut defs = Map::new();
+    for key in ["$defs", "definitions"] {
+        if let Some(Value::Object(found)) = root.as_object_mut().and_then(|r| r.remove(key)) {
+            for (name, def) in found {
+                defs.insert(format!("#/{key}/{name}"), def);
+            }
+        }
+    }
+    if defs.is_empty() {
+        return;
+    }
+    fn walk(node: &mut Value, defs: &Map<String, Value>, stack: &mut Vec<String>) {
+        match node {
+            Value::Object(map) => {
+                if let Some(Value::String(target)) = map.get("$ref").cloned() {
+                    map.remove("$ref");
+                    match defs.get(&target) {
+                        Some(def) if !stack.contains(&target) && stack.len() < 8 => {
+                            let mut inlined = def.clone();
+                            stack.push(target);
+                            walk(&mut inlined, defs, stack);
+                            stack.pop();
+                            if let Value::Object(fields) = inlined {
+                                for (k, v) in fields {
+                                    map.entry(k).or_insert(v);
+                                }
+                            }
+                        }
+                        // Recursive (or unknown): an object, said plainly.
+                        _ => {
+                            map.entry("type").or_insert_with(|| json!("object"));
+                            map.entry("description")
+                                .or_insert_with(|| json!("(nested value of the same shape)"));
+                        }
+                    }
+                }
+                for value in map.values_mut() {
+                    walk(value, defs, stack);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, defs, stack);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(root, &defs, &mut Vec::new());
+}
+
+/// Removes the schema features a provider's grammar compiler refused.
+fn strip_features(node: &mut Value, strip: Strip) {
+    match node {
+        Value::Object(map) => {
+            if strip.patterns {
+                map.remove("pattern");
+                if map.get("format").is_some_and(Value::is_string) {
+                    map.remove("format");
+                }
+            }
+            if strip.slash_enums
+                && let Some(Value::Array(values)) = map.get_mut("enum")
+            {
+                values.retain(|v| !v.as_str().is_some_and(|s| s.contains('/')));
+                if values.is_empty() {
+                    map.remove("enum");
+                }
+            }
+            for value in map.values_mut() {
+                strip_features(value, strip);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                strip_features(item, strip);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -395,6 +501,48 @@ mod tests {
         assert_eq!(input, json!({"query": "q", "filter": {"$key": "v"}}));
         // Plain names are left alone everywhere.
         assert!(out["properties"].get("x-api.version").is_some());
+    }
+
+    #[test]
+    fn references_are_written_out_for_gemini_and_moonshot() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "user": {"$ref": "#/$defs/User"},
+                "path": {"type": "string", "pattern": "^/", "format": "uri"}
+            },
+            "$defs": {
+                "User": {"type": "object", "properties": {
+                    "name": {"type": "string"},
+                    "manager": {"$ref": "#/$defs/User"}
+                }}
+            }
+        });
+        let out = sanitize(&schema, Flavor::Gemini);
+        assert!(out.get("$defs").is_none());
+        let user = &out["properties"]["user"];
+        assert_eq!(user["properties"]["name"]["type"], "string");
+        // The recursion stops at a plain object.
+        assert_eq!(user["properties"]["manager"]["type"], "object");
+        assert!(user["properties"]["manager"].get("$ref").is_none());
+        assert!(!out.to_string().contains("$ref"));
+        // Others keep their references.
+        assert!(
+            sanitize(&schema, Flavor::OpenAi)
+                .to_string()
+                .contains("$ref")
+        );
+        // Learned strips.
+        let stripped = sanitize_with(
+            &json!({"type": "object", "properties": {"path": {"type": "string", "pattern": "^/"}, "model": {"enum": ["a/b", "c"]}}}),
+            Flavor::OpenAi,
+            Strip {
+                patterns: true,
+                slash_enums: true,
+            },
+        );
+        assert!(stripped["properties"]["path"].get("pattern").is_none());
+        assert_eq!(stripped["properties"]["model"]["enum"], json!(["c"]));
     }
 
     #[test]

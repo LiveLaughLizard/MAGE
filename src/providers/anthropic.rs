@@ -195,6 +195,11 @@ fn supports_fallbacks(model: &str) -> bool {
 }
 
 impl AnthropicEndpoint {
+    /// Which server this is, for remembering what it refused.
+    pub(crate) fn key(&self) -> String {
+        self.url("")
+    }
+
     /// api.anthropic.com itself. Beta fields (server-side fallbacks, eager input
     /// streaming) are only sent there: proxies and cloud platforms may reject them.
     pub(crate) fn first_party(&self) -> bool {
@@ -248,7 +253,7 @@ impl AnthropicEndpoint {
         let mut body = json!({
             "max_tokens": max_tokens,
             "stream": true,
-            "messages": messages_json(request.messages),
+            "messages": messages_json(request.messages, request.model),
         });
         if !request.system.is_empty() {
             body["system"] = json!([{
@@ -318,11 +323,23 @@ impl AnthropicEndpoint {
         // Sampling only as the user set it: newer Claude refuses the parameters, and
         // budget thinking needs the default temperature.
         if !matches!(body.get("thinking"), Some(t) if t["type"] == "enabled") {
-            if let Some(temperature) = request.sampling.temperature {
+            let sampling = request.sampling.for_model(request.model);
+            if let Some(temperature) = sampling.temperature {
                 body["temperature"] = json!(temperature);
             }
-            if let Some(top_p) = request.sampling.top_p {
+            if let Some(top_p) = sampling.top_p {
                 body["top_p"] = json!(top_p);
+            }
+            if let Some(top_k) = sampling.top_k {
+                body["top_k"] = json!(top_k);
+            }
+        }
+
+        // Whatever this server refused before stays out (see `adapt`).
+        let learned = super::adapt::get(&format!("anthropic|{}|{}", self.key(), request.model));
+        if let Some(object) = body.as_object_mut() {
+            for field in &learned.fields {
+                object.remove(field);
             }
         }
 
@@ -388,6 +405,9 @@ impl AnthropicEndpoint {
             if matches!(thinking_style(request.model), ThinkingStyle::Budget)
                 && request.effort != Effort::Default
                 && request.effort != Effort::Minimal
+                && !super::adapt::get(&format!("anthropic|{}|{}", self.key(), request.model))
+                    .fields
+                    .contains("interleaved-thinking")
             {
                 betas.push("interleaved-thinking-2025-05-14");
             }
@@ -442,7 +462,22 @@ impl AnthropicEndpoint {
         })
         .await?;
 
-        read_stream(response, sink, super::family::stream_idle(request_model)).await
+        let mut completion =
+            read_stream(response, sink, super::family::stream_idle(request_model)).await?;
+        // Signed thinking is only valid for the model that signed it.
+        for part in &mut completion.message.parts {
+            if let Part::Thinking {
+                signature,
+                redacted,
+                model,
+                ..
+            } = part
+                && (signature.is_some() || redacted.is_some())
+            {
+                *model = Some(request_model.to_owned());
+            }
+        }
+        Ok(completion)
     }
 
     /// The models a first-party-style endpoint lists at `GET /v1/models`. Bedrock and
@@ -495,14 +530,20 @@ impl AnthropicEndpoint {
 }
 
 /// Translates history into Messages API JSON, merging consecutive turns of one role.
-fn messages_json(messages: &[Message]) -> Vec<Value> {
+/// Thinking another model signed is left out: its signature isn't valid for `model`.
+fn messages_json(messages: &[Message], model: &str) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for message in messages {
         let role = match message.role {
             Role::User => "user",
             Role::Assistant => "assistant",
         };
-        let blocks: Vec<Value> = message.parts.iter().filter_map(part_json).collect();
+        let blocks: Vec<Value> = message
+            .parts
+            .iter()
+            .filter(|p| !matches!(p, Part::Thinking { model: Some(signer), .. } if signer != model))
+            .filter_map(part_json)
+            .collect();
         if blocks.is_empty() {
             continue;
         }
@@ -734,11 +775,13 @@ async fn read_stream(
                 text,
                 signature: (!signature.is_empty()).then_some(signature),
                 redacted: None,
+                model: None,
             }),
             Block::Redacted(data) => Some(Part::Thinking {
                 text: String::new(),
                 signature: None,
                 redacted: Some(data),
+                model: None,
             }),
             Block::Compaction { content, signature } => {
                 (!content.is_empty()).then_some(Part::Compaction { content, signature })
@@ -852,11 +895,13 @@ mod tests {
                         text: "hmm".into(),
                         signature: Some("sig".into()),
                         redacted: None,
+                        model: None,
                     },
                     Part::Thinking {
                         text: "other provider".into(),
                         signature: None,
                         redacted: None,
+                        model: None,
                     },
                     Part::ToolUse {
                         id: "t1".into(),
@@ -1039,7 +1084,7 @@ mod compaction_tests {
             },
             Message::user_text("go on"),
         ];
-        let json = messages_json(&messages);
+        let json = messages_json(&messages, "claude-opus-5-5");
         assert_eq!(json[0]["role"], "assistant");
         assert_eq!(
             json[0]["content"][0],
@@ -1079,7 +1124,7 @@ mod compaction_tests {
         );
         assert!(matches!(&parts[2], Part::Text { text } if text == "It shipped."));
         // Sent back as they came.
-        let json = messages_json(std::slice::from_ref(&completion.message));
+        let json = messages_json(std::slice::from_ref(&completion.message), "claude-opus-5-5");
         assert_eq!(json[0]["content"][0]["type"], "server_tool_use");
         assert_eq!(
             json[0]["content"][1]["content"][0]["encrypted_content"],
@@ -1123,5 +1168,27 @@ mod compaction_tests {
         ));
         assert_eq!(completion.usage.input_tokens, 144);
         assert_eq!(completion.usage.output_tokens, 276);
+    }
+
+    #[test]
+    fn thinking_signed_by_another_model_is_left_out() {
+        let signed = |model: &str| Message {
+            role: Role::Assistant,
+            parts: vec![
+                Part::Thinking {
+                    text: "hm".into(),
+                    signature: Some("sig".into()),
+                    redacted: None,
+                    model: Some(model.into()),
+                },
+                Part::Text { text: "ok".into() },
+            ],
+        };
+        let history = [Message::user_text("hi"), signed("claude-sonnet-5-5")];
+        let same = messages_json(&history, "claude-sonnet-5-5");
+        assert_eq!(same[1]["content"][0]["type"], "thinking");
+        let other = messages_json(&history, "claude-opus-5-5");
+        assert_eq!(other[1]["content"][0]["type"], "text");
+        assert_eq!(other[1]["content"].as_array().unwrap().len(), 1);
     }
 }
