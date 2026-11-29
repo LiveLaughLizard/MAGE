@@ -62,6 +62,11 @@ and how it feels to use.
   clang-format, shfmt): each in a project that uses it. Only rustfmt is exercised in
   tests. Also a project-local `node_modules/.bin/prettier` inside the sandbox.
 
+- [ ] **Reading images with a vision model** (Claude, GPT, Gemini): the image arrives
+  and the model describes it. Delivery is checked against the mock in both API shapes.
+- [ ] **Spreadsheets** (.xlsx, .xls, .ods) with real files; and PDFs from the wild (the
+  test PDF is generated). Notebook plots arriving as images.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

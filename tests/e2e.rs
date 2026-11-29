@@ -725,3 +725,34 @@ fn edits_are_formatted_with_the_projects_formatter() {
         "fn a() -> u32 {\n    2 + 3\n}\n"
     );
 }
+
+#[test]
+fn an_image_the_model_reads_is_in_its_next_request() {
+    let env = Env::new("read-image");
+    // A small PNG: 2x2 red.
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([255, 0, 0])))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    std::fs::write(env.project.join("red.png"), &png).unwrap();
+    let events = env.run(&steps(json!([["read", {"path": "red.png"}]])), &[]);
+    let result = events.iter().find(|e| e["type"] == "tool_result").unwrap();
+    assert!(
+        result["output"].as_str().unwrap().contains("An image, 2×2"),
+        "{result:#}"
+    );
+    let second: Value = serde_json::from_str(&env.requests()[1]).unwrap();
+    let user = second["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .unwrap();
+    assert!(
+        user["content"]
+            .to_string()
+            .contains("data:image/png;base64,"),
+        "{user:#}"
+    );
+}

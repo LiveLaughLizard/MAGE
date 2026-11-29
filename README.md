@@ -392,6 +392,17 @@ warning and failure stays with a few lines of context, plus the summary at the e
 full output is saved and the note says where, so the model can read it if it needs to.
 Turn it off with `trim_output = false`.
 
+## Reading more than text
+
+`read` also reads:
+- **images** (png, jpg, gif, webp): shown to the model, scaled down to 1568 pixels on
+  the longest side; models that can't read images get a note instead;
+- **PDFs**: text page by page, with `pages` to pick a range ("3-5"); scanned pages
+  without a text layer say so;
+- **Jupyter notebooks**: every cell with its outputs, plots shown as images;
+- **Word, Excel and PowerPoint** (.docx, .xlsx/.xls/.ods, .pptx): paragraphs, sheets
+  as tab-separated tables, and slide text.
+
 ## Formatting
 
 After the model edits, writes or patches a file, crack runs the formatter the project

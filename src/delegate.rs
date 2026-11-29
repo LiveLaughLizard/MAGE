@@ -1401,6 +1401,7 @@ pub async fn run(
             content: format!("{label} failed: {why}\n\n{report}"),
             is_error: true,
             meta: meta(Some(why), kind),
+            images: Vec::new(),
         },
         State::Stopped => ToolOutput::error(
             format!("{label} was stopped before it reported."),
@@ -1414,6 +1415,7 @@ pub async fn run(
             },
             is_error: false,
             meta: meta(patch, kind),
+            images: Vec::new(),
         },
     }
 }

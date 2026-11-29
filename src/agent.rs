@@ -908,6 +908,7 @@ pub(crate) async fn turn_loop(
 
         // 3. In order: PostToolUse hooks, then the results.
         let mut results = Vec::new();
+        let mut images: Vec<(String, String)> = Vec::new();
         for (p, output) in prepared.into_iter().zip(outputs) {
             let Prepared {
                 id,
@@ -980,6 +981,12 @@ pub(crate) async fn turn_loop(
                 content: output.content,
                 is_error: output.is_error,
             });
+            images.extend(output.images);
+        }
+        // Images a tool returned (a screenshot, a picture it read) go after the results,
+        // in the same message: every provider takes them there.
+        for (media_type, data) in images {
+            results.push(Part::Image { media_type, data });
         }
         // All results go back in one message.
         let message = Message {

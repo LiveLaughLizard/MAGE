@@ -115,6 +115,8 @@ pub struct ToolOutput {
     pub content: String,
     pub is_error: bool,
     pub meta: ToolMeta,
+    /// Images for the model to see with the result: (media type, base64 data).
+    pub images: Vec<(String, String)>,
 }
 
 impl ToolOutput {
@@ -128,6 +130,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: false,
             meta,
+            images: Vec::new(),
         }
     }
 
@@ -139,6 +142,7 @@ impl ToolOutput {
                 title,
                 ..Default::default()
             },
+            images: Vec::new(),
         }
     }
 }
@@ -224,13 +228,16 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
         spec(
             "read",
             "Read a file. Returns numbered lines (cat -n format), starting at `offset` (1-based) for up to `limit` lines (default 2000). \
-             Reading a directory lists it.",
+             Reading a directory lists it. Images (png, jpg, gif, webp) are shown to you; PDFs read as text by page \
+             (`pages`, like \"3-5\"); notebooks (.ipynb) as cells with their outputs; Word, Excel and PowerPoint files \
+             (.docx, .xlsx, .pptx) as their text.",
             json!({
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "File path, absolute or relative to the working directory."},
                     "offset": {"type": "integer", "description": "First line to read, 1-based."},
-                    "limit": {"type": "integer", "description": "Number of lines to read."}
+                    "limit": {"type": "integer", "description": "Number of lines to read."},
+                    "pages": {"type": "string", "description": "PDFs: the pages to read, like \"3-5\" or \"7\"."}
                 },
                 "required": ["path"]
             }),
@@ -739,6 +746,7 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                         link: None,
                     },
                     content: text,
+                    images: Vec::new(),
                 }
             })
         }
@@ -989,6 +997,7 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
             link: None,
         },
         content,
+        images: Vec::new(),
     })
 }
 
@@ -1000,6 +1009,23 @@ async fn read(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
         return list(&json!({"path": raw}), ctx).await;
     }
     let bytes = tokio::fs::read(&path).await?;
+    // Images, PDFs, notebooks and Office files.
+    if crate::docs::handles(&path) {
+        let (path2, pages) = (path.clone(), str_arg(input, "pages").map(str::to_owned));
+        let document = tokio::task::spawn_blocking(move || {
+            crate::docs::read(&path2, &bytes, pages.as_deref())
+        })
+        .await??;
+        let mut output = ToolOutput::ok(
+            format!("{shown}: {}", document.text),
+            ToolMeta {
+                title: format!("Read {shown}"),
+                ..Default::default()
+            },
+        );
+        output.images = document.images;
+        return Ok(output);
+    }
     if bytes.iter().take(8_192).any(|b| *b == 0) {
         return Ok(ToolOutput::ok(
             format!("{shown} is a binary file ({} bytes).", bytes.len()),
@@ -1408,6 +1434,7 @@ async fn webfetch(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput
             title: format!("WebFetch {url}"),
             ..Default::default()
         },
+        images: Vec::new(),
     })
 }
 
@@ -1578,6 +1605,7 @@ async fn run_mcp(
             detail: is_error.then_some(text),
             ..Default::default()
         },
+        images: Vec::new(),
     })
 }
 

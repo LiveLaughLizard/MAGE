@@ -1191,4 +1191,26 @@ mod compaction_tests {
         assert_eq!(other[1]["content"][0]["type"], "text");
         assert_eq!(other[1]["content"].as_array().unwrap().len(), 1);
     }
+
+    #[test]
+    fn tool_images_follow_the_results() {
+        let history = [Message {
+            role: Role::User,
+            parts: vec![
+                Part::ToolResult {
+                    id: "t1".into(),
+                    content: "An image".into(),
+                    is_error: false,
+                },
+                Part::Image {
+                    media_type: "image/png".into(),
+                    data: "AAAA".into(),
+                },
+            ],
+        }];
+        let json = messages_json(&history, "claude-opus-5-5");
+        let content = json[0]["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "tool_result");
+        assert_eq!(content[1]["type"], "image");
+    }
 }

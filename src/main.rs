@@ -2,6 +2,9 @@
 //!
 //! `crack` opens the interface on the directory it was launched from (or `--dir`).
 //! `crack run "..."` does one turn headless for scripts and CI.
+// A refused tool call is returned as `Err(ToolOutput)`; it carries images now and
+// is bigger than clippy likes, but it is made once per call, so the size is no cost.
+#![allow(clippy::result_large_err)]
 
 mod agent;
 mod background;
@@ -13,6 +16,7 @@ mod config;
 mod context;
 mod delegate;
 mod desktop;
+mod docs;
 mod doctor;
 mod export;
 mod format;
