@@ -446,6 +446,24 @@ formatter = false
 formatter = { rs = "cargo fmt -- {file}", py = "ruff format {file}" }
 ```
 
+## Scheduled jobs
+
+A prompt can run on a schedule, or once later, **while crack is open**:
+
+```
+crack schedule add "weekdays at 09:00" "summarize yesterday's commits and open PRs"
+crack schedule add "every 2h" "check the nightly build log for failures"
+crack schedule add "in 30m" "re-run the flaky test suite"
+crack schedule list | remove <id> | run <id>
+```
+
+Schedules are cron syntax (`0 9 * * 1-5`) or `every 30m`, `daily at 09:00`, `weekdays
+at 9:00`, `mondays at 14:30`, `in 2h`, `at 2026-12-01 09:00`. Each run is a headless turn
+in its own session in the job's project (titled with ⏱), with a desktop notification
+when it's done; the model can also schedule a job with its `schedule` tool, which
+always asks you first. Nothing runs while crack is closed: a run that came due then
+happens once when crack next opens (it's told it's late).
+
 ## Fallback models and several keys
 
 When a request fails for good (after its retries: an outage, overload, a quota, a bad

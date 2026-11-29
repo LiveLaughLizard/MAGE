@@ -410,6 +410,7 @@ impl CrackView {
         view.discover_models(cx);
         view.check_for_update(cx);
         view.refresh_git(cx);
+        view.run_scheduled_jobs(cx);
         // Build the symbol index in the background so the first lookup is quick.
         let cwd = view.ws.cwd.clone();
         crate::runtime::spawn(async move {
@@ -1280,6 +1281,75 @@ impl CrackView {
         }
     }
 
+    /// Runs scheduled jobs as they come due, while this window is open: each as a
+    /// headless turn in its own session, with a notification when it's done.
+    fn run_scheduled_jobs(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let due = crate::runtime::spawn(async {
+                    tokio::task::spawn_blocking(|| crate::schedule::take_due(chrono::Local::now()))
+                        .await
+                        .unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default();
+                for (job, late) in due {
+                    let finished = crate::runtime::spawn(async move {
+                        tokio::task::spawn_blocking(move || {
+                            let output = crate::schedule::command(&job, late).output();
+                            (job, output)
+                        })
+                        .await
+                    });
+                    let this = this.clone();
+                    cx.spawn(async move |cx| {
+                        let Ok(Ok((job, output))) = finished.await else {
+                            return;
+                        };
+                        let (ok, summary) = match output {
+                            Ok(out) => {
+                                let text = String::from_utf8_lossy(&out.stdout);
+                                let first: String = text
+                                    .lines()
+                                    .map(str::trim)
+                                    .find(|l| !l.is_empty())
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(140)
+                                    .collect();
+                                (out.status.success(), first)
+                            }
+                            Err(error) => (false, error.to_string()),
+                        };
+                        let heading = format!(
+                            "Scheduled job {} {}",
+                            job.id,
+                            if ok { "finished" } else { "failed" }
+                        );
+                        let _ = std::process::Command::new("notify-send")
+                            .args(["--app-name=crack", &heading, &summary])
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn();
+                        let _ = this.update(cx, |view, cx| {
+                            view.recent = None;
+                            view.show_toast(format!("{heading}: {summary}"), !ok, cx);
+                        });
+                    })
+                    .detach();
+                }
+                cx.background_executor()
+                    .timer(Duration::from_secs(30))
+                    .await;
+                if this.update(cx, |_, _| ()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// `/goal <objective> | pause | resume | clear`.
     fn goal_command(&mut self, args: &str, cx: &mut Context<Self>) {
         let tab = self.tab_id;
@@ -1418,7 +1488,9 @@ impl CrackView {
             return;
         }
         let (every, prompt) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
-        let Some(every) = parse_interval(every).filter(|_| !prompt.trim().is_empty()) else {
+        let Some(every) =
+            crate::schedule::parse_interval(every).filter(|_| !prompt.trim().is_empty())
+        else {
             self.show_toast(
                 "Use /loop <interval> <prompt>, like /loop 10m check the build",
                 true,
@@ -2084,32 +2156,6 @@ fn session_picker_items(
             }
         })
         .collect()
-}
-
-/// "30s", "10m", "2h" or "1h30m" as a duration (at least a minute).
-pub(super) fn parse_interval(text: &str) -> Option<Duration> {
-    let mut total = 0u64;
-    let mut number = String::new();
-    for c in text.trim().chars() {
-        if c.is_ascii_digit() {
-            number.push(c);
-            continue;
-        }
-        let n: u64 = number.parse().ok()?;
-        number.clear();
-        total += n * match c {
-            's' => 1,
-            'm' => 60,
-            'h' => 3600,
-            'd' => 86_400,
-            _ => return None,
-        };
-    }
-    if !number.is_empty() {
-        // A bare number is minutes.
-        total += number.parse::<u64>().ok()? * 60;
-    }
-    (total >= 60).then(|| Duration::from_secs(total))
 }
 
 pub(super) fn humantime(every: Duration) -> String {
@@ -3356,14 +3402,24 @@ mod interval_tests {
 
     #[test]
     fn intervals_parse() {
-        assert_eq!(super::parse_interval("10m"), Some(Duration::from_secs(600)));
         assert_eq!(
-            super::parse_interval("1h30m"),
+            crate::schedule::parse_interval("10m"),
+            Some(Duration::from_secs(600))
+        );
+        assert_eq!(
+            crate::schedule::parse_interval("1h30m"),
             Some(Duration::from_secs(5400))
         );
-        assert_eq!(super::parse_interval("15"), Some(Duration::from_secs(900)));
-        assert_eq!(super::parse_interval("30s"), None, "under a minute");
-        assert_eq!(super::parse_interval("soon"), None);
+        assert_eq!(
+            crate::schedule::parse_interval("15"),
+            Some(Duration::from_secs(900))
+        );
+        assert_eq!(
+            crate::schedule::parse_interval("30s"),
+            None,
+            "under a minute"
+        );
+        assert_eq!(crate::schedule::parse_interval("soon"), None);
     }
 }
 

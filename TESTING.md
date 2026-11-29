@@ -80,6 +80,11 @@ and how it feels to use.
 - [ ] **Fallback across providers** with real ones (an outage or a bad key on the first),
   and **key rotation** with real rate limits. Both checked against the mock.
 
+- [ ] **Scheduled jobs over real time**: a repeating job across hours, two windows open
+  (only one should run each occurrence), the desktop notification, and jobs created by
+  the model's `schedule` tool (the approval card). Checked: CLI add/list/run/remove,
+  and a late one-off run when the window opened.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

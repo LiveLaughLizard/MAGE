@@ -48,6 +48,7 @@ mod review;
 mod rg;
 mod runtime;
 mod sandbox;
+mod schedule;
 mod session;
 mod skills;
 mod state;
@@ -93,6 +94,8 @@ enum Mode {
         learn: bool,
         /// Keep going until this objective is met (`--goal`).
         goal: Option<String>,
+        /// The session's title (`--title`).
+        title: Option<String>,
     },
     Models {
         common: Common,
@@ -106,6 +109,10 @@ enum Mode {
     },
     Sessions {
         common: Common,
+    },
+    Schedule {
+        common: Common,
+        args: Vec<String>,
     },
     Mcp {
         common: Common,
@@ -208,6 +215,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
     let providers_mode = mode.clone();
     let skills_mode = mode.clone();
     let sessions_mode = mode.clone();
+    let schedule_mode = mode.clone();
     let mcp_mode = mode.clone();
     let hooks_mode = mode.clone();
     let extensions_mode = mode.clone();
@@ -279,6 +287,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                     Flag::string("goal").usage("Keep working until this objective is met: a judge checks after each turn (up to 10 turns)"),
                     Flag::bool("learn").usage("Before exiting, review the run for memories and skills worth keeping (as the window does)"),
                     Flag::string("image").usage("Attach image files to the prompt (comma-separated: a.png,b.jpg)"),
+                    Flag::string("title").usage("Title the session (instead of the start of the prompt)"),
                     Flag::string("log").usage("Also print crack's log to stderr at this level: error, warn, info, debug or trace"),
                     Flag::string("max-cost").usage("Stop the run once it has cost this many dollars (e.g. 0.50)"),
                     Flag::string("tools").usage(
@@ -363,6 +372,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                             host_permissions,
                             learn: ctx.flag_bool_or("learn", false),
                             goal: ctx.flag("goal").cloned().filter(|g| !g.trim().is_empty()),
+                            title: ctx.flag("title").cloned().filter(|t| !t.trim().is_empty()),
                         },
                     );
                     Ok(())
@@ -514,6 +524,19 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                         Mode::Hooks {
                             common: common(ctx)?,
                             trust,
+                        },
+                    );
+                    Ok(())
+                })
+                .build(),
+            CommandBuilder::new("schedule")
+                .short("Scheduled prompts (run while crack is open): `crack schedule add \"daily at 09:00\" \"<prompt>\"`, `list`, `remove <id>`, `run <id>`")
+                .run(move |ctx| {
+                    set(
+                        &schedule_mode,
+                        Mode::Schedule {
+                            common: common(ctx)?,
+                            args: ctx.args().to_vec(),
                         },
                     );
                     Ok(())
@@ -679,6 +702,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             host_permissions,
             learn,
             goal,
+            title,
         } => {
             if let Some(on) = sandbox {
                 policy::override_sandbox(on);
@@ -718,6 +742,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                     host_permissions,
                     learn,
                     goal,
+                    title,
                 },
             )
         }
@@ -1018,6 +1043,54 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                 println!(
                     "\nThis project's hooks won't run until you trust them: crack hooks trust"
                 );
+            }
+            Ok(0)
+        }
+        Mode::Schedule { common, args } => {
+            let (workspace, _) = load_workspace(&common)?;
+            let root = context::project_root(&workspace.cwd);
+            match args
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [] | ["list"] => {
+                    let jobs = schedule::load();
+                    if jobs.is_empty() {
+                        println!(
+                            "No scheduled jobs. Add one: crack schedule add \"daily at 09:00\" \"<prompt>\""
+                        );
+                    }
+                    for job in jobs {
+                        println!("{}", schedule::describe(&job));
+                    }
+                }
+                ["add", when, prompt @ ..] if !prompt.is_empty() => {
+                    let model = common.model.clone();
+                    let job = schedule::add(when, &prompt.join(" "), root, model, false)?;
+                    println!("Scheduled {}", schedule::describe(&job));
+                    println!("Jobs run while crack is open.");
+                }
+                ["remove", id] => {
+                    if !schedule::remove(id) {
+                        anyhow::bail!("no job {id}");
+                    }
+                    println!("Removed {id}.");
+                }
+                ["run", id] => {
+                    let job = schedule::load()
+                        .into_iter()
+                        .find(|j| j.id == *id)
+                        .ok_or_else(|| anyhow::anyhow!("no job {id}"))?;
+                    let status = schedule::command(&job, false)
+                        .stdout(std::process::Stdio::inherit())
+                        .status()?;
+                    return Ok(status.code().unwrap_or(1));
+                }
+                _ => anyhow::bail!(
+                    "use: crack schedule add \"<when>\" \"<prompt>\" | list | remove <id> | run <id>"
+                ),
             }
             Ok(0)
         }

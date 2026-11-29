@@ -363,6 +363,7 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     }
     all.push(question_spec());
     all.push(crate::execute::spec());
+    all.push(crate::schedule::spec());
     #[cfg(feature = "cloud")]
     all.push(crate::browser::spec());
     // Offered to the models trained on it (see `agent::turn_specs`).
@@ -652,6 +653,7 @@ pub fn title(name: &str, input: &Value) -> String {
                 other => format!("Browser: {other}"),
             }
         }
+        "schedule" => format!("Schedule ({}): {}", arg("when"), arg("prompt")),
         "execute" => {
             let lines = input["code"].as_str().map_or(0, |c| c.lines().count());
             format!(
@@ -851,6 +853,33 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                 })
         }
         "todowrite" => todowrite(input, ctx),
+        "schedule" => {
+            let when = str_arg(input, "when").unwrap_or_default().to_owned();
+            let prompt = str_arg(input, "prompt").unwrap_or_default().to_owned();
+            let skip = input["skip_missed"].as_bool().unwrap_or(false);
+            let root = crate::context::project_root(&ctx.cwd);
+            tokio::task::spawn_blocking(move || {
+                if prompt.trim().is_empty() {
+                    anyhow::bail!("missing prompt");
+                }
+                crate::schedule::add(&when, &prompt, root, None, skip)
+            })
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|r| r)
+            .map(|job| {
+                ToolOutput::ok(
+                    format!(
+                        "Scheduled {}. It runs while crack is open; the user is notified each time.",
+                        crate::schedule::describe(&job)
+                    ),
+                    ToolMeta {
+                        title: title.clone(),
+                        ..Default::default()
+                    },
+                )
+            })
+        }
         #[cfg(feature = "cloud")]
         "browser" => crate::browser::run(input, &ctx.browser)
             .await

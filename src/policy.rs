@@ -763,6 +763,10 @@ impl Policy {
         if tool == "git_commit" {
             return Decision::Ask("commits always ask first".into());
         }
+        // Nor is a job that will run later on its own.
+        if tool == "schedule" {
+            return Decision::Ask("scheduled jobs always ask first".into());
+        }
         if let Some(rule) = self.ask.iter().find(|r| r.matches(&call)) {
             return Decision::Ask(format!("the rule `{}` asks first", rule.text));
         }

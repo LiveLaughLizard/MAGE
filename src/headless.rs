@@ -36,6 +36,8 @@ pub struct RunOptions {
     pub learn: bool,
     /// Keep going until this objective is met (`--goal`).
     pub goal: Option<String>,
+    /// The session's title.
+    pub title: Option<String>,
 }
 
 /// Reads the prompt from arguments and/or piped stdin. Piped input is appended to an
@@ -145,6 +147,10 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
             session = crate::recovery::repair(&session.id, &workspace.cwd)?;
         }
         session.push_user(&shown, model_text, selection.agent, skill);
+        if let Some(title) = &options.title {
+            session.title = title.clone();
+            session.auto_title = false;
+        }
         let mut images = Vec::new();
         for path in &options.images {
             let media_type = match path

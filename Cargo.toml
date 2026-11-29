@@ -71,6 +71,8 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
 # The `execute` tool: scripts that call crack's tools, in an embedded JavaScript engine.
 rquickjs = { version = "0.9", features = ["futures"] }
+# Scheduled jobs: cron expressions.
+croner = "2"
 # The browser tool: the Chrome DevTools protocol over a local WebSocket.
 tokio-tungstenite = { version = "0.27", optional = true }
 tracing = "0.1"

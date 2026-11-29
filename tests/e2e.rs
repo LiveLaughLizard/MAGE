@@ -862,3 +862,50 @@ fn a_rate_limited_key_hands_the_request_to_the_next() {
     );
     assert!(!events.iter().any(|e| e["type"] == "error"), "{events:#?}");
 }
+
+#[test]
+fn jobs_are_scheduled_listed_run_and_removed() {
+    let env = Env::new("schedule");
+    let crack = |args: &[&str]| {
+        let mut command = env.command("", &[]);
+        // `command` builds `crack run …`; schedule is its own subcommand.
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_crack"));
+        for (k, v) in command.get_envs() {
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            };
+        }
+        let _ = &mut command;
+        cmd.arg("-C").arg(&env.project).args(args).output().unwrap()
+    };
+    let out = crack(&[
+        "schedule",
+        "add",
+        "daily at 09:00",
+        "summarize",
+        "yesterday's",
+        "commits",
+    ]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("Scheduled j1"),
+        "{text}"
+    );
+    let list = String::from_utf8_lossy(&crack(&["schedule", "list"]).stdout).to_string();
+    assert!(
+        list.contains("j1  daily at 09:00") && list.contains("summarize yesterday's commits"),
+        "{list}"
+    );
+    let bad = crack(&["schedule", "add", "whenever", "x"]);
+    assert!(!bad.status.success());
+    assert!(
+        crack(&["-m", "custom/mock", "schedule", "run", "j1"])
+            .status
+            .success()
+    );
+    assert!(crack(&["schedule", "remove", "j1"]).status.success());
+    assert!(
+        String::from_utf8_lossy(&crack(&["schedule", "list"]).stdout).contains("No scheduled jobs")
+    );
+}
