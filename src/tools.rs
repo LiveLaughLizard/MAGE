@@ -174,6 +174,7 @@ const READ_ONLY: &[&str] = &[
     "forget",
     "skill_manage",
     "search_sessions",
+    "question",
 ];
 
 pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
@@ -347,6 +348,7 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     if ctx.lsp && crate::lsp::available(&ctx.cwd) {
         all.extend(crate::lsp::specs());
     }
+    all.push(question_spec());
     // Offered to the models trained on it (see `agent::turn_specs`).
     all.push(crate::patch::spec());
     all.push(crate::skills::manage_spec());
@@ -438,6 +440,92 @@ fn str_arg<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
     input.get(key).and_then(Value::as_str)
 }
 
+fn question_spec() -> ToolSpec {
+    spec(
+        "question",
+        "Ask the user one to five questions, each with options to pick from (they can also \
+         answer in their own words). Use it when the choice is genuinely the user's to make \
+         (which approach they want, a preference, missing information you can't find) and \
+         guessing would waste work. Don't ask what you can find out with the tools, and don't \
+         ask for permission to do what you were asked.",
+        json!({
+            "type": "object",
+            "properties": {
+                "questions": {"type": "array", "items": {"type": "object", "properties": {
+                    "question": {"type": "string", "description": "The question, complete and specific."},
+                    "options": {"type": "array", "items": {"type": "object", "properties": {
+                        "label": {"type": "string", "description": "A short choice."},
+                        "description": {"type": "string", "description": "What it means, briefly."}
+                    }, "required": ["label"]}, "description": "Two to four choices."},
+                    "multiple": {"type": "boolean", "description": "Several may be picked."}
+                }, "required": ["question", "options"]}}
+            },
+            "required": ["questions"]
+        }),
+    )
+}
+
+/// One of the model's questions: its text, its options (label, description), and
+/// whether several may be picked.
+pub type Question = (String, Vec<(String, String)>, bool);
+
+/// The questions in a `question` call.
+pub fn questions(input: &Value) -> Vec<Question> {
+    input["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(5)
+        .map(|q| {
+            let options = q["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(6)
+                .map(|o| {
+                    (
+                        o["label"].as_str().unwrap_or_default().to_owned(),
+                        o["description"].as_str().unwrap_or_default().to_owned(),
+                    )
+                })
+                .filter(|(label, _)| !label.is_empty())
+                .collect();
+            (
+                q["question"].as_str().unwrap_or_default().to_owned(),
+                options,
+                q["multiple"].as_bool().unwrap_or(false),
+            )
+        })
+        .collect()
+}
+
+/// The user's picks (option indices per question) and anything they typed, as the
+/// tool result the model reads.
+pub fn answers_text(input: &Value, picks: &[Vec<usize>], typed: &str) -> String {
+    let mut out = String::new();
+    for (i, (question, options, _)) in questions(input).iter().enumerate() {
+        let chosen: Vec<&str> = picks
+            .get(i)
+            .into_iter()
+            .flatten()
+            .filter_map(|&k| options.get(k).map(|(label, _)| label.as_str()))
+            .collect();
+        out.push_str(&format!(
+            "Q: {question}\nA: {}\n\n",
+            if chosen.is_empty() {
+                "(no option picked)".to_owned()
+            } else {
+                chosen.join(", ")
+            }
+        ));
+    }
+    let typed = typed.trim();
+    if !typed.is_empty() {
+        out.push_str(&format!("The user also wrote: {typed}\n"));
+    }
+    out.trim_end().to_owned()
+}
+
 /// Whether the model edits with `apply_patch` (GPT-5, Codex) rather than `edit`.
 pub fn uses_patch(model: &str) -> bool {
     crate::providers::family::of(model) == crate::providers::family::Family::OpenAiReasoning
@@ -513,6 +601,19 @@ pub fn title(name: &str, input: &Value) -> String {
         "websearch" => format!("Search \"{}\"", arg("query")),
         "read_mcp_resource" => format!("Read {}:{}", arg("server"), arg("uri")),
         "todowrite" => "Todos".into(),
+        "question" => {
+            let n = input["questions"].as_array().map_or(0, Vec::len);
+            if n == 1 {
+                format!(
+                    "Question: {}",
+                    input["questions"][0]["question"]
+                        .as_str()
+                        .unwrap_or_default()
+                )
+            } else {
+                format!("{n} questions")
+            }
+        }
         "skill" => format!("Skill \"{}\"", arg("name")),
         other => match other
             .strip_prefix("mcp__")
@@ -1623,6 +1724,21 @@ pub fn expand_file_mentions(prompt: &str, cwd: &Path) -> Vec<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn answers_read_back_as_questions_and_picks() {
+        let input = json!({"questions": [
+            {"question": "Which?", "options": [{"label": "A"}, {"label": "B"}]},
+            {"question": "Also?", "options": [{"label": "X"}, {"label": "Y"}], "multiple": true}
+        ]});
+        assert_eq!(questions(&input).len(), 2);
+        let text = answers_text(&input, &[vec![1], vec![0, 1]], "  go fast ");
+        assert_eq!(
+            text,
+            "Q: Which?\nA: B\n\nQ: Also?\nA: X, Y\n\nThe user also wrote: go fast"
+        );
+        assert!(answers_text(&input, &[vec![], vec![]], "").contains("(no option picked)"));
+    }
 
     pub(crate) fn ctx(dir: &Path) -> ToolContext {
         ToolContext {

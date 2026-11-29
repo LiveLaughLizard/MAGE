@@ -461,6 +461,8 @@ fn stdin_ready(_timeout: std::time::Duration) -> bool {
 /// `{"type":"permission_request","id":"p1","tool":…,"input":…,"reason":…,"suggestion":…}`,
 /// and answered with a line on stdin,
 /// `{"type":"permission_response","id":"p1","decision":"allow"|"allow_session"|"deny","message":…}`.
+/// A `question` request (the model asking the user) is answered with
+/// `{"type":"permission_response","id":"p2","answer":"…"}`, or skipped with `"decision":"deny"`.
 /// Requests are answered in any order. If stdin closes, everything still waiting (and
 /// anything asked later) is denied.
 fn host_approvals() -> tokio::sync::mpsc::UnboundedSender<agent::ApprovalRequest> {
@@ -493,6 +495,10 @@ fn host_approvals() -> tokio::sync::mpsc::UnboundedSender<agent::ApprovalRequest
             };
             let message = reply["message"].as_str().map(str::to_owned);
             let answer = match reply["decision"].as_str() {
+                // Answers to the model's questions (`question` requests).
+                _ if reply["answer"].is_string() => crate::policy::Answer::Answered(
+                    reply["answer"].as_str().unwrap_or_default().to_owned(),
+                ),
                 Some("allow") => crate::policy::Answer::Once,
                 Some("allow_session") => crate::policy::Answer::Session(request.suggestion.clone()),
                 _ => crate::policy::Answer::Deny(message),

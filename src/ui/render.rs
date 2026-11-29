@@ -2050,8 +2050,157 @@ impl CrackView {
 impl CrackView {
     /// The approval card above the prompt: what the model wants to do, why it asks,
     /// and the four answers.
+    /// The model's questions: each with its options to click, and the prompt for an
+    /// answer in the user's own words.
+    fn render_question(
+        &self,
+        request: &crate::agent::ApprovalRequest,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let picks = self
+            .question_picks
+            .get(&self.tab_id)
+            .cloned()
+            .unwrap_or_default();
+        let mut body = div().flex().flex_col().gap(px(12.));
+        for (q, (question, options, multiple)) in crate::tools::questions(&request.input)
+            .into_iter()
+            .enumerate()
+        {
+            let mut row = div().flex().flex_row().flex_wrap().gap(px(8.));
+            for (k, (label, description)) in options.into_iter().enumerate() {
+                let on = picks.get(q).is_some_and(|p| p.contains(&k));
+                row = row.child(
+                    div()
+                        .id(("pick", q * 16 + k))
+                        .flex()
+                        .flex_col()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .cursor_pointer()
+                        .when(on, |d| {
+                            d.bg(theme::chip())
+                                .border_color(theme::chip())
+                                .text_color(theme::on_chip())
+                        })
+                        .when(!on, |d| {
+                            d.border_color(theme::selected_bg())
+                                .text_color(theme::text())
+                        })
+                        .hover(|d| d.border_color(theme::primary()))
+                        .child(div().font_weight(FontWeight::BOLD).child(label))
+                        .when(!description.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(theme::SMALL_SIZE)
+                                    .text_color(if on { theme::on_chip() } else { theme::muted() })
+                                    .child(description),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_pick(q, k, cx))),
+                );
+            }
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().text_color(theme::text()).child(question))
+                    .when(multiple, |d| {
+                        d.child(
+                            div()
+                                .text_size(theme::SMALL_SIZE)
+                                .text_color(theme::muted())
+                                .child("Pick any that apply."),
+                        )
+                    })
+                    .child(row),
+            );
+        }
+        let button = |id: &'static str, key: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .flex()
+                .flex_row()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(4.))
+                .rounded(px(4.))
+                .border_1()
+                .cursor_pointer()
+                .when(primary, |d| {
+                    d.bg(theme::chip())
+                        .border_color(theme::chip())
+                        .text_color(theme::on_chip())
+                })
+                .when(!primary, |d| {
+                    d.border_color(theme::selected_bg())
+                        .text_color(theme::text())
+                })
+                .hover(|d| d.bg(theme::selected_bg()))
+                .child(div().font_weight(FontWeight::BOLD).child(key))
+                .child(label)
+        };
+        div()
+            .id("question")
+            .key_context("Approval")
+            .track_focus(&self.approval_focus)
+            .on_action(cx.listener(|this, _: &ApproveOnce, window, cx| {
+                this.answer_approval(super::view::ApprovalChoice::Once, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DenyApproval, window, cx| {
+                this.answer_approval(super::view::ApprovalChoice::Deny, window, cx)
+            }))
+            .mb(px(8.))
+            .p(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .bg(theme::raised())
+            .border_1()
+            .rounded(px(6.))
+            .border_color(theme::primary())
+            .child(
+                div()
+                    .text_color(theme::primary())
+                    .font_weight(FontWeight::BOLD)
+                    .child("The model has a question"),
+            )
+            .child(body)
+            .child(
+                div()
+                    .text_size(theme::SMALL_SIZE)
+                    .text_color(theme::muted())
+                    .child("Click your answers, or write one in the prompt; enter sends."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.))
+                    .child(
+                        button("answer", "enter", "Send", true).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.answer_approval(super::view::ApprovalChoice::Once, window, cx)
+                            },
+                        )),
+                    )
+                    .child(button("skip", "esc", "Skip", false).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.answer_approval(super::view::ApprovalChoice::Deny, window, cx)
+                        },
+                    ))),
+            )
+            .into_any_element()
+    }
+
     fn render_approval(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let request = self.approvals.get(&self.tab_id)?;
+        if request.tool == "question" {
+            return Some(self.render_question(request, cx));
+        }
         let input = &request.input;
         let (heading, preview): (&str, Vec<(String, Hsla)>) = match request.tool.as_str() {
             "bash" => (

@@ -867,6 +867,8 @@ pub enum Answer {
     Deny(Option<String>),
     /// Apply only these hunks of a file change (review mode).
     Partial(Vec<bool>),
+    /// The user's answers to the model's questions (the `question` tool).
+    Answered(String),
 }
 
 /// The effective sandbox settings.

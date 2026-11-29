@@ -620,3 +620,51 @@ fn gpt_on_the_responses_api_patches_freeform_and_keeps_its_reasoning() {
     assert!(second.contains("custom_tool_call_output"), "{second}");
     assert_eq!(requests[1]["store"], false);
 }
+
+#[test]
+fn the_model_asks_and_a_host_or_nobody_answers() {
+    let question = json!(["question", {"questions": [{
+        "question": "Which database should the tests use?",
+        "options": [{"label": "SQLite"}, {"label": "Postgres", "description": "needs DATABASE_URL"}]
+    }]}]);
+    // Nobody to ask: the model is told to decide.
+    let env = Env::new("question-none");
+    let events = env.run(&steps(json!([question])), &[]);
+    let answered = events.iter().find(|e| e["type"] == "tool_result").unwrap();
+    assert!(
+        answered["output"]
+            .as_str()
+            .unwrap()
+            .contains("Decide yourself"),
+        "{answered:#}"
+    );
+
+    // A host program answers over stdin.
+    let env = Env::new("question-host");
+    let mut child = env
+        .command(&steps(json!([question])), &["--permission-prompt", "stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut result = String::new();
+    for line in stdout.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(&line.unwrap()) else {
+            continue;
+        };
+        if event["type"] == "permission_request" {
+            assert_eq!(event["tool"], "question");
+            let reply = json!({"type": "permission_response", "id": event["id"], "answer": "SQLite, in memory"});
+            writeln!(stdin, "{reply}").unwrap();
+            stdin.flush().unwrap();
+        }
+        if event["type"] == "tool_result" {
+            result = event["output"].as_str().unwrap_or_default().to_owned();
+        }
+    }
+    assert!(child.wait().unwrap().success());
+    assert_eq!(result, "SQLite, in memory");
+}

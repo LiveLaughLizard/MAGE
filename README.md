@@ -263,6 +263,12 @@ Slash commands: `/connect`, `/new`, `/sessions`, `/models`, `/effort [level]`, `
 `/cd <dir>`, `/sidebar`, `/tab`, `/close`, `/mcp`, `/help`, `/exit`, `/btw <note>`,
 `/learn [what to keep]`, and `/<skill-name> [request]`.
 
+**When the model has a question** (its `question` tool, for choices that are yours to
+make), a card shows each question with options to click. Enter sends; anything typed
+in the prompt goes with the answer, and esc skips (the model decides and says what it
+assumed). Headless runs answer for themselves, or a host program answers over
+`--permission-prompt stdio` with `{"type":"permission_response","id":…,"answer":"…"}`.
+
 **While a turn runs**, you can keep typing:
 
 - `enter` queues the message. Queued messages show above the prompt (click × to drop

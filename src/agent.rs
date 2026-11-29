@@ -883,6 +883,7 @@ pub(crate) async fn turn_loop(
                 let output = match (&config.team_link, p.name.as_str()) {
                     (Some(link), "message_main") => crate::delegate::message_main(link, &p.input),
                     (Some(link), "message_agent") => crate::delegate::message_agent(link, &p.input),
+                    (_, "question") => ask_user(config, &p.id, &p.input, events).await,
                     _ if p.repeats >= LOOP_REFUSE => tools::ToolOutput::error(
                         format!(
                             "Not run: this is call {} in a row with exactly the same input, and it \
@@ -1098,6 +1099,8 @@ async fn permit(
             }
             match wait_for_answer(answer, config.approval_timeout).await {
                 Ok(Answer::Once) => Ok(None),
+                // Not an answer to a permission prompt: treat it as a no.
+                Ok(Answer::Answered(_)) => Err(refuse("The user didn't approve this.".into())),
                 Ok(Answer::Session(rule)) | Ok(Answer::Always(rule)) => {
                     config.session_rules.lock().unwrap().push(rule);
                     Ok(None)
@@ -1370,6 +1373,7 @@ async fn review_patch(
     }
     match answer.await {
         Ok(Answer::Once) | Ok(Answer::Session(_)) | Ok(Answer::Always(_)) => Ok(None),
+        Ok(Answer::Answered(_)) => Err(refuse("The user didn't approve this patch.".into())),
         Ok(Answer::Deny(note)) => {
             denied(config, "apply_patch", input, "the user said no", events).await;
             Err(refuse(match note {
@@ -1516,6 +1520,7 @@ async fn permit_batch(
         Ok(Answer::Once) | Ok(Answer::Session(_)) | Ok(Answer::Always(_)) => {
             items.iter().map(|_| Ok(None)).collect()
         }
+        Ok(Answer::Answered(_)) => all("The user didn't approve these changes."),
         Ok(Answer::Deny(note)) => all(&match note {
             Some(note) => format!("The user denied these changes: {note}"),
             None => {
@@ -1557,6 +1562,58 @@ async fn permit_batch(
         ),
         Err(ApprovalWaitError::Cancelled) => all("The approval was cancelled."),
     }
+}
+
+/// The `question` tool: shows the model's questions to the user and waits for the
+/// answers. Without anyone to ask (a headless run), the model is told to decide.
+async fn ask_user(
+    config: &TurnConfig,
+    id: &str,
+    input: &Value,
+    events: &Events,
+) -> tools::ToolOutput {
+    let title = tools::title("question", input);
+    if tools::questions(input).is_empty() {
+        return tools::ToolOutput::error("Ask at least one question, with options.", title);
+    }
+    let Some(approvals) = &config.approvals else {
+        return tools::ToolOutput::ok(
+            "No one can answer questions in this run. Decide yourself, carry on, and say in \
+             your answer what you assumed.",
+            tools::ToolMeta {
+                title,
+                ..Default::default()
+            },
+        );
+    };
+    let _ = events.send(AgentEvent::Approval {
+        id: id.to_owned(),
+        reason: "the model is asking you".into(),
+    });
+    let (respond, answer) = tokio::sync::oneshot::channel();
+    let request = ApprovalRequest {
+        tool: "question".into(),
+        input: input.clone(),
+        reason: "the model is asking you".into(),
+        suggestion: String::new(),
+        respond,
+    };
+    if approvals.send(request).is_err() {
+        return tools::ToolOutput::error("Couldn't ask: the window is gone.", title);
+    }
+    let text = match answer.await {
+        Ok(crate::policy::Answer::Answered(text)) => text,
+        _ => "The user skipped these questions. Decide yourself, carry on, and say in your \
+              answer what you assumed."
+            .to_owned(),
+    };
+    tools::ToolOutput::ok(
+        text,
+        tools::ToolMeta {
+            title,
+            ..Default::default()
+        },
+    )
 }
 
 /// The same call this many times in a row gets a warning with its result, and from

@@ -222,6 +222,8 @@ pub struct CrackView {
     pub(super) approvals: HashMap<u64, agent::ApprovalRequest>,
     /// For a file change waiting on approval: its hunks and which are ticked.
     pub(super) review_hunks: HashMap<u64, ReviewHunks>,
+    /// The model's questions waiting in a tab: the options picked for each.
+    pub(super) question_picks: HashMap<u64, Vec<Vec<usize>>>,
     pub(super) approval_focus: gpui::FocusHandle,
     /// Move focus to the approval card on the next frame.
     pub(super) focus_approval: bool,
@@ -344,6 +346,7 @@ impl CrackView {
             session_rules: Arc::default(),
             approvals: HashMap::new(),
             review_hunks: HashMap::new(),
+            question_picks: HashMap::new(),
             approval_focus: cx.focus_handle(),
             focus_approval: false,
             window_active: true,
@@ -620,6 +623,13 @@ impl CrackView {
             InputEvent::Submit => {
                 if !self.autocomplete.is_empty() {
                     self.accept_autocomplete(true, window, cx);
+                } else if self
+                    .approvals
+                    .get(&self.tab_id)
+                    .is_some_and(|r| r.tool == "question")
+                {
+                    // Typed while the model's questions wait: that's the answer.
+                    self.answer_approval(ApprovalChoice::Once, window, cx);
                 } else {
                     let text = self.input.read(cx).text().to_owned();
                     self.input.update(cx, |input, cx| input.set_text("", cx));
@@ -2577,11 +2587,24 @@ impl CrackView {
             // Best effort: a desktop notification when crack isn't in front.
             let summary = crate::tools::title(&request.tool, &request.input);
             let _ = std::process::Command::new("notify-send")
-                .args(["--app-name=crack", "crack needs your approval", &summary])
+                .args([
+                    "--app-name=crack",
+                    if request.tool == "question" {
+                        "crack has a question"
+                    } else {
+                        "crack needs your approval"
+                    },
+                    &summary,
+                ])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn();
+        }
+        // The model's questions: nothing picked yet.
+        if request.tool == "question" {
+            let n = crate::tools::questions(&request.input).len();
+            self.question_picks.insert(tab, vec![Vec::new(); n]);
         }
         // File changes are shown hunk by hunk, each one ticked to start with.
         self.review_hunks.remove(&tab);
@@ -2629,6 +2652,26 @@ impl CrackView {
         let Some(request) = self.approvals.remove(&self.tab_id) else {
             return;
         };
+        // The model's questions: yes sends the picks and whatever is in the prompt.
+        if request.tool == "question" {
+            let picks = self.question_picks.remove(&self.tab_id).unwrap_or_default();
+            let answer = match choice {
+                ApprovalChoice::Deny => crate::policy::Answer::Deny(None),
+                _ => {
+                    let typed = self.input.read(cx).text().to_owned();
+                    self.input.update(cx, |input, cx| input.set_text("", cx));
+                    crate::policy::Answer::Answered(crate::tools::answers_text(
+                        &request.input,
+                        &picks,
+                        &typed,
+                    ))
+                }
+            };
+            let _ = request.respond.send(answer);
+            self.focus_prompt(window, cx);
+            cx.notify();
+            return;
+        }
         let review = self.review_hunks.remove(&self.tab_id);
         // Without a rule to offer (commits), every yes is a yes for this time only.
         let choice = match choice {
@@ -2803,6 +2846,30 @@ impl CrackView {
 
 impl CrackView {
     /// Ticks or unticks one hunk of the file change waiting on approval.
+    /// Picks (or unpicks) option `option` of question `question`; a single-choice
+    /// question keeps only the newest pick.
+    pub(super) fn toggle_pick(&mut self, question: usize, option: usize, cx: &mut Context<Self>) {
+        let multiple = self
+            .approvals
+            .get(&self.tab_id)
+            .and_then(|r| crate::tools::questions(&r.input).get(question).map(|q| q.2))
+            .unwrap_or(false);
+        if let Some(picks) = self
+            .question_picks
+            .get_mut(&self.tab_id)
+            .and_then(|p| p.get_mut(question))
+        {
+            if let Some(at) = picks.iter().position(|p| *p == option) {
+                picks.remove(at);
+            } else if multiple {
+                picks.push(option);
+            } else {
+                *picks = vec![option];
+            }
+            cx.notify();
+        }
+    }
+
     pub(super) fn toggle_hunk(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some((_, ticked)) = self.review_hunks.get_mut(&self.tab_id)
             && let Some(t) = ticked.get_mut(index)

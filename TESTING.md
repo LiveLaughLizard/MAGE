@@ -66,6 +66,9 @@ and how it feels to use.
 - [ ] **Patch review, hunk by hunk**: review mode with a GPT model, untick some hunks
   in a multi-file patch, check only the kept ones are written. The partial write is
   unit-tested; the clicking isn't.
+- [ ] **Answering the model's questions**: click options (single and multiple choice),
+  type an answer in the prompt, enter and esc. The card is checked by screenshot and
+  the headless paths by e2e; the clicking isn't.
 - [ ] **Memory panel actions on learned skills**: Keep, Open SKILL.md, Open the session
   it came from, Archive, and ctrl-d. Rendering is checked by screenshot; the actions
   aren't.
