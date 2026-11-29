@@ -955,6 +955,8 @@ fn start(
             model: &model_ref,
             instructions: &env.instructions,
             skills: &ctx.skills,
+            // Subagents don't get the memory tools.
+            memory: false,
         }
         .render()
     };

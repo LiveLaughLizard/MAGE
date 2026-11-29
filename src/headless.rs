@@ -244,6 +244,7 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
         let mut at_line_start = true;
         let mut spent = 0.0;
         let mut over_budget = false;
+        let mut deferred_done: Option<f32> = None;
 
         loop {
             let event = tokio::select! {
@@ -327,13 +328,13 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
                             seconds,
                         } => {
                             interrupted = *i;
-                            json!({
-                                "type": "done", "interrupted": i, "seconds": seconds,
-                                "session": session.id, "model": model_ref, "usage": session.usage, "cost": session.cost,
-                                "result": session.messages.iter().rev()
-                                    .find(|m| m.role == crate::providers::Role::Assistant)
-                                    .map(|m| m.text()).unwrap_or_default(),
-                            })
+                            // With --learn the review comes after the turn: `done` stays
+                            // the last line, and its cost includes the review's.
+                            if options.learn {
+                                deferred_done = Some(*seconds);
+                                continue;
+                            }
+                            done_json(&session, &model_ref, *i, *seconds)
                         }
                     };
                     writeln!(stdout, "{line}")?;
@@ -380,6 +381,16 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
             }
         }
         let _ = task.await;
+        if let Some(seconds) = deferred_done
+            && format == Format::Json
+        {
+            writeln!(
+                stdout,
+                "{}",
+                done_json(&session, &model_ref, interrupted, seconds)
+            )?;
+            stdout.flush()?;
+        }
         session.todos = todos.lock().unwrap().clone();
         crate::recovery::clear(&session.id);
         crate::hooks::fire(
@@ -404,6 +415,22 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
         } else {
             0
         })
+    })
+}
+
+/// The `done` line of `--format json`.
+fn done_json(
+    session: &Session,
+    model_ref: &str,
+    interrupted: bool,
+    seconds: f32,
+) -> serde_json::Value {
+    json!({
+        "type": "done", "interrupted": interrupted, "seconds": seconds,
+        "session": session.id, "model": model_ref, "usage": session.usage, "cost": session.cost,
+        "result": session.messages.iter().rev()
+            .find(|m| m.role == crate::providers::Role::Assistant)
+            .map(|m| m.text()).unwrap_or_default(),
     })
 }
 

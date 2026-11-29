@@ -46,7 +46,99 @@ const MIGRATIONS: &[&str] = &[
     CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     // 2: pinned sessions stay at the top of the lists.
     "ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
+    // 3: each message's text, searchable by any part of a word (`search_sessions`).
+    "CREATE TABLE message_text (
+        id INTEGER PRIMARY KEY,
+        session TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        body TEXT NOT NULL,
+        UNIQUE (session, seq)
+    );
+    CREATE VIRTUAL TABLE message_fts USING fts5(body, content='message_text', content_rowid='id', tokenize='trigram');
+    CREATE TRIGGER message_text_ai AFTER INSERT ON message_text BEGIN
+        INSERT INTO message_fts(rowid, body) VALUES (new.id, new.body); END;
+    CREATE TRIGGER message_text_ad AFTER DELETE ON message_text BEGIN
+        INSERT INTO message_fts(message_fts, rowid, body) VALUES ('delete', old.id, old.body); END;
+    CREATE TRIGGER message_text_au AFTER UPDATE ON message_text BEGIN
+        INSERT INTO message_fts(message_fts, rowid, body) VALUES ('delete', old.id, old.body);
+        INSERT INTO message_fts(rowid, body) VALUES (new.id, new.body); END;",
 ];
+
+/// One message found by [`Store::search_messages`].
+#[derive(Clone, Debug)]
+pub struct MessageHit {
+    pub seq: usize,
+    pub role: String,
+    pub snippet: String,
+}
+
+/// Limits for [`Store::search_messages`].
+#[derive(Clone, Debug, Default)]
+pub struct MessageQuery<'a> {
+    pub text: &'a str,
+    /// Leave out this session (the one asking).
+    pub except: &'a str,
+    /// Only sessions active on or after this time (Unix seconds).
+    pub after: Option<i64>,
+    /// Only sessions started on or before this time.
+    pub before: Option<i64>,
+    /// How many sessions.
+    pub limit: usize,
+}
+
+/// A message's text as the search index holds it: what was said, the tools called and
+/// the start of what they returned.
+fn index_text(data: &str) -> Option<(String, String)> {
+    let message: crate::providers::Message = serde_json::from_str(data).ok()?;
+    let role = match message.role {
+        crate::providers::Role::User => "user",
+        crate::providers::Role::Assistant => "assistant",
+    };
+    let mut parts = Vec::new();
+    for part in &message.parts {
+        match part {
+            crate::providers::Part::Text { text } if !text.trim().is_empty() => {
+                parts.push(text.trim().to_owned())
+            }
+            crate::providers::Part::ToolUse { name, input, .. } => {
+                parts.push(crate::tools::title(name, input))
+            }
+            crate::providers::Part::ToolResult { content, .. } => {
+                let end = crate::tools::floor_char(content, content.len().min(2_000));
+                parts.push(content[..end].to_owned())
+            }
+            _ => {}
+        }
+    }
+    let body = parts.join("\n");
+    (!body.is_empty()).then(|| (role.to_owned(), body))
+}
+
+/// Indexes the messages of sessions saved before the message index existed.
+fn backfill_message_index(connection: &mut Connection) -> anyhow::Result<()> {
+    let tx = connection.transaction()?;
+    {
+        let mut read = tx.prepare("SELECT session, seq, data FROM messages")?;
+        let mut insert = tx.prepare(
+            "INSERT OR REPLACE INTO message_text (session, seq, role, body) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        let rows = read.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for (session, seq, data) in rows.flatten() {
+            if let Some((role, body)) = index_text(&data) {
+                insert.execute(params![session, seq, role, body])?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
 
 /// A session row and the parts of it that changed since the last save.
 pub struct SessionWrite {
@@ -151,6 +243,10 @@ fn migrate(connection: &mut Connection) -> anyhow::Result<()> {
         )?;
         tx.commit()?;
     }
+    // The message index starts with what's already saved.
+    if current < 3 && current > 0 {
+        backfill_message_index(connection)?;
+    }
     Ok(())
 }
 
@@ -188,6 +284,10 @@ impl Store {
                             .and_then(|_| {
                                 connection
                                     .execute("DELETE FROM session_search WHERE session = ?1", [&id])
+                            })
+                            .and_then(|_| {
+                                connection
+                                    .execute("DELETE FROM message_text WHERE session = ?1", [&id])
                             })
                             .map(|_| ())
                             .map_err(Into::into),
@@ -355,46 +455,90 @@ impl Store {
         result.unwrap_or_default()
     }
 
-    /// Full-text matches in `project`'s sessions (subagents' left out), best first, each
-    /// with a snippet of the matching text.
-    pub fn search_snippets(
+    /// Messages in `project`'s sessions (subagents' left out) that contain the query's
+    /// words, grouped by session, best first: up to three hits each. Words match
+    /// anywhere, even inside longer ones; all of them must match, or failing that any.
+    pub fn search_messages(
         &self,
         project: &Path,
-        query: &str,
-        limit: usize,
-    ) -> Vec<(SessionSummary, String)> {
-        let q = any_word_query(query);
-        if q.is_empty() {
+        query: &MessageQuery,
+    ) -> Vec<(SessionSummary, Vec<MessageHit>)> {
+        let words: Vec<String> = query
+            .text
+            .split_whitespace()
+            .map(|w| w.replace('"', ""))
+            .filter(|w| w.chars().count() >= 3)
+            .map(|w| format!("\"{w}\""))
+            .collect();
+        if words.is_empty() {
             return Vec::new();
         }
+        let found = self.message_hits(project, &words.join(" AND "), query);
+        if !found.is_empty() || words.len() == 1 {
+            return found;
+        }
+        self.message_hits(project, &words.join(" OR "), query)
+    }
+
+    fn message_hits(
+        &self,
+        project: &Path,
+        fts: &str,
+        query: &MessageQuery,
+    ) -> Vec<(SessionSummary, Vec<MessageHit>)> {
         let connection = self.reader.lock().unwrap();
         let project = project.display().to_string();
         let like = format!("{}%", project.replace('%', "\\%").replace('_', "\\_"));
-        let result: rusqlite::Result<Vec<(SessionSummary, String)>> = connection
+        let rows: rusqlite::Result<Vec<(SessionSummary, MessageHit)>> = connection
             .prepare(
-                "SELECT s.id, s.title, s.cwd, s.updated, s.pinned,
-                        snippet(session_search, 2, '>>', '<<', ' … ', 40)
-                 FROM session_search f JOIN sessions s ON s.id = f.session
-                 WHERE session_search MATCH ?3 AND (s.project = ?1 OR s.cwd LIKE ?2 ESCAPE '\\')
-                   AND s.id NOT LIKE 'sub-%'
-                 ORDER BY rank LIMIT ?4",
+                "SELECT s.id, s.title, s.cwd, s.updated, s.pinned, t.seq, t.role,
+                        snippet(message_fts, 0, '>>', '<<', ' … ', 24)
+                 FROM message_fts f JOIN message_text t ON t.id = f.rowid
+                 JOIN sessions s ON s.id = t.session
+                 WHERE message_fts MATCH ?3 AND (s.project = ?1 OR s.cwd LIKE ?2 ESCAPE '\\')
+                   AND s.id NOT LIKE 'sub-%' AND s.id != ?4
+                   AND s.updated >= ?5 AND s.created <= ?6
+                 ORDER BY rank LIMIT 300",
             )
             .and_then(|mut s| {
-                s.query_map(params![project, like, q, limit as i64], |r| {
-                    Ok((
-                        SessionSummary {
-                            id: r.get(0)?,
-                            title: r.get(1)?,
-                            cwd: PathBuf::from(r.get::<_, String>(2)?),
-                            updated: r.get(3)?,
-                            pinned: r.get::<_, i64>(4)? != 0,
-                        },
-                        r.get(5)?,
-                    ))
-                })?
+                s.query_map(
+                    params![
+                        project,
+                        like,
+                        fts,
+                        query.except,
+                        query.after.unwrap_or(i64::MIN),
+                        query.before.unwrap_or(i64::MAX)
+                    ],
+                    |r| {
+                        Ok((
+                            SessionSummary {
+                                id: r.get(0)?,
+                                title: r.get(1)?,
+                                cwd: PathBuf::from(r.get::<_, String>(2)?),
+                                updated: r.get(3)?,
+                                pinned: r.get::<_, i64>(4)? != 0,
+                            },
+                            MessageHit {
+                                seq: r.get::<_, i64>(5)? as usize,
+                                role: r.get(6)?,
+                                snippet: r.get(7)?,
+                            },
+                        ))
+                    },
+                )?
                 .collect()
             });
-        result.unwrap_or_default()
+        let mut out: Vec<(SessionSummary, Vec<MessageHit>)> = Vec::new();
+        for (session, hit) in rows.unwrap_or_default() {
+            match out.iter().position(|(s, _)| s.id == session.id) {
+                Some(i) if out[i].1.len() < 3 => out[i].1.push(hit),
+                Some(_) => {}
+                None if out.len() < query.limit.max(1) => out.push((session, vec![hit])),
+                None => {}
+            }
+        }
+        out
     }
 
     /// Imports JSON sessions, state.json and prompt-history.json from older versions.
@@ -459,16 +603,6 @@ fn fts_query(query: &str) -> String {
         .join(" ")
 }
 
-/// Like [`fts_query`], but any word may match (ranking puts sessions with more first).
-fn any_word_query(query: &str) -> String {
-    query
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|w| w.len() > 2)
-        .map(|word| format!("\"{}\"*", word.to_lowercase()))
-        .collect::<Vec<_>>()
-        .join(" OR ")
-}
-
 fn save(connection: &mut Connection, write: &SessionWrite) -> anyhow::Result<()> {
     let tx = connection.transaction()?;
     tx.execute(
@@ -490,6 +624,26 @@ fn save(connection: &mut Connection, write: &SessionWrite) -> anyhow::Result<()>
         )?;
         for (i, data) in write.messages.iter().enumerate() {
             insert.execute(params![write.id, (write.messages_from + i) as i64, data])?;
+        }
+    }
+    // The message index: rewritten from the first changed message on.
+    tx.execute(
+        "DELETE FROM message_text WHERE session = ?1 AND seq >= ?2",
+        params![write.id, write.messages_from as i64],
+    )?;
+    {
+        let mut insert = tx.prepare(
+            "INSERT INTO message_text (session, seq, role, body) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for (i, data) in write.messages.iter().enumerate() {
+            if let Some((role, body)) = index_text(data) {
+                insert.execute(params![
+                    write.id,
+                    (write.messages_from + i) as i64,
+                    role,
+                    body
+                ])?;
+            }
         }
     }
     // Compaction can shorten the history.
@@ -661,6 +815,122 @@ mod tests {
         store.set_pinned(&old.id, false);
         assert!(titles(&store).iter().all(|(_, pinned)| !pinned));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn message_search_finds_parts_of_words_by_session() {
+        let dir = temp_dir();
+        let store = Store::open(&dir.join("crack.db")).unwrap();
+        let project = dir.join("project");
+        let say = |texts: &[&str], updated: i64| {
+            let mut session = Session::new(&project);
+            session.messages = texts.iter().map(|t| Message::user_text(*t)).collect();
+            session.updated = updated;
+            session.created = updated;
+            session.save_to(&store);
+            session
+        };
+        let old = say(
+            &["deploying with flyctl failed", "the migration was slow"],
+            1_000,
+        );
+        let new = say(
+            &["the flaky migration test", "ok", "fixed the migrations"],
+            2_000,
+        );
+        let mut sub = Session::new(&project);
+        sub.id = format!("sub-{}", sub.id);
+        sub.messages = vec![Message::user_text("migration in a subagent")];
+        sub.save_to(&store);
+        assert!(store.flush().is_empty());
+
+        let search = |text: &str, except: &str, after: Option<i64>| {
+            store.search_messages(
+                &project,
+                &MessageQuery {
+                    text,
+                    except,
+                    after,
+                    before: None,
+                    limit: 5,
+                },
+            )
+        };
+        // Part of a word, every session that has it, subagents left out.
+        let found = search("igrat", "", None);
+        assert_eq!(found.len(), 2);
+        let hits = &found.iter().find(|(s, _)| s.id == new.id).unwrap().1;
+        assert_eq!(
+            hits.iter()
+                .map(|h| h.seq)
+                .collect::<std::collections::BTreeSet<_>>(),
+            [0, 2].into()
+        );
+        assert!(hits[0].snippet.contains(">>"));
+        // All words when some message has them all, else any.
+        let all = search("flaky migration", "", None);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].1[0].seq, 0);
+        assert_eq!(search("flyctl flaky", "", None).len(), 2);
+        // The asking session and older ones can be left out.
+        assert!(search("flyctl", &old.id, None).is_empty());
+        assert!(search("flyctl", "", Some(1_500)).is_empty());
+        assert!(search("no", "", None).is_empty(), "too short for the index");
+
+        // A shorter history (compaction) drops what's gone; deleting drops the rest.
+        let mut new = new;
+        new.messages.truncate(1);
+        new.save_to(&store);
+        assert!(store.flush().is_empty());
+        let hits = &search("migrations", "", None);
+        assert!(hits.iter().all(|(s, _)| s.id != new.id));
+        store.delete_session(&old.id);
+        assert!(store.flush().is_empty());
+        assert!(search("flyctl", "", None).is_empty());
+    }
+
+    #[test]
+    fn upgrading_indexes_messages_saved_before() {
+        let dir = temp_dir();
+        let path = dir.join("crack.db");
+        {
+            // A database from before the message index.
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL)")
+                .unwrap();
+            for (i, sql) in MIGRATIONS[..2].iter().enumerate() {
+                db.execute_batch(sql).unwrap();
+                db.execute(
+                    "INSERT INTO schema_version (version) VALUES (?1)",
+                    [i as i64 + 1],
+                )
+                .unwrap();
+            }
+            let project = dir.join("project").display().to_string();
+            db.execute(
+                "INSERT INTO sessions (id, project, cwd, title, created, updated) VALUES ('s1', ?1, ?1, 't', 1, 1)",
+                [&project],
+            )
+            .unwrap();
+            let message =
+                serde_json::to_string(&Message::user_text("remember the zebrafish")).unwrap();
+            db.execute(
+                "INSERT INTO messages (session, seq, data) VALUES ('s1', 0, ?1)",
+                [message],
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let found = store.search_messages(
+            &dir.join("project"),
+            &MessageQuery {
+                text: "zebra",
+                limit: 5,
+                ..Default::default()
+            },
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1[0].seq, 0);
     }
 
     #[test]

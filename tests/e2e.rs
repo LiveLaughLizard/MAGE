@@ -439,7 +439,7 @@ fn the_learning_review_saves_skills_and_memories_with_the_same_prefix() {
     let prompt = format!("{}\nreview: {review}", steps(json!([["list", {}]])));
     let events = env.run(&prompt, &["--learn"]);
 
-    // The skill exists and the notice says what was learned, after the turn was done.
+    // The skill exists and the notice says what was learned.
     let path = env.project.join(".crack/skills/list-files/SKILL.md");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), skill);
     let done = events
@@ -455,7 +455,9 @@ fn the_learning_review_saves_skills_and_memories_with_the_same_prefix() {
                 })
         })
         .unwrap_or_else(|| panic!("no learning notice in {events:#?}"));
-    assert!(notice > done);
+    // `done` stays the last line, after the review.
+    assert!(notice < done);
+    assert_eq!(done, events.len() - 1);
 
     let requests: Vec<Value> = env
         .requests()
@@ -476,4 +478,26 @@ fn the_learning_review_saves_skills_and_memories_with_the_same_prefix() {
     assert!(last.contains("doesn't delete skills"), "{last}");
     assert!(!last.contains("escaped\\n"), "bash ran in the review");
     assert!(path.is_file(), "the review deleted a skill");
+}
+
+#[test]
+fn review_counters_carry_over_to_the_next_run() {
+    let env = Env::new("learn-counters");
+    // Each run below makes two model requests (a tool call, then the answer).
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        "learning_memory_turns = 99\nlearning_skill_steps = 3\n",
+    )
+    .unwrap();
+    let reviews = |env: &Env| {
+        env.requests()
+            .iter()
+            .filter(|r| r.contains("<learning_review>"))
+            .count()
+    };
+    env.run(&steps(json!([["list", {}]])), &["--learn"]);
+    assert_eq!(reviews(&env), 0, "two requests: not due yet");
+    // A new process continuing the session: the count goes on from two.
+    env.run(&steps(json!([["list", {}]])), &["--learn", "-s", "last"]);
+    assert_eq!(reviews(&env), 1, "the counter started again from zero");
 }

@@ -120,6 +120,7 @@ impl Workspace {
             model: model_ref,
             instructions: &self.instructions,
             skills: &self.skills,
+            memory: self.config.memory.unwrap_or(true),
         }
         .render();
         let model_ref = model_ref.to_owned();
@@ -239,6 +240,8 @@ impl Workspace {
         }
         let skill = self.skill(name)?;
         let body = skill.load().ok()?;
+        // Run by hand counts as used, so it isn't archived as forgotten.
+        crate::learn::skill_used(&skill.path, &skill.name);
         let request = if args.trim().is_empty() {
             "Follow the skill's instructions.".to_owned()
         } else {

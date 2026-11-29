@@ -16,6 +16,7 @@ mod desktop;
 mod doctor;
 mod export;
 mod git;
+mod guard;
 mod headless;
 mod highlight;
 mod hooks;

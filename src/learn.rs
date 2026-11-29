@@ -50,10 +50,36 @@ pub struct Due {
     pub skills: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Counters {
     turns_since_memory: u32,
     steps_since_skill: u32,
+}
+
+/// This session's counters, read from the database the first time (so they carry on
+/// after a restart).
+fn counters<'a>(state: &'a mut State, session: &str) -> &'a mut Counters {
+    state.counters.entry(session.to_owned()).or_insert_with(|| {
+        if cfg!(test) {
+            return Counters::default();
+        }
+        crate::store::get()
+            .kv(&format!("learn:counters:{session}"))
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default()
+    })
+}
+
+/// Saves this session's counters (the write happens off this thread).
+fn save_counters(state: &State, session: &str) {
+    if cfg!(test) {
+        return;
+    }
+    if let Some(c) = state.counters.get(session)
+        && let Ok(json) = serde_json::to_string(c)
+    {
+        crate::store::get().set_kv(&format!("learn:counters:{session}"), json);
+    }
 }
 
 struct State {
@@ -81,11 +107,9 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 /// A user turn starts: stop this session's review, if one is running, and count it.
 pub fn begin_turn(session: &str) {
     stop(session);
-    state()
-        .counters
-        .entry(session.to_owned())
-        .or_default()
-        .turns_since_memory += 1;
+    let mut state = state();
+    counters(&mut state, session).turns_since_memory += 1;
+    save_counters(&state, session);
 }
 
 /// Stops this session's review, if one is running.
@@ -97,30 +121,28 @@ pub fn stop(session: &str) {
 
 /// The model made a request in the main agent's turn.
 pub fn note_step(session: &str) {
-    state()
-        .counters
-        .entry(session.to_owned())
-        .or_default()
-        .steps_since_skill += 1;
+    let mut state = state();
+    counters(&mut state, session).steps_since_skill += 1;
+    save_counters(&state, session);
 }
 
 /// The model saved, changed or forgot a memory itself.
 pub fn wrote_memory(session: &str) {
-    if let Some(c) = state().counters.get_mut(session) {
-        c.turns_since_memory = 0;
-    }
+    let mut state = state();
+    counters(&mut state, session).turns_since_memory = 0;
+    save_counters(&state, session);
 }
 
 fn wrote_skill(session: &str) {
-    if let Some(c) = state().counters.get_mut(session) {
-        c.steps_since_skill = 0;
-    }
+    let mut state = state();
+    counters(&mut state, session).steps_since_skill = 0;
+    save_counters(&state, session);
 }
 
 /// Which reviews are due now; the counters of those that are start again.
 fn take_due(session: &str, settings: &Settings, memory: bool) -> Due {
     let mut state = state();
-    let c = state.counters.entry(session.to_owned()).or_default();
+    let c = counters(&mut state, session);
     let due = Due {
         memory: memory && c.turns_since_memory >= settings.memory_turns,
         skills: c.steps_since_skill >= settings.skill_steps,
@@ -131,6 +153,7 @@ fn take_due(session: &str, settings: &Settings, memory: bool) -> Due {
     if due.skills {
         c.steps_since_skill = 0;
     }
+    save_counters(&state, session);
     due
 }
 
@@ -331,18 +354,34 @@ fn refusal(name: &str, input: &Value, allowed: &[&str], seen: &HashSet<String>) 
         ));
     }
     if name == "skill_manage" {
-        let action = input["action"].as_str().unwrap_or_default();
-        let skill = input["name"].as_str().unwrap_or_default();
-        if action == "delete" {
-            return Some("The review doesn't delete skills.".into());
-        }
-        if matches!(action, "patch" | "write_file") && !seen.contains(skill) {
-            return Some(format!(
-                "Load the skill first (skill {{\"name\": \"{skill}\"}}) and patch what's there."
-            ));
+        // Skills created earlier in the same batch count as seen.
+        let mut seen = seen.clone();
+        for op in operations(input) {
+            let action = op["action"].as_str().unwrap_or_default();
+            let skill = op["name"].as_str().unwrap_or_default();
+            match action {
+                "delete" => return Some("The review doesn't delete skills.".into()),
+                "create" => {
+                    seen.insert(skill.to_owned());
+                }
+                "patch" | "write_file" | "remove_file" if !seen.contains(skill) => {
+                    return Some(format!(
+                        "Load the skill first (skill {{\"name\": \"{skill}\"}}) and change what's there."
+                    ));
+                }
+                _ => {}
+            }
         }
     }
     None
+}
+
+/// A `skill_manage` call's operations: its `operations` list, or the call itself.
+fn operations(input: &Value) -> Vec<&Value> {
+    match input.get("operations").and_then(Value::as_array) {
+        Some(list) if !list.is_empty() => list.iter().collect(),
+        _ => vec![input],
+    }
 }
 
 /// Notes what a successful call changed (and which skills the review has seen).
@@ -373,13 +412,18 @@ fn note_change(
             "saved a memory".to_owned()
         }),
         "skill_manage" => {
-            let change = match input["action"].as_str().unwrap_or_default() {
-                "create" => format!("created the skill {skill}"),
-                _ => format!("improved the skill {skill}"),
-            };
-            seen.insert(skill);
-            if !changes.contains(&change) {
-                changes.push(change);
+            for op in operations(input) {
+                let skill = op["name"].as_str().unwrap_or_default().to_owned();
+                let change = match op["action"].as_str().unwrap_or_default() {
+                    "create" => format!("created the skill {skill}"),
+                    _ => format!("improved the skill {skill}"),
+                };
+                // A skill created and then refined in one go is just created.
+                let created = format!("created the skill {skill}");
+                seen.insert(skill);
+                if !changes.contains(&change) && !changes.contains(&created) {
+                    changes.push(change);
+                }
             }
         }
         _ => {}
@@ -787,6 +831,26 @@ mod tests {
             &mut changes,
         );
         assert_eq!(changes, ["improved the skill deploy", "saved a memory"]);
+        // In a batch: a skill created first may be patched, others must be loaded.
+        let unseen = json!({"operations": [
+            {"action": "create", "name": "fresh", "content": "x"},
+            {"action": "patch", "name": "fresh", "old_string": "a", "new_string": "b"}
+        ]});
+        assert!(refusal("skill_manage", &unseen, &allowed, &HashSet::new()).is_none());
+        let blind = json!({"operations": [
+            {"action": "create", "name": "fresh", "content": "x"},
+            {"action": "remove_file", "name": "other", "file_path": "a.md"}
+        ]});
+        assert!(refusal("skill_manage", &blind, &allowed, &HashSet::new()).is_some());
+        let mut batch_changes = Vec::new();
+        note_change(
+            "skill_manage",
+            &unseen,
+            &ToolMeta::default(),
+            &mut HashSet::new(),
+            &mut batch_changes,
+        );
+        assert_eq!(batch_changes, ["created the skill fresh"]);
     }
 
     #[test]

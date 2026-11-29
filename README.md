@@ -459,12 +459,18 @@ skills that crack writes and improves itself.
 - **Skills from experience.** With the `skill_manage` tool the model creates a skill
   (`.crack/skills/<name>/SKILL.md`, or `~/.config/crack/skills` for one useful anywhere)
   when it works out a workflow that will come up again. It patches a skill it loaded
-  that turned out wrong or missing steps, and adds support files (`references/`,
-  `templates/`, `scripts/`). It changes only the project's and your own skill folders,
-  never a plugin's.
+  that turned out wrong or missing steps (a patch still finds its text when the
+  indentation or spacing differs), and adds or removes support files (`references/`,
+  `templates/`, `scripts/`). Several changes can go in one call that succeeds or fails
+  as a whole. It changes only the project's and your own skill folders, never a
+  plugin's.
+- **Nothing that steers later sessions.** Whatever is saved reaches every session that
+  loads it, so memories and skills that try to override the agent's instructions, keep
+  something from you, pipe downloads into a shell, read credential files, send secrets
+  away, or hide text in invisible characters are refused, like credentials are.
 - **A background review.** After 10 of your turns without a memory saved, or 10 model
-  requests without a skill written, crack looks back over the conversation once the
-  answer is in. The review sends the same system prompt and tools as the turn, so the
+  requests without a skill written (counted per session, across restarts), crack looks
+  back over the conversation once the answer is in. The review sends the same system prompt and tools as the turn, so the
   prompt cache covers the replay. It may only save memories and create or patch skills
   (it has to load a skill before patching it, and it never deletes one). Your next
   message stops it. What it changed shows as one line in the transcript, and its cost
@@ -472,11 +478,12 @@ skills that crack writes and improves itself.
 - **Review what it learned.** New and changed skills wait in the Memory panel beside
   memories. Enter opens keep, open SKILL.md, open the session it came from, or archive.
 - **`/learn [what to keep]`** asks the model to turn this session into a skill now.
-- **Earlier sessions.** `search_sessions` searches this project's past conversations by
-  full text and reads the messages around a match. It returns the messages themselves,
-  not summaries.
-- **Tidying.** Skills crack created that nobody has used for 30 days move to `.archive`
-  beside them. Discovery skips that folder; move a skill back to restore it.
+- **Earlier sessions.** `search_sessions` finds the messages in this project's past
+  conversations that contain some words (parts of words match too), grouped by session
+  and limited by date if asked, then reads the messages around a match. It returns the
+  messages themselves, not summaries.
+- **Tidying.** Skills crack created that nobody has used for 30 days (loaded by the
+  model or run as `/name`) move to `.archive` beside them. Discovery skips that folder; move a skill back to restore it.
 
 ```toml
 learning = true              # the background review (default true)
@@ -486,7 +493,8 @@ skill_archive_days = 30      # 0 keeps learned skills forever
 ```
 
 Headless runs (`crack run`) skip the review unless you pass `--learn`. Then the run
-waits for it before exiting.
+waits for it before exiting, and with `--format json` the `done` line comes last, its
+cost including the review's.
 
 ## Code intelligence
 

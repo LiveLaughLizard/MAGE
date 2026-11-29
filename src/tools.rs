@@ -668,7 +668,7 @@ pub(crate) fn truncate_middle(text: &str, max: usize) -> String {
     )
 }
 
-fn floor_char(text: &str, mut index: usize) -> usize {
+pub(crate) fn floor_char(text: &str, mut index: usize) -> usize {
     while index > 0 && !text.is_char_boundary(index) {
         index -= 1;
     }
@@ -1419,6 +1419,10 @@ fn memory_tool(name: &str, input: &Value, ctx: &ToolContext) -> anyhow::Result<T
                 anyhow::bail!(
                     "that looks like a secret; memories aren't the place for credentials"
                 );
+            }
+            // Memories reach every later session: no text that steers or deceives it.
+            if let Some(why) = crate::guard::threat(text) {
+                anyhow::bail!("refused: {why}");
             }
             let kind = str_arg(input, "kind").unwrap_or("project");
             let global = input

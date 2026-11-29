@@ -139,6 +139,8 @@ pub struct SystemPrompt<'a> {
     pub model: &'a str,
     pub instructions: &'a [Instruction],
     pub skills: &'a [Skill],
+    /// Memory tools are offered (`remember`, `recall`, `forget`).
+    pub memory: bool,
 }
 
 /// How crack gets better at a project over time.
@@ -148,6 +150,13 @@ project works, decisions, gotchas) go in memories with `remember`. Procedures go
 work out a non-trivial workflow that will come up again, record it with `skill_manage`, and when a \
 skill you loaded was wrong or missing steps, patch it before you finish. `search_sessions` finds how \
 something was done in earlier sessions.\n";
+
+/// The same, when memory is off.
+const LEARNING_PROMPT_NO_MEMORY: &str = "\n# Learning\n\
+You keep the procedures you learn for later sessions as skills: when you work out a non-trivial \
+workflow that will come up again, record it with `skill_manage`, and when a skill you loaded was \
+wrong or missing steps, patch it before you finish. `search_sessions` finds how something was done \
+in earlier sessions.\n";
 
 impl SystemPrompt<'_> {
     pub fn render(&self) -> String {
@@ -191,7 +200,11 @@ impl SystemPrompt<'_> {
             out.push_str("</available_skills>\n");
         }
 
-        out.push_str(LEARNING_PROMPT);
+        out.push_str(if self.memory {
+            LEARNING_PROMPT
+        } else {
+            LEARNING_PROMPT_NO_MEMORY
+        });
 
         for instruction in self.instructions {
             out.push_str(&format!(
