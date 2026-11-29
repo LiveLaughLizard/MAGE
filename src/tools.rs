@@ -74,6 +74,8 @@ pub struct ToolContext {
     pub memory: bool,
     /// The tools run for the background learning review, not the user's turn.
     pub review: bool,
+    /// Formatting files after changes.
+    pub format: Arc<crate::format::Settings>,
     /// Use language servers: diagnostics after edits, and the LSP tools.
     pub lsp: bool,
     /// How long to wait for a language server's diagnostics after an edit.
@@ -526,6 +528,25 @@ pub fn answers_text(input: &Value, picks: &[Vec<usize>], typed: &str) -> String 
     out.trim_end().to_owned()
 }
 
+/// The files an `edit`, `write` or `apply_patch` call changes (those left in place).
+fn changed_files(name: &str, input: &Value, cwd: &Path) -> Vec<PathBuf> {
+    match name {
+        "apply_patch" => match input.get("__writes").and_then(Value::as_array) {
+            Some(writes) => writes
+                .iter()
+                .filter(|w| w["delete"] != Value::Bool(true))
+                .filter_map(|w| w["path"].as_str())
+                .map(|p| resolve(cwd, p))
+                .collect(),
+            None => crate::patch::plan_paths(str_arg(input, "patch").unwrap_or_default(), cwd),
+        },
+        _ => str_arg(input, "path")
+            .map(|p| resolve(cwd, p))
+            .into_iter()
+            .collect(),
+    }
+}
+
 /// Whether the model edits with `apply_patch` (GPT-5, Codex) rather than `edit`.
 pub fn uses_patch(model: &str) -> bool {
     crate::providers::family::of(model) == crate::providers::family::Family::OpenAiReasoning
@@ -655,6 +676,19 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
         "bash" | "write" | "edit" | "apply_patch" => {
             let tracker = ctx.checkpoint.clone();
             let _ = tokio::task::spawn_blocking(move || tracker.before_change()).await;
+            // The files the call will change, as they are now (`None`: new), so the
+            // formatter knows whether the project keeps them formatted.
+            let before: Vec<(PathBuf, Option<String>)> = if name == "bash" {
+                Vec::new()
+            } else {
+                changed_files(name, input, &ctx.cwd)
+                    .into_iter()
+                    .map(|p| {
+                        let text = std::fs::read_to_string(&p).ok();
+                        (p, text)
+                    })
+                    .collect()
+            };
             let result = match name {
                 "bash" => bash(input, ctx).await,
                 "write" => write(input, ctx).await,
@@ -663,31 +697,28 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
             };
             // After an edit, the language server's errors for that file go to the model.
             match result {
-                Ok(mut output) if name != "bash" && !output.is_error && ctx.lsp => {
-                    // The files the call changed (a patch can change several).
-                    let changed: Vec<PathBuf> = if name == "apply_patch" {
-                        match input.get("__writes").and_then(Value::as_array) {
-                            Some(writes) => writes
-                                .iter()
-                                .filter(|w| w["delete"] != Value::Bool(true))
-                                .filter_map(|w| w["path"].as_str())
-                                .map(|p| resolve(&ctx.cwd, p))
-                                .collect(),
-                            None => crate::patch::plan_paths(
-                                str_arg(input, "patch").unwrap_or_default(),
-                                &ctx.cwd,
-                            ),
-                        }
-                    } else {
-                        str_arg(input, "path")
-                            .map(|p| resolve(&ctx.cwd, p))
-                            .into_iter()
-                            .collect()
-                    };
-                    let hub = crate::lsp::Hub::for_project(&ctx.cwd, ctx.sandbox.clone());
-                    for path in changed.into_iter().filter(|p| p.is_file()) {
-                        if let Some(report) = hub.diagnostics_after_edit(&path, ctx.lsp_wait).await
+                Ok(mut output) if name != "bash" && !output.is_error => {
+                    let root = crate::context::project_root(&ctx.cwd);
+                    for (path, text) in &before {
+                        if path.is_file()
+                            && let Some(note) = crate::format::after_change(
+                                path,
+                                text.as_deref(),
+                                &root,
+                                &ctx.format,
+                                ctx.sandbox.as_ref(),
+                            )
+                            .await
                         {
+                            output.content.push_str(&format!("\n\n{note}"));
+                        }
+                    }
+                    if !ctx.lsp {
+                        return output;
+                    }
+                    let hub = crate::lsp::Hub::for_project(&ctx.cwd, ctx.sandbox.clone());
+                    for path in before.iter().map(|(p, _)| p).filter(|p| p.is_file()) {
+                        if let Some(report) = hub.diagnostics_after_edit(path, ctx.lsp_wait).await {
                             output.content.push_str(&format!("\n\n{report}"));
                         }
                     }
@@ -1753,6 +1784,7 @@ pub(crate) mod tests {
             session_id: String::new(),
             memory: false,
             review: false,
+            format: Default::default(),
             lsp_wait: Duration::from_secs(3),
             web: Default::default(),
             trim_output: true,

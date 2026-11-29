@@ -690,3 +690,38 @@ fn review_runs_read_only() {
     );
     assert!(first.to_string().contains("Review commit HEAD"));
 }
+
+#[test]
+fn edits_are_formatted_with_the_projects_formatter() {
+    if Command::new("rustfmt").arg("--version").output().is_err() {
+        return;
+    }
+    let env = Env::new("format");
+    std::fs::create_dir_all(env.project.join("src")).unwrap();
+    std::fs::write(
+        env.project.join("Cargo.toml"),
+        "[package]\nname = \"x\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.project.join("src/lib.rs"),
+        "fn a() -> u32 {\n    1\n}\n",
+    )
+    .unwrap();
+    let events = env.run(
+        &steps(json!([["edit", {"path": "src/lib.rs", "old_string": "    1\n", "new_string": "  2   +   3\n"}]])),
+        &[],
+    );
+    let result = events.iter().find(|e| e["type"] == "tool_result").unwrap();
+    assert!(
+        result["output"]
+            .as_str()
+            .unwrap()
+            .contains("rustfmt reformatted"),
+        "{result:#}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(env.project.join("src/lib.rs")).unwrap(),
+        "fn a() -> u32 {\n    2 + 3\n}\n"
+    );
+}

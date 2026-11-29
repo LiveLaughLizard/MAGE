@@ -392,6 +392,23 @@ warning and failure stays with a few lines of context, plus the summary at the e
 full output is saved and the note says where, so the model can read it if it needs to.
 Turn it off with `trim_output = false`.
 
+## Formatting
+
+After the model edits, writes or patches a file, crack runs the formatter the project
+already uses: rustfmt (with the crate's edition), gofmt, prettier or biome (when the
+project configures them), ruff or black (when `pyproject.toml` does), clang-format
+(with a `.clang-format`), or shfmt. A file is formatted only if it was formatted before
+the change, or is new, so a project that doesn't format a file never gets a whole-file
+rewrite in a one-line edit. The model is told when its change was reformatted.
+Formatters run in the sandbox with a short timeout; one that fails leaves the file as
+written. Turn it off, or set your own commands by file extension:
+
+```toml
+formatter = false
+# or
+formatter = { rs = "cargo fmt -- {file}", py = "ruff format {file}" }
+```
+
 ## Model tuning
 
 crack adjusts to the model on the other end, read from its name (`openrouter/moonshotai/kimi-k2`

@@ -84,6 +84,9 @@ pub struct Config {
     pub skill_archive_days: Option<u64>,
     /// Have a model name each new session after its first request (default true).
     pub auto_title: Option<bool>,
+    /// Format files after the model changes them, with the project's formatter:
+    /// `true` (default), `false`, or commands by extension (`{ rs = "cargo fmt -- {file}" }`).
+    pub formatter: Option<toml::Value>,
     /// Use language servers when installed (default true).
     pub lsp: Option<bool>,
     /// How long to wait for diagnostics after an edit, in milliseconds (default 3000).
@@ -312,6 +315,9 @@ impl Config {
         }
         if layer.auto_title.is_some() {
             self.auto_title = layer.auto_title;
+        }
+        if layer.formatter.is_some() {
+            self.formatter = layer.formatter;
         }
         if layer.lsp.is_some() {
             self.lsp = layer.lsp;

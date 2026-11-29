@@ -58,6 +58,10 @@ and how it feels to use.
   default branch is `master` or only on the remote. `/review` of uncommitted changes
   was checked on GLM.
 
+- [ ] **Formatters other than rustfmt** (gofmt, prettier, biome, ruff, black,
+  clang-format, shfmt): each in a project that uses it. Only rustfmt is exercised in
+  tests. Also a project-local `node_modules/.bin/prettier` inside the sandbox.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

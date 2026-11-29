@@ -15,6 +15,7 @@ mod delegate;
 mod desktop;
 mod doctor;
 mod export;
+mod format;
 mod fuzzy;
 mod git;
 mod guard;
