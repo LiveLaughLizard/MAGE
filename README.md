@@ -446,6 +446,21 @@ formatter = false
 formatter = { rs = "cargo fmt -- {file}", py = "ruff format {file}" }
 ```
 
+## Moving sessions
+
+```
+crack export last json backup.json     # a full copy (nothing redacted)
+crack import backup.json               # into this project, as a new session
+crack import claude-code               # this project's newest Claude Code log
+crack import codex                     # this project's newest Codex log
+crack import ~/.claude/projects/…/<id>.jsonl
+crack move last ../other-project       # list and resume it there from now on
+```
+
+In the window: `/export json`, `/import <file|claude-code|codex>` (opens it) and
+`/move <dir>`. Imported tool calls show with their results; reasoning shows but isn't
+sent back, since signatures don't carry over.
+
 ## Prompt conveniences
 
 - `!command` runs a shell command right away (sandboxed, no approval: you typed it)

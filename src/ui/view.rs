@@ -471,14 +471,6 @@ impl CrackView {
         if let Some(prompt) = prompt {
             view.submit_text(prompt, window, cx);
         }
-        // TEMP-DEBUG
-        if let Ok(text) = std::env::var("CRACK_DEBUG_SUBMIT") {
-            cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(4)).await;
-                let _ = this.update_in(cx, |view, window, cx| view.submit_text(text, window, cx));
-            })
-            .detach();
-        }
         view
     }
 

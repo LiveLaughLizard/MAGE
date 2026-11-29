@@ -270,7 +270,7 @@ impl Builder {
             id,
             name: name.to_owned(),
             meta: ToolMeta {
-                title: crate::tools::title(name, &input),
+                title: imported_title(name, &input),
                 ..Default::default()
             },
             input,
@@ -385,6 +385,32 @@ impl Builder {
             ),
         });
         Ok(session)
+    }
+}
+
+/// A tool row's title. Other agents' tools crack doesn't know get their first short
+/// argument (a path, a command) after the name.
+fn imported_title(name: &str, input: &Value) -> String {
+    let title = crate::tools::title(name, input);
+    if title != name {
+        return title;
+    }
+    let first = input.as_object().and_then(|o| {
+        o.values().find_map(|v| match v {
+            Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+            Value::Array(a) => {
+                let words: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+                (!words.is_empty()).then(|| words.join(" "))
+            }
+            _ => None,
+        })
+    });
+    match first {
+        Some(arg) => {
+            let arg: String = arg.lines().next().unwrap_or("").chars().take(80).collect();
+            format!("{name} {arg}")
+        }
+        None => title,
     }
 }
 
@@ -510,7 +536,7 @@ mod tests {
             ]
         );
         assert!(session.entries.iter().any(
-            |e| matches!(e, Entry::Tool { state: ToolState::Error, name, .. } if name == "Bash")
+            |e| matches!(e, Entry::Tool { state: ToolState::Error, name, meta, .. } if name == "Bash" && meta.title == "Bash cargo build")
         ));
         assert!(
             matches!(session.entries.last(), Some(Entry::Notice { text }) if text.contains("/work/app"))

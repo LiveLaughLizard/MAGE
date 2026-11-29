@@ -90,6 +90,11 @@ and how it feels to use.
   editor script.
 - [ ] **keybindings.toml on macOS** (cmd- keys). Checked on Linux: a rebind and an unbind.
 
+- [ ] **Importing real Codex logs** (only synthetic ones checked), and real Claude Code
+  logs continued on a live model. Checked: a real Claude Code log imported, exported
+  as JSON, re-imported and moved; a synthetic one continued on GLM; `/import` in the
+  window.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read
