@@ -347,6 +347,8 @@ pub struct CrackView {
     file_cache: Option<(Instant, std::sync::Arc<Vec<String>>)>,
     /// The setting whose choices are open.
     pub(super) settings_target: Option<String>,
+    /// The Settings page, while it's open.
+    pub(super) settings_page: Option<super::settings_page::Page>,
     /// Images to send with the next message.
     pub(super) attachments: Vec<super::attach::Attachment>,
     recent_models: Vec<String>,
@@ -473,6 +475,7 @@ impl CrackView {
             file_cache: None,
             attachments: Vec::new(),
             settings_target: None,
+            settings_page: None,
             recent_models,
             discovering: false,
             window_title: String::new(),
@@ -1115,7 +1118,7 @@ impl CrackView {
             Some("export") => self.export_session(args, cx),
             Some("import") => self.import_session(args, window, cx),
             Some("move") => self.move_session(args, cx),
-            Some("settings") => self.open_picker(PickerKind::Settings, window, cx),
+            Some("settings") => self.open_settings_page(window, cx),
             Some("usage") => {
                 let project = crate::memory::project_key(&self.ws.cwd);
                 let report = crate::usage::report(30, Some(&project));
@@ -2025,7 +2028,11 @@ impl CrackView {
     }
 
     pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
-        if self.stop_speaking() || self.stats.take().is_some() || self.diff_view.take().is_some() {
+        if self.stop_speaking()
+            || self.settings_page.take().is_some()
+            || self.stats.take().is_some()
+            || self.diff_view.take().is_some()
+        {
             cx.notify();
             return;
         }
@@ -2425,7 +2432,7 @@ impl CrackView {
         }
     }
 
-    fn effort_items(&self) -> Vec<PickerItem> {
+    pub(super) fn effort_items(&self) -> Vec<PickerItem> {
         let descriptions = [
             "Medium if the model has it, otherwise the provider's default",
             "Least thinking (OpenAI-style models)",

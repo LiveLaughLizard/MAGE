@@ -13,6 +13,7 @@ mod picker;
 mod providers;
 pub mod render;
 mod settings;
+mod settings_page;
 mod stats;
 mod terminal;
 mod theme;

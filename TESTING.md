@@ -221,6 +221,12 @@ and how it feels to use.
   on macOS; if it's busy there too, blink the caret on a timer and look into the hover
   flipping.
 
+- [ ] **The Settings page by mouse**: click each section, every switch, choice and
+  list (and that the change shows at once and is kept after a restart), type in the
+  search, "Open config file", and close by esc, the Close link and a click outside.
+  Each section, an open list and a search are checked by screenshot; the clicking
+  isn't.
+
 ## Platforms (needs the hardware)
 
 - [ ] **macOS**: CI builds only. The Seatbelt sandbox, the window, and the release

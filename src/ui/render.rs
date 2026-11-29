@@ -1785,9 +1785,11 @@ impl Render for CrackView {
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
             .on_action(cx.listener(|this, _: &ShowDiff, _, cx| this.show_session_diff(cx)))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                this.open_picker(PickerKind::Settings, window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| {
+                    this.open_settings_page(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &CopyLast, _, cx| this.copy_last(cx)))
             .on_action(cx.listener(|this, _: &Listen, window, cx| this.listen(window, cx)))
             .on_action(cx.listener(|this, _: &super::OpenEditor, _, cx| this.open_editor(cx)))
@@ -1868,6 +1870,9 @@ impl Render for CrackView {
         }
         if let Some(stats) = &self.stats {
             root = root.child(self.render_stats(stats, window, cx));
+        }
+        if self.settings_page.is_some() {
+            root = root.child(self.render_settings_page(window, cx));
         }
 
         if let Some((dialog, _)) = &self.providers {

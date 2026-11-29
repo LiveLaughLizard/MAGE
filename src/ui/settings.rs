@@ -1,6 +1,8 @@
-//! Settings (`/settings`): theme, font, default effort, mode and permissions, by mouse
-//! or keyboard. Choices apply at once; theme and font are remembered in crack's state,
-//! permissions are written to the user's own config file.
+//! Settings: theme, font, default effort, mode, permissions and the rest. What each
+//! setting can be and how a choice is applied live here, shared by the Settings page
+//! (`ui/settings_page.rs`, ctrl-, and /settings) and the keyboard list it replaced.
+//! Choices apply at once; theme and font are remembered in crack's state, the rest is
+//! written to the user's own config file.
 
 use gpui::*;
 
@@ -154,8 +156,17 @@ impl CrackView {
     }
 
     pub(super) fn settings_value_items(&self, cx: &App) -> Vec<PickerItem> {
+        match self.settings_target.clone() {
+            Some(key) => self.setting_choices(&key, cx),
+            None => Vec::new(),
+        }
+    }
+
+    /// What setting `key` can be set to, the current one marked.
+    pub(super) fn setting_choices(&self, key: &str, cx: &App) -> Vec<PickerItem> {
         let choice = |id: &str, title: &str, current: bool| item(id, title, String::new(), current);
-        match self.settings_target.as_deref() {
+        match Some(key) {
+            Some("effort") => self.effort_items(),
             Some("theme") => {
                 let current = theme::theme_name();
                 [
@@ -270,19 +281,12 @@ impl CrackView {
         }
     }
 
-    /// Enter on a setting: open its choices (or toggle it).
-    pub(super) fn open_setting(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match id {
-            "effort" => self.open_picker(PickerKind::Effort, window, cx),
-            "sandbox" => {
-                self.toggle_sandbox(false, cx);
-                self.open_picker(PickerKind::Settings, window, cx);
-            }
-            "network" => {
-                self.toggle_sandbox(true, cx);
-                self.open_picker(PickerKind::Settings, window, cx);
-            }
-            key @ ("server_compaction" | "clear_tool_results") => {
+    /// Settings that are flipped rather than chosen from a list.
+    pub(super) fn toggle_setting(&mut self, key: &str, cx: &mut Context<Self>) {
+        match key {
+            "sandbox" => self.toggle_sandbox(false, cx),
+            "network" => self.toggle_sandbox(true, cx),
+            "server_compaction" | "clear_tool_results" => {
                 let config = &mut self.ws.config;
                 let slot = if key == "server_compaction" {
                     &mut config.server_compaction
@@ -295,6 +299,18 @@ impl CrackView {
                     Ok(path) => self.show_toast(format!("Saved to {}", path.display()), false, cx),
                     Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),
                 }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Enter on a setting: open its choices (or toggle it).
+    pub(super) fn open_setting(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match id {
+            "effort" => self.open_picker(PickerKind::Effort, window, cx),
+            "sandbox" | "network" | "server_compaction" | "clear_tool_results" => {
+                self.toggle_setting(id, cx);
                 self.open_picker(PickerKind::Settings, window, cx);
             }
             other => {
@@ -313,7 +329,24 @@ impl CrackView {
         let Some(key) = self.settings_target.take() else {
             return;
         };
-        match key.as_str() {
+        self.set_setting(&key, value, window, cx);
+        self.open_picker(PickerKind::Settings, window, cx);
+    }
+
+    /// Sets `key` to `value` (one of its [`setting_choices`](Self::setting_choices)).
+    pub(super) fn set_setting(
+        &mut self,
+        key: &str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match key {
+            "effort" => {
+                if let Some(effort) = crate::providers::Effort::parse(value) {
+                    self.set_effort(effort, cx);
+                }
+            }
             "theme" => {
                 theme::set_theme(value);
                 crate::state::State::update(|s| s.theme = Some(value.to_owned()));
@@ -384,6 +417,7 @@ impl CrackView {
             }
             _ => {}
         }
-        self.open_picker(PickerKind::Settings, window, cx);
+        let _ = window;
+        cx.notify();
     }
 }

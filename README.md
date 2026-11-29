@@ -1113,14 +1113,21 @@ servers off, or `lsp_wait_ms` to change how long crack waits for diagnostics aft
 
 ## Settings
 
-`/settings` (or ctrl-,) changes:
-- **appearance:** theme (dark or light) and font;
-- **agent:** reasoning effort and mode;
-- **permissions:** file edits, shell commands not on the safe list, web fetches, the
-  sandbox and its network.
+The Settings page (ctrl-, , `/settings`, or Settings in the ctrl-p palette) lists
+every setting by section, with what it does and a control to change it: a switch, a
+row of choices, or a list for long ones like fonts and models. The search box at the
+top finds a setting by name; esc closes the page.
 
-Changes apply at once. Theme and font are remembered; permission choices are saved to
-your own `~/.config/crack/config.toml`.
+- **Appearance:** theme, font, and the kanban bar.
+- **Agent:** reasoning effort, mode, the explorer model, and Claude's server-side
+  compaction and clearing of old tool results.
+- **Permissions:** file edits, shell commands not on the safe list, web fetches.
+- **Sandbox:** the sandbox, and whether commands in it can reach the network.
+- **Voice:** reading answers aloud.
+- **Access:** the web UI.
+
+Changes apply at once. Theme and font are remembered; the rest is saved to your own
+`~/.config/crack/config.toml` ("Open config file" on the page opens it).
 
 A theme of your own is a file in `~/.config/crack/themes/<name>.toml`: a base and the
 colors you want different (an unknown name gets the list of colors back). It shows up
