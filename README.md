@@ -392,6 +392,16 @@ warning and failure stays with a few lines of context, plus the summary at the e
 full output is saved and the note says where, so the model can read it if it needs to.
 Turn it off with `trim_output = false`.
 
+## Scripts
+
+The `execute` tool runs a short JavaScript program that calls crack's other tools, so
+the model can do in one step what would take many (search, read every match, count,
+summarize). The program runs in an embedded engine (QuickJS), with a memory limit and
+a five-minute limit, and with no file, network or process access except through
+`tools`. Every call it makes goes through the permission rules like the model's own
+(and asks when they say so); a refused call throws in the script. What it prints and
+returns comes back to the model, with a count of the calls it made.
+
 ## Reading more than text
 
 `read` also reads:

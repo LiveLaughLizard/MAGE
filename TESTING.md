@@ -70,6 +70,9 @@ and how it feels to use.
 - [ ] **`/goal` with a real judge**: the verdicts (done, next instruction, blocked) on a
   real task, in the window. `/loop` over a real interval. Both checked with the mock.
 
+- [ ] **`execute` with a real model**: whether models write useful scripts unprompted,
+  and an approval asked from inside a script (the card should appear mid-script).
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read
@@ -117,5 +120,7 @@ and how it feels to use.
 - 2026-11-28: **Prompt box grows with wrapped text** in an open session, capped at
   three rows with the scroll bar (screenshots in the isolated display).
 - 2026-11-28: **Session title from the model** (GLM): "Rename most_common to mode".
+- 2026-11-28: **`crack run --goal`** (GLM as worker and judge): one turn, judged met
+  with the test run as evidence.
 - 2026-11-28: **`/review`** of uncommitted changes (GLM): read-only tools only, findings
   with `path:line`, most serious first.

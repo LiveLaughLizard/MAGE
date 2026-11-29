@@ -884,6 +884,7 @@ pub(crate) async fn turn_loop(
                     (Some(link), "message_main") => crate::delegate::message_main(link, &p.input),
                     (Some(link), "message_agent") => crate::delegate::message_agent(link, &p.input),
                     (_, "question") => ask_user(config, &p.id, &p.input, events).await,
+                    (_, "execute") => run_script(config, ctx, &p.id, &p.input, events).await,
                     _ if p.repeats >= LOOP_REFUSE => tools::ToolOutput::error(
                         format!(
                             "Not run: this is call {} in a row with exactly the same input, and it \
@@ -1568,6 +1569,104 @@ async fn permit_batch(
             "No one answered the approval prompt in time; don't retry it, work around it or stop.",
         ),
         Err(ApprovalWaitError::Cancelled) => all("The approval was cancelled."),
+    }
+}
+
+/// The `execute` tool: runs the script, answering its tool calls like the model's own
+/// (repaired, checked against the permission rules, then run).
+async fn run_script(
+    config: &TurnConfig,
+    ctx: &ToolContext,
+    id: &str,
+    input: &Value,
+    events: &Events,
+) -> tools::ToolOutput {
+    let title = tools::title("execute", input);
+    let Some(code) = input["code"].as_str().filter(|c| !c.trim().is_empty()) else {
+        return tools::ToolOutput::error("missing code", title);
+    };
+    let specs = turn_specs(config, ctx);
+    let (handle, mut calls) = crate::execute::start(code.to_owned());
+    let mut count = 0;
+    let mut used: std::collections::BTreeMap<String, usize> = Default::default();
+    while let Some(call) = calls.recv().await {
+        count += 1;
+        let (mut name, mut call_input) = (call.name.clone(), call.input.clone());
+        if let Some(fixed) = crate::repair::repair(&name, &call_input, &specs) {
+            name = fixed.name;
+            call_input = fixed.input;
+        }
+        let reply = if count > crate::execute::MAX_CALLS {
+            Err(format!(
+                "a script may make at most {} tool calls",
+                crate::execute::MAX_CALLS
+            ))
+        } else if matches!(
+            name.as_str(),
+            "execute" | "task" | "question" | "message_main" | "message_agent"
+        ) || crate::delegate::TEAM_TOOLS.contains(&name.as_str())
+        {
+            Err(format!("`{name}` isn't available inside a script"))
+        } else if !specs.iter().any(|s| s.name == name) {
+            Err(format!("there's no tool `{name}`"))
+        } else {
+            let inner = format!("{id}-{count}");
+            let _ = events.send(AgentEvent::SubagentStatus {
+                id: id.to_owned(),
+                text: format!("{count} \u{b7} {}", tools::title(&name, &call_input)),
+            });
+            match permit(config, &inner, &name, &call_input, events, None).await {
+                Err(refusal) => Err(refusal.content),
+                Ok(changed) => {
+                    let (name, call_input) = changed.unwrap_or((name.clone(), call_input));
+                    *used.entry(name.clone()).or_default() += 1;
+                    let output = tools::run(&name, &call_input, ctx, config.agent).await;
+                    if output.is_error {
+                        Err(output.content)
+                    } else {
+                        Ok(output.content)
+                    }
+                }
+            }
+        };
+        let _ = call.reply.send(reply);
+    }
+    let result = tokio::task::spawn_blocking(move || handle.join())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| Err("the script's thread failed".into()));
+    let calls = if used.is_empty() {
+        "No tool calls.".to_owned()
+    } else {
+        format!(
+            "Tool calls: {}.",
+            used.iter()
+                .map(|(n, k)| format!("{n} \u{d7}{k}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    match result {
+        Ok(output) => tools::ToolOutput::ok(
+            format!(
+                "{}\n\n{calls}",
+                if output.trim().is_empty() {
+                    "(no output)"
+                } else {
+                    output.trim_end()
+                }
+            ),
+            tools::ToolMeta {
+                kind: tools::DisplayKind::Shell,
+                title,
+                detail: Some(output),
+                link: None,
+            },
+        ),
+        Err(error) => {
+            tools::ToolOutput::error(format!("The script failed: {error}\n\n{calls}"), title)
+        }
     }
 }
 

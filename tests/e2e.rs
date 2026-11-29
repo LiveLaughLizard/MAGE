@@ -789,3 +789,30 @@ fn a_goal_runs_until_the_judge_says_done_or_the_cap() {
             .is_some_and(|t| t.contains("Goal stopped after 10 turns"))
     }));
 }
+
+#[test]
+fn scripts_call_tools_through_the_permission_rules() {
+    let env = Env::new("execute");
+    std::fs::write(env.project.join("a.txt"), "alpha").unwrap();
+    std::fs::write(env.project.join("b.txt"), "beta").unwrap();
+    std::fs::create_dir_all(env.project.join(".crack")).unwrap();
+    std::fs::write(
+        env.project.join(".crack/config.toml"),
+        "[permissions]\ndeny = [\"Bash(rm *)\"]\n",
+    )
+    .unwrap();
+    let code = r#"
+        const names = tools.glob({pattern: "*.txt"}).split("\n").filter(Boolean);
+        const sizes = names.map((n) => tools.read({path: n}).length);
+        try { tools.bash({command: "rm -rf a.txt"}); } catch (e) { print("refused:", e.message.split(":")[0]); }
+        return { files: names.length, sizes };
+    "#;
+    let events = env.run(&steps(json!([["execute", {"code": code}]])), &[]);
+    let result = events.iter().find(|e| e["type"] == "tool_result").unwrap();
+    let output = result["output"].as_str().unwrap();
+    assert_eq!(result["is_error"], false, "{output}");
+    assert!(output.contains("refused: Not allowed"), "{output}");
+    assert!(output.contains("=> {\"files\":2"), "{output}");
+    assert!(output.contains("Tool calls: glob ×1, read ×2."), "{output}");
+    assert!(env.project.join("a.txt").exists(), "the denied command ran");
+}

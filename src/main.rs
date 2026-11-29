@@ -18,6 +18,7 @@ mod delegate;
 mod desktop;
 mod docs;
 mod doctor;
+mod execute;
 mod export;
 mod format;
 mod fuzzy;
@@ -685,9 +686,9 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             // With a permission host, stdin carries its answers, not the prompt.
             let prompt = if host_permissions {
                 prompt_args.join(" ")
-            } else if goal.is_some() {
-                // The goal can stand in for the prompt.
-                headless::gather_prompt(&prompt_args).unwrap_or_default()
+            } else if goal.is_some() && prompt_args.iter().all(|a| a.trim().is_empty()) {
+                // The goal stands in for the prompt; stdin isn't waited on (`-` asks for it).
+                String::new()
             } else {
                 headless::gather_prompt(&prompt_args)?
             };

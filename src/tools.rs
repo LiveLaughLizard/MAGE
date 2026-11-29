@@ -181,6 +181,7 @@ const READ_ONLY: &[&str] = &[
     "skill_manage",
     "search_sessions",
     "question",
+    "execute",
 ];
 
 pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
@@ -358,6 +359,7 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
         all.extend(crate::lsp::specs());
     }
     all.push(question_spec());
+    all.push(crate::execute::spec());
     // Offered to the models trained on it (see `agent::turn_specs`).
     all.push(crate::patch::spec());
     all.push(crate::skills::manage_spec());
@@ -629,6 +631,13 @@ pub fn title(name: &str, input: &Value) -> String {
         "websearch" => format!("Search \"{}\"", arg("query")),
         "read_mcp_resource" => format!("Read {}:{}", arg("server"), arg("uri")),
         "todowrite" => "Todos".into(),
+        "execute" => {
+            let lines = input["code"].as_str().map_or(0, |c| c.lines().count());
+            format!(
+                "Run a script ({lines} line{})",
+                if lines == 1 { "" } else { "s" }
+            )
+        }
         "question" => {
             let n = input["questions"].as_array().map_or(0, Vec::len);
             if n == 1 {
