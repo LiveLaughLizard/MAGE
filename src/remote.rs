@@ -54,7 +54,15 @@ impl ShellConfig {
         workdir: &Path,
         root: &Path,
     ) -> anyhow::Result<Option<Vec<String>>> {
-        let workdir = workdir.display().to_string();
+        // Where `workdir` is inside the project, in `/` form.
+        let inside = posix(workdir.strip_prefix(root).unwrap_or(Path::new("")));
+        let below = |top: &str| {
+            if inside.is_empty() {
+                top.to_owned()
+            } else {
+                format!("{}/{inside}", top.trim_end_matches('/'))
+            }
+        };
         match self.backend() {
             "local" | "" => Ok(None),
             "docker" | "podman" => {
@@ -66,6 +74,14 @@ impl ShellConfig {
                     }
                 });
                 let mut argv = vec![runtime];
+                // The project, mounted where it is here; a Windows path can't be one in a
+                // Linux container, so there it's /workspace.
+                let mounted = if cfg!(windows) {
+                    "/workspace".to_owned()
+                } else {
+                    root.display().to_string()
+                };
+                let workdir = below(&mounted);
                 if let Some(container) = self.container.as_deref().filter(|c| !c.is_empty()) {
                     argv.extend([
                         "exec".into(),
@@ -84,7 +100,7 @@ impl ShellConfig {
                                     "[shell] backend = \"docker\" needs an `image` or a `container`"
                                 )
                             })?;
-                    let mount = format!("{}:{}", root.display(), root.display());
+                    let mount = format!("{}:{mounted}", root.display());
                     argv.extend(
                         [
                             "run", "--rm", "-i", "--init", "-v", &mount, "-w", &workdir, "-e",
@@ -114,13 +130,8 @@ impl ShellConfig {
                     .filter(|h| !h.is_empty())
                     .ok_or_else(|| anyhow::anyhow!("[shell] backend = \"ssh\" needs a `host`"))?;
                 let there = match self.remote_dir.as_deref().filter(|d| !d.is_empty()) {
-                    Some(dir) => {
-                        let inside = Path::new(&workdir)
-                            .strip_prefix(root)
-                            .unwrap_or(Path::new(""));
-                        Path::new(dir).join(inside).display().to_string()
-                    }
-                    None => workdir,
+                    Some(dir) => below(dir),
+                    None => below(&posix(root)),
                 };
                 let remote = format!("cd {} && bash -lc {}", quote(&there), quote(command));
                 Ok(Some(
@@ -178,6 +189,24 @@ impl ShellConfig {
     }
 }
 
+/// `path` with `/` between its parts, as the far side (a container, an SSH host) wants.
+fn posix(path: &Path) -> String {
+    use std::path::Component;
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            // The root becomes the empty part before the first `/`.
+            Component::RootDir => Some(String::new()),
+            Component::CurDir => None,
+            other => Some(other.as_os_str().to_string_lossy().into_owned()),
+        })
+        .collect();
+    match parts.as_slice() {
+        [only] if only.is_empty() => "/".into(),
+        _ => parts.join("/"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,10 +225,16 @@ mod tests {
             .unwrap()
             .unwrap();
         let line = argv.join(" ");
+        // On Windows the project is mounted at /workspace.
+        let there = if cfg!(windows) {
+            "/workspace"
+        } else {
+            "/home/me/app"
+        };
         assert!(
-            line.starts_with(
-                "docker run --rm -i --init -v /home/me/app:/home/me/app -w /home/me/app/crates/a"
-            ),
+            line.starts_with(&format!(
+                "docker run --rm -i --init -v /home/me/app:{there} -w {there}/crates/a"
+            )),
             "{line}"
         );
         assert!(
@@ -214,8 +249,10 @@ mod tests {
         };
         assert_eq!(
             exec.argv("ls", root, root).unwrap().unwrap().join(" "),
-            "docker exec -i -w /home/me/app dev bash -lc ls"
+            format!("docker exec -i -w {there} dev bash -lc ls")
         );
+        assert_eq!(posix(Path::new("/")), "/");
+        assert_eq!(posix(Path::new("a/./b")), "a/b");
 
         let ssh = ShellConfig {
             backend: Some("ssh".into()),
