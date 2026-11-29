@@ -410,7 +410,9 @@ browser_path = "/usr/bin/chromium"          # when it isn't found on its own
 browser_attach = "http://127.0.0.1:9222"    # use one you started with --remote-debugging-port
 ```
 
-Builds without cloud services (air-gapped) have no browser tool.
+Every build has the browser tool. One built without cloud services (air-gapped) opens
+only localhost, private-network and `file://` addresses, so it can test the sites you
+build without ever reaching the internet.
 
 ## Scripts
 
@@ -589,10 +591,10 @@ whatever crack starts (scheduled jobs, web UI turns) runs in it too.
 
 ### Terminal pane
 
-**ctrl-`** opens a terminal at the bottom of the window: your shell, in the project
+**`` ctrl-` ``** opens a terminal at the bottom of the window: your shell, in the project
 directory, with colors, full-screen programs and scrollback (the mouse wheel). While it
 has focus every key goes to the shell (ctrl-c, esc, tab, ctrl-d) except crack's ctrl-x
-chords; ctrl-` again hides it (the shell keeps running) and goes back to the prompt.
+chords; `` ctrl-` `` again hides it (the shell keeps running) and goes back to the prompt.
 
 ### Keybindings
 

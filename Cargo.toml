@@ -81,7 +81,7 @@ autokan = { path = "crates/autokan", optional = true, default-features = false }
 # Scheduled jobs: cron expressions.
 croner = "2"
 # The browser tool: the Chrome DevTools protocol over a local WebSocket.
-tokio-tungstenite = { version = "0.27", optional = true }
+tokio-tungstenite = "0.27"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi", "std"] }
 tracing-appender = "0.2"
@@ -144,7 +144,7 @@ languages = ["lang-rust", "lang-typescript", "lang-javascript", "lang-python", "
 default = ["cloud", "china", "intl", "yolo", "languages", "web-ui", "kanban"]
 # Hosted providers (Anthropic, OpenAI, Gemini, Bedrock, Vertex AI, Azure, OpenRouter, ...)
 # and the webfetch tool.
-cloud = ["dep:tokio-tungstenite"]
+cloud = []
 # Chinese model clouds (Qwen, Kimi, Z.ai / GLM, MiniMax, DeepSeek), and Z.ai's web
 # search.
 china = ["cloud"]

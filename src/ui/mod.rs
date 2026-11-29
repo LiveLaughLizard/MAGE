@@ -357,7 +357,6 @@ pub fn run(
         // for the database writes to land.
         cx.on_app_quit(move |cx| {
             let _ = window.update(cx, |view, _, cx| view.before_quit(cx));
-            #[cfg(feature = "cloud")]
             crate::browser::shut_down();
             for error in crate::store::get().flush() {
                 eprintln!("warning: could not save: {error}");

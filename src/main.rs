@@ -10,7 +10,6 @@ mod agent;
 mod background;
 mod batch;
 mod board;
-#[cfg(feature = "cloud")]
 mod browser;
 mod catalog;
 mod checkpoint;

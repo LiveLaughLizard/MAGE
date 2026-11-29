@@ -436,6 +436,42 @@ pub fn spec() -> crate::providers::ToolSpec {
 }
 
 /// Runs one browser action. `images` gets a screenshot.
+/// Whether `url` stays on this machine or a private network: localhost, private IP
+/// ranges, `.local` / `.internal` / `.lan` / `.home.arpa` names, plain host names, files.
+pub fn local_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if matches!(parsed.scheme(), "file" | "about" | "data") {
+        return true;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        Err(_) => {
+            let name = host.trim_end_matches('.').to_ascii_lowercase();
+            // A single-label name (`http://devbox:8080`) is on the local network.
+            !name.contains('.')
+                || [
+                    ".localhost",
+                    ".local",
+                    ".internal",
+                    ".lan",
+                    ".home.arpa",
+                    ".test",
+                ]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+        }
+    }
+}
+
 pub async fn run(
     input: &Value,
     settings: &Settings,
@@ -474,6 +510,14 @@ pub async fn run(
             let url = arg("url");
             if url.is_empty() {
                 anyhow::bail!("navigate needs a url");
+            }
+            // Without `cloud` a build never reaches the internet: local and private
+            // networks only (sites being built, intranet servers, files).
+            if !cfg!(feature = "cloud") && !local_url(url) {
+                anyhow::bail!(
+                    "this build has no internet access (built without `cloud`): the browser opens \
+                     localhost, private-network and file:// addresses only"
+                );
             }
             let result = cdp.call("Page.navigate", json!({"url": url})).await?;
             if let Some(error) = result["errorText"].as_str().filter(|e| !e.is_empty()) {
@@ -622,6 +666,31 @@ pub fn shut_down() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn local_addresses_are_the_ones_on_this_machine_or_network() {
+        for url in [
+            "http://localhost:5173/",
+            "http://127.0.0.1:8080",
+            "http://[::1]:3000",
+            "http://192.168.1.20/",
+            "http://10.0.0.5:8000/app",
+            "http://devbox:8080",
+            "https://wiki.corp.internal/page",
+            "http://printer.local",
+            "file:///home/me/site/index.html",
+        ] {
+            assert!(super::local_url(url), "{url}");
+        }
+        for url in [
+            "https://example.com",
+            "http://8.8.8.8",
+            "https://github.com/x",
+            "not a url",
+        ] {
+            assert!(!super::local_url(url), "{url}");
+        }
+    }
+
     use super::*;
 
     /// A page with a form, served on localhost.

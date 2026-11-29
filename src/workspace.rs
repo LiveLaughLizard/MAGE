@@ -274,13 +274,10 @@ impl Workspace {
             format: Arc::new(crate::format::Settings::from_config(
                 self.config.formatter.as_ref(),
             )),
-            #[cfg(feature = "cloud")]
             browser: Arc::new(crate::browser::Settings {
                 path: self.config.browser_path.clone(),
                 attach: self.config.browser_attach.clone(),
             }),
-            #[cfg(not(feature = "cloud"))]
-            browser: Default::default(),
             lsp_wait: std::time::Duration::from_millis(self.config.lsp_wait_ms.unwrap_or(3000)),
             web: Arc::new(crate::websearch::Settings::from_config(&self.config)),
             config: Arc::new(self.config.clone()),

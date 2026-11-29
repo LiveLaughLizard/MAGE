@@ -77,7 +77,6 @@ pub struct ToolContext {
     /// Formatting files after changes.
     pub format: Arc<crate::format::Settings>,
     /// The browser the `browser` tool uses (unused in builds without it).
-    #[cfg_attr(not(feature = "cloud"), allow(dead_code))]
     pub browser: Arc<BrowserSettings>,
     /// MCP tools through `mcp_search` (`None`: when there are many).
     pub mcp_on_demand: Option<bool>,
@@ -384,7 +383,6 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     all.push(crate::media::spec());
     #[cfg(feature = "cloud")]
     all.push(crate::media::video_spec());
-    #[cfg(feature = "cloud")]
     all.push(crate::browser::spec());
     // Offered to the models trained on it (see `agent::turn_specs`).
     all.push(crate::patch::spec());
@@ -676,11 +674,7 @@ fn changed_files(name: &str, input: &Value, cwd: &Path) -> Vec<PathBuf> {
 }
 
 /// Where the `browser` tool's browser comes from (`browser_path`, `browser_attach`).
-#[cfg(feature = "cloud")]
 pub type BrowserSettings = crate::browser::Settings;
-#[cfg(not(feature = "cloud"))]
-#[derive(Clone, Debug, Default)]
-pub struct BrowserSettings;
 
 /// Whether the model edits with `apply_patch` (GPT-5, Codex) rather than `edit`.
 pub fn uses_patch(model: &str) -> bool {
@@ -1169,7 +1163,6 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                 )
             })
         }
-        #[cfg(feature = "cloud")]
         "browser" => crate::browser::run(input, &ctx.browser)
             .await
             .map(|(text, images)| {

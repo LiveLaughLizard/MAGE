@@ -482,7 +482,6 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
         if let Err(error) = session.save() {
             eprintln!("warning: could not save the session: {error}");
         }
-        #[cfg(feature = "cloud")]
         crate::browser::shut_down();
         for error in crate::store::get().flush() {
             eprintln!("warning: could not save the session: {error}");
