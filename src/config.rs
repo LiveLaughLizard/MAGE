@@ -103,6 +103,8 @@ pub struct Config {
     pub video_model: Option<String>,
     /// Where shell commands run (`[shell]`, from the user's own config only).
     pub shell: crate::remote::ShellConfig,
+    /// Models the `mixture` tool asks (`[mixture] models`, `aggregator`).
+    pub mixture: crate::mixture::Settings,
     /// In a profile: share the main sessions, memory and usage (read when choosing the
     /// data directory).
     #[allow(dead_code)]
@@ -387,6 +389,9 @@ impl Config {
         }
         if layer.auto_title.is_some() {
             self.auto_title = layer.auto_title;
+        }
+        if !layer.mixture.models.is_empty() {
+            self.mixture = layer.mixture;
         }
         if layer.shell.backend.is_some() {
             self.shell = layer.shell;

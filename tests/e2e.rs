@@ -1474,3 +1474,48 @@ fn a_project_cant_choose_where_commands_run() {
     );
     assert!(!env.requests()[0].contains("Your shell commands run"));
 }
+
+#[test]
+fn the_mixture_tool_asks_several_models_and_weighs_their_answers() {
+    let env = Env::new("mixture");
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        "[mixture]\nmodels = [\"custom/mock\", \"custom/mock-large\"]\n",
+    )
+    .unwrap();
+    let events = env.run(
+        &steps(json!([["mixture", {"question": "Tabs or spaces for this codebase?"}]])),
+        &[],
+    );
+    let result = events
+        .iter()
+        .find(|e| e["type"] == "tool_result")
+        .unwrap_or_else(|| panic!("{events:#?}"));
+    assert_eq!(result["is_error"], false, "{result:#}");
+    let output = result["output"].as_str().unwrap();
+    assert!(
+        output.contains("The answers it weighed")
+            && output.contains("## custom/mock\n")
+            && output.contains("## custom/mock-large"),
+        "{output}"
+    );
+    // Each model got the question; the aggregator got their answers.
+    let requests = env.requests();
+    assert!(
+        requests
+            .iter()
+            .filter(|r| r.contains("Tabs or spaces for this codebase?"))
+            .count()
+            >= 4,
+        "two answers, the synthesis, the turn"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.contains("<answer n=\\\"2\\\" model=\\\"custom/mock-large\\\">"))
+    );
+    // Without [mixture] the tool isn't offered.
+    let plain = Env::new("mixture-off");
+    plain.run(&steps(json!([["list", {}]])), &[]);
+    assert!(!plain.requests()[0].contains("\"mixture\""));
+}

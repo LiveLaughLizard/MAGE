@@ -197,6 +197,7 @@ const READ_ONLY: &[&str] = &[
     "search_sessions",
     "question",
     "execute",
+    "mixture",
 ];
 
 pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
@@ -772,6 +773,16 @@ pub fn title(name: &str, input: &Value) -> String {
         "schedule" => format!("Schedule ({}): {}", arg("when"), arg("prompt")),
         "generate_image" => format!("Generate an image: {}", arg("prompt")),
         "generate_video" => format!("Generate a video: {}", arg("prompt")),
+        "mixture" => format!(
+            "Ask several models: {}",
+            arg("question")
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(80)
+                .collect::<String>()
+        ),
         "execute" => {
             let lines = input["code"].as_str().map_or(0, |c| c.lines().count());
             format!(

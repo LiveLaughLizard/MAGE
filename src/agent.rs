@@ -147,6 +147,8 @@ pub struct TurnConfig {
     pub titles: bool,
     /// Models to go on with, in order, when a request to this one fails.
     pub fallbacks: Vec<Fallback>,
+    /// The models the `mixture` tool asks, when two or more are configured.
+    pub mixture: Option<crate::mixture::Mixture>,
 }
 
 /// A model to fall back to.
@@ -282,6 +284,11 @@ pub(crate) fn turn_specs(
     // Claude searches with Anthropic's own tool instead of crack's.
     if config.server_web_search && config.endpoint.is_first_party_claude() {
         specs.retain(|s| s.name != "websearch");
+    }
+    if let Some(mixture) = &config.mixture
+        && !crate::org::get().disables_tool("mixture")
+    {
+        specs.push(crate::mixture::spec(mixture));
     }
     // A subagent can talk back to the agent that started it.
     if config.team_link.is_some() {
@@ -969,6 +976,9 @@ pub(crate) async fn turn_loop(
                         tools::title(name, &p.input),
                     ),
                     (_, "question") => ask_user(config, &p.id, &p.input, events).await,
+                    (_, "mixture") if config.mixture.is_some() => {
+                        run_mixture(config, ctx, &p.input, events).await
+                    }
                     (_, "execute") => run_script(config, ctx, &p.id, &p.input, events).await,
                     _ if p.repeats >= LOOP_REFUSE => tools::ToolOutput::error(
                         format!(
@@ -1845,6 +1855,44 @@ fn unkept_promise(text: &str) -> Option<String> {
 }
 
 /// `task` and the team tools run concurrently (they may wait on subagents).
+/// The `mixture` tool: the models' answers weighed into one, each request's usage
+/// logged under its own model.
+async fn run_mixture(
+    config: &TurnConfig,
+    ctx: &ToolContext,
+    input: &serde_json::Value,
+    events: &Events,
+) -> tools::ToolOutput {
+    let title = tools::title("mixture", input);
+    let Some(mixture) = &config.mixture else {
+        return tools::ToolOutput::error("No [mixture] models are set up.".to_owned(), title);
+    };
+    let question = match crate::mixture::question(input) {
+        Ok(q) => q,
+        Err(error) => return tools::ToolOutput::error(error.to_string(), title),
+    };
+    match crate::mixture::run(mixture, question, &ctx.http).await {
+        Ok((text, usage)) => {
+            let project = crate::memory::project_key(&ctx.cwd);
+            let mut spent = 0.0;
+            for (model_ref, usage, caps) in usage {
+                let cost = caps.cost(&usage);
+                spent += cost.unwrap_or(0.0);
+                crate::usage::get().record(&ctx.session_id, &project, &model_ref, &usage, cost);
+            }
+            let _ = events.send(AgentEvent::Cost(spent));
+            tools::ToolOutput::ok(
+                text,
+                tools::ToolMeta {
+                    title,
+                    ..Default::default()
+                },
+            )
+        }
+        Err(error) => tools::ToolOutput::error(format!("{error:#}"), title),
+    }
+}
+
 fn is_team_tool(name: &str) -> bool {
     name == "task" || crate::delegate::TEAM_TOOLS.contains(&name)
 }

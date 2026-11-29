@@ -715,6 +715,20 @@ api_key = "keyring://zai/me"                     # secret-tool, or the macOS key
 Each is fetched the first time it's needed (the manager may ask you to unlock it) and
 kept in memory for the rest of the run; nothing is written to disk.
 
+## Asking several models at once
+
+```toml
+[mixture]
+models = ["anthropic/claude-opus-5-5", "openai/gpt-5.2", "google/gemini-3-pro"]
+aggregator = "anthropic/claude-opus-5-5"     # default: the session's model
+```
+
+With two or more models set, the model gets a `mixture` tool: it asks them all the same
+question at once and has the aggregator weigh their answers into one, with each answer
+under it. Good for hard design choices, a tricky bug's cause, or a second opinion on a
+plan. The other models can't see the project or use tools, so the question carries
+what they need. Each request is logged under its own model in `/stats`.
+
 ## Fallback models and several keys
 
 When a request fails for good (after its retries: an outage, overload, a quota, a bad

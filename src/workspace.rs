@@ -128,6 +128,7 @@ impl Workspace {
             None => system,
         };
         let model_ref = model_ref.to_owned();
+        let mixture = self.mixture(&model_ref, provider, &model);
         Ok(TurnConfig {
             caps: self.registry.caps(&model_ref),
             model_ref: model_ref.clone(),
@@ -197,7 +198,50 @@ impl Workspace {
                     })
                 })
                 .collect(),
+            mixture,
         })
+    }
+
+    /// The `[mixture]` models resolved (two or more that resolve), with the aggregator:
+    /// the configured one, or the session's own model.
+    fn mixture(
+        &self,
+        model_ref: &str,
+        provider: &crate::providers::registry::ProviderInfo,
+        model: &str,
+    ) -> Option<crate::mixture::Mixture> {
+        let resolve = |r: &str| {
+            let (provider, model) = self.registry.resolve(r).ok()?;
+            Some(crate::agent::Fallback {
+                model_ref: r.to_owned(),
+                endpoint: provider.endpoint.clone(),
+                model,
+                caps: self.registry.caps(r),
+            })
+        };
+        let models: Vec<_> = self
+            .config
+            .mixture
+            .models
+            .iter()
+            .filter_map(|r| resolve(r))
+            .collect();
+        if models.len() < 2 {
+            return None;
+        }
+        let aggregator = self
+            .config
+            .mixture
+            .aggregator
+            .as_deref()
+            .and_then(resolve)
+            .unwrap_or_else(|| crate::agent::Fallback {
+                model_ref: model_ref.to_owned(),
+                endpoint: provider.endpoint.clone(),
+                model: model.to_owned(),
+                caps: self.registry.caps(model_ref),
+            });
+        Some(crate::mixture::Mixture { models, aggregator })
     }
 
     pub fn tool_context(
