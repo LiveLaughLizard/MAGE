@@ -1166,3 +1166,57 @@ fn generated_videos_are_saved_and_their_first_frame_goes_to_the_model() {
         );
     }
 }
+
+#[test]
+fn a_profile_brings_its_settings_and_keeps_its_own_sessions() {
+    let env = Env::new("profile");
+    let profiles = env.root.join("config/profiles");
+    std::fs::create_dir_all(&profiles).unwrap();
+    // The profile's rule denies what the main config allows.
+    std::fs::write(
+        profiles.join("locked.toml"),
+        "[permissions]\ndeny = [\"list\"]\n",
+    )
+    .unwrap();
+    let main = env.run(&steps(json!([["list", {}]])), &[]);
+    assert!(
+        main.iter()
+            .any(|e| e["type"] == "tool_result" && e["is_error"] == false),
+        "{main:#?}"
+    );
+    let locked = env.run(&steps(json!([["list", {}]])), &["--profile", "locked"]);
+    assert!(
+        locked
+            .iter()
+            .any(|e| e["type"] == "tool_result" && e["is_error"] == true),
+        "the profile's deny rule applies: {locked:#?}"
+    );
+    // Its session went to the profile's own data directory.
+    assert!(env.root.join("data/profiles/locked").is_dir());
+    let sessions = |profile: Option<&str>| {
+        let mut command = env.command("", &[]);
+        let mut list = Command::new(env!("CARGO_BIN_EXE_crack"));
+        for (k, v) in command.get_envs() {
+            if let Some(v) = v {
+                list.env(k, v);
+            }
+        }
+        let _ = &mut command;
+        if let Some(profile) = profile {
+            list.args(["--profile", profile]);
+        }
+        let out = list
+            .arg("-C")
+            .arg(&env.project)
+            .arg("sessions")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().count()
+    };
+    assert_eq!((sessions(None), sessions(Some("locked"))), (1, 1));
+    let missing = env
+        .command(&steps(json!([["list", {}]])), &["--profile", "nope"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("there are: locked"));
+}

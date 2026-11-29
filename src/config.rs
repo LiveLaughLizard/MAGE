@@ -1,5 +1,7 @@
-//! Configuration: `~/.config/crack/config.toml`, overridden by the nearest
-//! `.crack/config.toml` or `crack.toml` found walking up from the working directory.
+//! Configuration: `~/.config/crack/config.toml`, then the profile's
+//! `~/.config/crack/profiles/<name>.toml` when one is chosen (`--profile`), overridden
+//! by the nearest `.crack/config.toml` or `crack.toml` found walking up from the
+//! working directory.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -99,6 +101,10 @@ pub struct Config {
     pub image_model: Option<String>,
     /// The video service for `generate_video`, the same way.
     pub video_model: Option<String>,
+    /// In a profile: share the main sessions, memory and usage (read when choosing the
+    /// data directory).
+    #[allow(dead_code)]
+    pub shared_data: Option<bool>,
     /// Models to carry a turn on with when the chosen one fails (`provider/model`).
     pub fallback: Vec<String>,
     /// The browser for the `browser` tool (default: the first Chrome, Chromium, Brave or
@@ -224,6 +230,22 @@ impl Config {
         let mut files = Vec::new();
         if let Some(global) = global_dir() {
             files.push(global.join("config.toml"));
+            if let Some(path) = profile_path() {
+                if !path.is_file() {
+                    let there = profiles();
+                    anyhow::bail!(
+                        "no profile {:?}: create {} (any config.toml settings){}",
+                        profile().unwrap_or_default(),
+                        path.display(),
+                        if there.is_empty() {
+                            String::new()
+                        } else {
+                            format!("; there are: {}", there.join(", "))
+                        }
+                    );
+                }
+                files.push(path);
+            }
         }
         let project_file = project_config(cwd);
         if let Some(project) = &project_file {
@@ -415,12 +437,71 @@ pub fn global_dir() -> Option<PathBuf> {
 
 /// `~/.local/share/crack` (the database, logs), or `$CRACK_DATA_DIR`.
 pub fn data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("CRACK_DATA_DIR") {
-        return PathBuf::from(dir);
+    let base = match std::env::var("CRACK_DATA_DIR") {
+        Ok(dir) => PathBuf::from(dir),
+        Err(_) => dirs::data_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("crack"),
+    };
+    // A profile keeps its own sessions, memory and usage, unless it shares them.
+    match profile() {
+        Some(name) if !profile_shares_data() => base.join("profiles").join(name),
+        _ => base,
     }
-    dirs::data_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("crack")
+}
+
+/// The chosen profile (`--profile`, which sets `CRACK_PROFILE` for everything crack
+/// starts too).
+pub fn profile() -> Option<String> {
+    std::env::var("CRACK_PROFILE")
+        .ok()
+        .map(|p| p.trim().to_owned())
+        .filter(|p| {
+            !p.is_empty()
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        })
+}
+
+fn profile_path() -> Option<PathBuf> {
+    Some(
+        global_dir()?
+            .join("profiles")
+            .join(format!("{}.toml", profile()?)),
+    )
+}
+
+/// `shared_data = true` in the profile: it uses the main sessions and memory.
+fn profile_shares_data() -> bool {
+    static SHARES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SHARES.get_or_init(|| {
+        profile_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .and_then(|t| t.get("shared_data").and_then(|v| v.as_bool()))
+            .unwrap_or(false)
+    })
+}
+
+/// The profiles there are (`~/.config/crack/profiles/*.toml`).
+pub fn profiles() -> Vec<String> {
+    let Some(dir) = global_dir().map(|d| d.join("profiles")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension()? != "toml" {
+                return None;
+            }
+            Some(path.file_stem()?.to_string_lossy().into_owned())
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 fn project_config(cwd: &Path) -> Option<PathBuf> {

@@ -530,6 +530,22 @@ In the window: `/export json`, `/import <file|claude-code|codex>` (opens it) and
 `/move <dir>`. Imported tool calls show with their results; reasoning shows but isn't
 sent back, since signatures don't carry over.
 
+## Profiles
+
+A profile is a set of settings with its own sessions, memory and usage, for keeping
+work and personal use (or two clients) apart:
+
+```
+crack --profile work                  # or CRACK_PROFILE=work
+crack --profile work run "…"
+```
+
+`~/.config/crack/profiles/work.toml` holds any `config.toml` settings (a model,
+providers and keys, permissions, MCP servers); they apply over your main config and
+under a project's. Its data lives in `profiles/work` inside crack's data directory,
+unless the file says `shared_data = true`. The window title shows the profile, and
+whatever crack starts (scheduled jobs, web UI turns) runs in it too.
+
 ## Prompt conveniences
 
 - `!command` runs a shell command right away (sandboxed, no approval: you typed it)

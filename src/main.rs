@@ -265,6 +265,9 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
             Flag::string("dir")
                 .short('C')
                 .usage("Working directory (default: the current directory)"),
+            Flag::string("profile").usage(
+                "A profile: ~/.config/crack/profiles/<name>.toml over your config, with its own sessions and memory",
+            ),
             Flag::string("model")
                 .short('m')
                 .usage("Model as provider/model, e.g. anthropic/claude-opus-5-5, ollama/qwen3")
@@ -664,6 +667,22 @@ fn main() {
     let raw: Vec<String> = std::env::args().collect();
     if raw.get(1).map(String::as_str) == Some(sandbox::HELPER) {
         sandbox::run_helper(&raw[2..]);
+    }
+    // `--profile <name>` is settled first: it picks the config and data directory that
+    // everything after reads, and children inherit it.
+    if let Some(i) = raw
+        .iter()
+        .position(|a| a == "--profile" || a.starts_with("--profile="))
+    {
+        let name = match raw[i].split_once('=') {
+            Some((_, name)) => Some(name.to_owned()),
+            None => raw.get(i + 1).cloned(),
+        };
+        if let Some(name) = name {
+            // SAFETY: nothing else runs yet; this is the first thing main does after
+            // the sandbox helper check.
+            unsafe { std::env::set_var("CRACK_PROFILE", name) };
+        }
     }
     // Behave like other CLI tools when output is piped into `head` and the like.
     #[cfg(unix)]

@@ -2662,10 +2662,14 @@ impl CrackView {
     /// Keeps the window title in step with the session and directory. GPUI's Wayland
     /// backend ignores the title given when the window opens, so it is set here.
     pub(super) fn sync_window_title(&mut self, window: &mut Window) {
+        let crack = match crate::config::profile() {
+            Some(profile) => format!("crack ({profile})"),
+            None => "crack".to_owned(),
+        };
         let title = if self.session.is_empty() {
-            format!("crack — {}", self.ws.short_cwd())
+            format!("{crack} — {}", self.ws.short_cwd())
         } else {
-            format!("{} — crack — {}", self.session.title, self.ws.short_cwd())
+            format!("{} — {crack} — {}", self.session.title, self.ws.short_cwd())
         };
         if title != self.window_title {
             window.set_window_title(&title);
