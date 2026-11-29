@@ -530,6 +530,21 @@ In the window: `/export json`, `/import <file|claude-code|codex>` (opens it) and
 `/move <dir>`. Imported tool calls show with their results; reasoning shows but isn't
 sent back, since signatures don't carry over.
 
+## Batch runs
+
+```
+crack batch prompts.txt --parallel 4 --out results
+crack batch tasks.jsonl -j 8 --worktrees --permission-mode accept-edits -m anthropic/claude-sonnet-5-5
+```
+
+Each prompt (one a line, or JSON lines `{"id": "…", "prompt": "…"}`) runs as `crack
+run` would. The output folder gets, for each, the session as crack JSON (`crack import`
+reads it back) and as a ShareGPT conversation (`human`/`gpt`/`tool` turns, for
+fine-tuning tools and evaluations), and `results.jsonl` with each one's outcome,
+model, time, cost and answer. With `--worktrees` each runs in a git worktree of its own,
+so parallel edits don't collide, and its changes are saved as `<id>.patch` (`git apply`
+takes it); the project itself is left alone. It exits with 1 if any prompt failed.
+
 ## Profiles
 
 A profile is a set of settings with its own sessions, memory and usage, for keeping

@@ -8,6 +8,7 @@
 
 mod agent;
 mod background;
+mod batch;
 #[cfg(feature = "cloud")]
 mod browser;
 mod catalog;
@@ -149,6 +150,14 @@ enum Mode {
         common: Common,
         args: Vec<String>,
     },
+    Batch {
+        common: Common,
+        input: PathBuf,
+        out: PathBuf,
+        parallel: usize,
+        worktrees: bool,
+        run_args: Vec<String>,
+    },
     Move {
         common: Common,
         args: Vec<String>,
@@ -244,6 +253,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
     let plugin_mode = mode.clone();
     let export_mode = mode.clone();
     let import_mode = mode.clone();
+    let batch_mode = mode.clone();
     let move_mode = mode.clone();
     let update_mode = mode.clone();
     let usage_mode = mode.clone();
@@ -471,6 +481,53 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                         Mode::Export {
                             common: common(ctx)?,
                             args: ctx.args().to_vec(),
+                        },
+                    );
+                    Ok(())
+                })
+                .build(),
+            CommandBuilder::new("batch")
+                .short("Run many prompts headless and keep each as a transcript: `crack batch prompts.txt --parallel 4 --out results`")
+                .long(
+                    "Prompts come one a line, or as JSON lines ({\"id\": …, \"prompt\": …}). Each runs as `crack run` \
+                     would; the output folder gets each session as crack JSON (crack import reads it) and as a \
+                     ShareGPT conversation, each one's changes as a patch with --worktrees, and results.jsonl. \
+                     Exits 1 if any prompt failed.",
+                )
+                .flags(vec![
+                    Flag::int("parallel").short('j').usage("How many run at once (default 1)"),
+                    Flag::string("out").short('o').usage("Output folder (default batch-<date>)"),
+                    Flag::bool("worktrees").usage("Run each in a git worktree of its own and save its changes as a patch"),
+                    Flag::string("permission-mode").usage("Passed to each run (normal, accept-edits, auto)"),
+                    Flag::int("max-steps").usage("Passed to each run"),
+                ])
+                .run(move |ctx| {
+                    let Some(input) = ctx.args().first() else {
+                        return Err(flag_rs::Error::Validation("use: crack batch <prompts file>".into()));
+                    };
+                    let common = common(ctx)?;
+                    let mut run_args = Vec::new();
+                    if let Some(model) = &common.model {
+                        run_args.extend(["-m".to_owned(), model.clone()]);
+                    }
+                    if let Some(mode) = ctx.flag("permission-mode") {
+                        run_args.extend(["--permission-mode".to_owned(), mode.clone()]);
+                    }
+                    if let Some(steps) = ctx.flag("max-steps") {
+                        run_args.extend(["--max-steps".to_owned(), steps.clone()]);
+                    }
+                    let out = ctx.flag("out").map(PathBuf::from).unwrap_or_else(|| {
+                        PathBuf::from(format!("batch-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")))
+                    });
+                    set(
+                        &batch_mode,
+                        Mode::Batch {
+                            common,
+                            input: PathBuf::from(input),
+                            out,
+                            parallel: ctx.flag("parallel").and_then(|p| p.parse().ok()).unwrap_or(1),
+                            worktrees: ctx.flag_bool_or("worktrees", false),
+                            run_args,
                         },
                     );
                     Ok(())
@@ -1183,6 +1240,26 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                 ),
             }
             Ok(0)
+        }
+        Mode::Batch {
+            common,
+            input,
+            out,
+            parallel,
+            worktrees,
+            run_args,
+        } => {
+            let (workspace, _) = load_workspace(&common)?;
+            let failed = batch::run(batch::Options {
+                input,
+                project: workspace.cwd.clone(),
+                out: out.clone(),
+                parallel,
+                worktrees,
+                run_args,
+            })?;
+            eprintln!("Results in {}", out.join("results.jsonl").display());
+            Ok(if failed > 0 { 1 } else { 0 })
         }
         Mode::Import { common, args } => {
             let (workspace, _) = load_workspace(&common)?;

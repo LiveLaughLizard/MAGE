@@ -1749,8 +1749,8 @@ pub async fn team_tool(
     }
 }
 
-/// A temporary git worktree for one subagent.
-struct Worktree {
+/// A temporary git worktree for one subagent (or one batch job).
+pub(crate) struct Worktree {
     repo: PathBuf,
     path: PathBuf,
     base: String,
@@ -1792,7 +1792,19 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
 }
 
 impl Worktree {
-    fn create(cwd: &Path, id: &str) -> anyhow::Result<Worktree> {
+    /// The working directory inside the worktree.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.path
+    }
+
+    /// Everything changed in the worktree since it was made, new files included, as a
+    /// patch.
+    pub(crate) fn changes(&self) -> anyhow::Result<String> {
+        git(&self.path, &["add", "-A"])?;
+        git(&self.path, &["diff", "--cached", "--binary", &self.base])
+    }
+
+    pub(crate) fn create(cwd: &Path, id: &str) -> anyhow::Result<Worktree> {
         let repo = PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"])?);
         // Start from the working tree as it is now (tracked changes included), not just HEAD.
         let stash = git(&repo, &["stash", "create"]).unwrap_or_default();
@@ -1810,6 +1822,10 @@ impl Worktree {
             .join("worktrees")
             .join(format!("{}-{safe_id}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(path.parent().unwrap())?;
+        // Git trips over a worktree another `worktree add` is still writing, so they're
+        // made one at a time (parallel subagents and batch jobs start together).
+        static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one_at_a_time = CREATING.lock().unwrap_or_else(|e| e.into_inner());
         git(
             &repo,
             &[

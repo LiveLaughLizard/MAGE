@@ -1220,3 +1220,82 @@ fn a_profile_brings_its_settings_and_keeps_its_own_sessions() {
         .unwrap();
     assert!(String::from_utf8_lossy(&missing.stderr).contains("there are: locked"));
 }
+
+#[test]
+fn a_batch_runs_every_prompt_and_keeps_transcripts_and_patches() {
+    let env = Env::new("batch");
+    let prompts = env.root.join("prompts.jsonl");
+    let write = |name: &str| {
+        json!({"id": name, "prompt": steps(json!([["write", {"path": format!("{name}.txt"), "content": "made in a batch\n"}]]))}).to_string()
+    };
+    std::fs::write(&prompts, format!("{}\n{}\n", write("one"), write("two"))).unwrap();
+    // The worktrees start from a commit.
+    for args in [
+        &["add", "-A"][..],
+        &[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-qm",
+            "base",
+            "--allow-empty",
+        ][..],
+    ] {
+        Command::new("git")
+            .arg("-C")
+            .arg(&env.project)
+            .args(args)
+            .output()
+            .unwrap();
+    }
+    let out = env.root.join("out");
+    let mut command = env.command("", &[]);
+    let mut batch = Command::new(env!("CARGO_BIN_EXE_crack"));
+    for (k, v) in command.get_envs() {
+        if let Some(v) = v {
+            batch.env(k, v);
+        }
+    }
+    let _ = &mut command;
+    let status = batch
+        .arg("-C")
+        .arg(&env.project)
+        .args(["-m", "custom/mock", "batch"])
+        .arg(&prompts)
+        .args([
+            "--parallel",
+            "2",
+            "--worktrees",
+            "--permission-mode",
+            "accept-edits",
+            "--out",
+        ])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&status.stderr),
+        std::fs::read_to_string(out.join("results.jsonl")).unwrap_or_default()
+    );
+    let results = std::fs::read_to_string(out.join("results.jsonl")).unwrap();
+    assert_eq!(results.lines().count(), 2, "{results}");
+    for name in ["one", "two"] {
+        let patch = std::fs::read_to_string(out.join(format!("{name}.patch"))).unwrap();
+        assert!(
+            patch.contains(&format!("{name}.txt")) && patch.contains("+made in a batch"),
+            "{patch}"
+        );
+        let share: Value = serde_json::from_str(
+            &std::fs::read_to_string(out.join(format!("{name}.sharegpt.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(share["conversations"][0]["from"], "human");
+        assert!(out.join(format!("{name}.json")).is_file());
+        // The project itself is untouched: the edits happened in worktrees.
+        assert!(!env.project.join(format!("{name}.txt")).exists());
+    }
+}
