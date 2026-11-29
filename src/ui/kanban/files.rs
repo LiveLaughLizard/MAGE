@@ -39,8 +39,32 @@ impl Attachment {
 /// A preview, once asked for.
 pub(crate) enum Preview {
     Loading,
-    Image(Arc<gpui::Image>),
+    /// Decoded and scaled down already, so it draws at once.
+    Image(Arc<gpui::RenderImage>),
     Failed,
+}
+
+/// The widest a preview is kept.
+const PREVIEW_WIDTH: u32 = 480;
+
+/// `bytes` decoded and scaled to preview size, in the pixel order GPUI draws.
+fn decode(bytes: &[u8]) -> anyhow::Result<gpui::RenderImage> {
+    let picture = image::load_from_memory(bytes)?;
+    let picture = if picture.width() > PREVIEW_WIDTH {
+        picture.resize(
+            PREVIEW_WIDTH,
+            u32::MAX,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        picture
+    };
+    let mut pixels = picture.to_rgba8();
+    // GPUI draws BGRA.
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Ok(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
 }
 
 /// The previews fetched so far, by upload id.
@@ -124,7 +148,11 @@ impl KanbanView {
                 Some(Some(image)) => {
                     tile = tile
                         .p(px(4.))
-                        .child(img(image).max_w(px(240.)).max_h(px(160.)))
+                        .rounded(px(6.))
+                        // A size of its own: an image without one shrinks to nothing in a row.
+                        .w(px(248.))
+                        .h(px(158.))
+                        .child(img(image).size_full())
                 }
                 Some(None) => {
                     tile = tile
@@ -155,13 +183,13 @@ impl KanbanView {
         &mut self,
         attachment: &Attachment,
         cx: &mut Context<Self>,
-    ) -> Option<Arc<gpui::Image>> {
+    ) -> Option<Arc<gpui::RenderImage>> {
         match self.previews.get(&attachment.id) {
             Some(Preview::Image(image)) => return Some(image.clone()),
             Some(_) => return None,
             None => {}
         }
-        let (Some(client), Some(format)) = (self.client.clone(), attachment.format()) else {
+        let (Some(client), Some(_)) = (self.client.clone(), attachment.format()) else {
             return None;
         };
         self.previews
@@ -169,11 +197,15 @@ impl KanbanView {
         let id = attachment.id.clone();
         let task = crate::runtime::spawn({
             let id = id.clone();
-            async move { client.file(&id).await }
+            // Fetched and decoded off the window's thread.
+            async move {
+                let bytes = client.file(&id).await?;
+                tokio::task::spawn_blocking(move || decode(&bytes)).await?
+            }
         });
         cx.spawn(async move |this, cx| {
             let preview = match task.await.map_err(anyhow::Error::from).and_then(|r| r) {
-                Ok(bytes) => Preview::Image(Arc::new(gpui::Image::from_bytes(format, bytes))),
+                Ok(image) => Preview::Image(Arc::new(image)),
                 Err(_) => Preview::Failed,
             };
             let _ = this.update(cx, |view, cx| {

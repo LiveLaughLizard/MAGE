@@ -175,8 +175,9 @@ impl KanbanView {
                 columns = columns.child(
                     div()
                         .id(("card-column", column.id as usize))
-                        .px(px(8.))
+                        .px(px(10.))
                         .py(px(3.))
+                        .rounded(px(6.))
                         .cursor_pointer()
                         .bg(if here {
                             theme::selected_bg()
@@ -241,19 +242,29 @@ impl KanbanView {
             let uid = person.id;
             let mut chip = div()
                 .id(("card-person", person.id as usize))
-                .px(px(8.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .pl(px(3.))
+                .pr(px(10.))
                 .py(px(3.))
+                .rounded_full()
+                .border_1()
+                .border_color(if on {
+                    theme::primary()
+                } else {
+                    theme::raised_max()
+                })
                 .bg(if on {
                     theme::selected_bg()
                 } else {
                     theme::raised_high()
                 })
                 .text_color(if on { theme::text() } else { theme::muted() })
-                .child(format!(
-                    "{}{}",
-                    if on { "✓ " } else { "" },
-                    person.display_name
-                ));
+                .opacity(if on { 1.0 } else { 0.75 })
+                .child(super::style::avatar(&person.display_name, 20.))
+                .child(person.display_name.clone());
             if d.can_edit {
                 chip = chip
                     .cursor_pointer()
@@ -363,9 +374,13 @@ impl KanbanView {
             let mut block = div()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
-                .p(px(10.))
+                .gap(px(6.))
+                .px(px(14.))
+                .py(px(10.))
+                .rounded(px(8.))
                 .bg(theme::raised_high())
+                .border_1()
+                .border_color(theme::raised_max())
                 .child(
                     div()
                         .flex()
@@ -530,8 +545,11 @@ impl KanbanView {
                     .w(size.width.min(px(860.)) * 0.95)
                     .h(size.height * 0.85)
                     .bg(theme::raised())
+                    .rounded(px(12.))
+                    .overflow_hidden()
                     .border_1()
-                    .border_color(theme::border())
+                    .border_color(theme::raised_max())
+                    .shadow(super::style::shadow())
                     .flex()
                     .flex_col()
                     .child(

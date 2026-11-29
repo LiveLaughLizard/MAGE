@@ -176,9 +176,10 @@ and how it feels to use.
   installed.
 - [ ] **The kanban in the window**: turn it on in Settings, switch with the left bar,
   drag cards between columns and columns to reorder, open a card and change its
-  labels, assignees, description and comments, add and delete cards, and "Send to
-  agent" on a column. The home, team, board and card pages are checked by screenshot
-  (weston, with the debug hook); the clicking and dragging aren't.
+  labels, assignees, description and comments, add cards ("+ Add a card") and columns
+  ("+ Add a column") and delete them, the ⋯ column menu, and "✦ Send to agent" on a
+  column. The home, team, board and card pages, in the web pages' style, are checked
+  by screenshot (weston, with the debug hook); the clicking and dragging aren't.
 - [ ] **Kanban attachments**: "Attach files…" on a comment and on the description
   (the file picker, several files at once), clicking an image and a document to open
   them, and a large video. Previews are checked by screenshot and the upload and

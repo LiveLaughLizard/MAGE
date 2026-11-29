@@ -8,6 +8,7 @@ mod card;
 mod files;
 mod form;
 mod org;
+pub(crate) mod style;
 
 use super::input::TextInput;
 use super::theme;
@@ -59,6 +60,8 @@ pub struct KanbanView {
     pub(crate) project_jira_editable: bool,
     /// A card asked for before the client was ready, opened once it is.
     pub(crate) pending_card: Option<i64>,
+    /// The column whose "Add a card" field is open (0: the new column's).
+    pub(crate) adding: Option<i64>,
     /// Attached images, fetched as cards show them.
     pub(crate) previews: files::Previews,
     focus: FocusHandle,
@@ -90,6 +93,7 @@ impl KanbanView {
             services: Vec::new(),
             project_jira_editable: false,
             pending_card: None,
+            adding: None,
             previews: Default::default(),
             focus: cx.focus_handle(),
         };
@@ -304,23 +308,21 @@ pub(crate) fn button(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .px(px(10.))
+        .flex_none()
+        .px(px(12.))
         .py(px(4.))
+        .rounded(px(6.))
         .cursor_pointer()
-        .bg(theme::selected_bg())
-        .text_color(theme::text())
-        .hover(|d| d.bg(theme::chip()))
+        .bg(theme::chip())
+        .text_color(theme::on_chip())
+        .font_weight(FontWeight::BOLD)
+        .hover(|d| d.bg(theme::selected_bg()))
         .child(label.into())
 }
 
-/// A section heading.
+/// A section heading: small capitals, as on the web pages.
 pub(crate) fn heading(text: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .pt(px(12.))
-        .pb(px(4.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(theme::text())
-        .child(text.into())
+    style::label(text).pt(px(14.)).pb(px(4.))
 }
 
 /// A field box around an input, sharing a row with buttons (it takes the room left).
@@ -329,9 +331,12 @@ pub(crate) fn field(input: &Entity<TextInput>) -> gpui::Div {
         .flex()
         .flex_1()
         .min_w_0()
-        .px(px(8.))
-        .py(px(4.))
+        .px(px(10.))
+        .py(px(5.))
+        .rounded(px(6.))
         .bg(theme::prompt_bg())
+        .border_1()
+        .border_color(theme::raised_max())
         .child(input.clone())
 }
 
@@ -342,9 +347,12 @@ pub(crate) fn field_block(input: &Entity<TextInput>) -> gpui::Div {
         .flex()
         .w_full()
         .min_w_0()
-        .px(px(8.))
-        .py(px(4.))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(6.))
         .bg(theme::prompt_bg())
+        .border_1()
+        .border_color(theme::raised_max())
         .child(input.clone())
 }
 
@@ -411,9 +419,12 @@ impl Render for KanbanView {
 impl KanbanView {
     /// The top bar: where these boards are, the way home, and Admin.
     fn render_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let place = match (&self.server, &self.client) {
-            (Some(server), _) => format!("Kanban · {server}"),
-            (None, _) => "Kanban · this computer".to_owned(),
+        let place = match &self.server {
+            Some(server) => server
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .to_owned(),
+            None => "this computer".to_owned(),
         };
         let who = self
             .me
@@ -426,15 +437,30 @@ impl KanbanView {
             .items_center()
             .gap(px(16.))
             .px(px(16.))
-            .py(px(10.))
+            .py(px(8.))
+            .bg(theme::raised())
             .border_b_1()
             .border_color(theme::border())
+            .shadow(style::shadow())
             .child(
-                link("kanban-home", place)
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme::primary())
-                    .on_click(cx.listener(|this, _, _, cx| this.go(Page::Home, cx))),
+                div()
+                    .id("kanban-home")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.go(Page::Home, cx)))
+                    .child(gpui::img(icon()).size(px(22.)))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::primary())
+                            .child("Kanban"),
+                    ),
             )
+            .child(style::pill(place, theme::raised_high(), theme::muted()))
             .child(div().flex_1());
         if self.sees_admin() {
             bar = bar.child(
@@ -443,7 +469,20 @@ impl KanbanView {
             );
         }
         if !who.is_empty() {
-            bar = bar.child(div().text_color(theme::muted()).child(who));
+            bar = bar.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(style::avatar(&who, 26.))
+                    .child(
+                        div()
+                            .text_color(theme::text())
+                            .font_weight(FontWeight::BOLD)
+                            .child(who),
+                    ),
+            );
         }
         if self.server.is_some() && self.client.is_some() {
             bar = bar.child(
@@ -592,21 +631,60 @@ impl KanbanView {
     /// Teams, their projects and boards.
     fn render_home(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let new_team = self.input("new-team", "New team name", cx);
+        let who = self
+            .me
+            .as_ref()
+            .and_then(|m| m["display_name"].as_str().map(str::to_owned))
+            .unwrap_or_default();
         let mut page = div()
             .id("kanban-home")
             .size_full()
             .overflow_y_scroll()
-            .p(px(20.))
+            .px(px(32.))
+            .py(px(24.))
             .flex()
             .flex_col()
-            .gap(px(12.));
+            .gap(px(18.));
+        // A welcome, and making a team, side by side.
+        let mut top = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_end()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(260.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .text_size(px(24.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::text())
+                            .child("Welcome back")
+                            .when(!who.is_empty(), |d| {
+                                d.child(", ")
+                                    .child(div().text_color(theme::primary()).child(who.clone()))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme::muted())
+                            .child("Pick a board, or a team or project to manage it."),
+                    ),
+            );
         if self.can_create_teams() {
-            page = page.child(
+            top = top.child(
                 div()
                     .flex()
                     .flex_row()
                     .gap(px(8.))
-                    .max_w(px(520.))
+                    .w(px(380.))
                     .child(field(&new_team))
                     .child(button("create-team", "Create team").on_click(cx.listener(
                         |this, _, _, cx| {
@@ -628,6 +706,7 @@ impl KanbanView {
                     ))),
             );
         }
+        page = page.child(top);
         let Some(teams) = self.home.clone() else {
             return page.child(div().text_color(theme::muted()).child("Loading…"));
         };
@@ -644,22 +723,64 @@ impl KanbanView {
         }
         for team in teams {
             let team_id = team.id;
-            let mut block = div()
+            let boards: usize = team.projects.iter().map(|p| p.boards.len()).sum();
+            let plural =
+                |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+            // The team: a tile with its initials, its name, and what it holds.
+            let head = div()
+                .id(("team", team.id as usize))
                 .flex()
-                .flex_col()
-                .gap(px(6.))
-                .p(px(14.))
-                .bg(theme::raised())
+                .flex_row()
+                .items_center()
+                .gap(px(14.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Team(team_id), cx)))
                 .child(
-                    link(("team", team.id as usize), team.name.clone())
+                    div()
+                        .size(px(42.))
+                        .flex_none()
+                        .rounded(px(8.))
+                        .bg(theme::selected_bg())
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .font_weight(FontWeight::BOLD)
-                        .text_color(theme::text())
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.go(Page::Team(team_id), cx)),
-                        ),
+                        .text_color(theme::primary())
+                        .child(style::initials(&team.name)),
+                )
+                .child(
+                    div().flex().flex_col().child(style::label("Team")).child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::text())
+                            .hover(|d| d.text_color(theme::primary()))
+                            .child(team.name.clone()),
+                    ),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(14.))
+                        .text_size(theme::SMALL_SIZE)
+                        .text_color(theme::muted())
+                        .child(plural(team.projects.len(), "project"))
+                        .child(plural(boards, "board")),
                 );
+            let mut block = style::panel(true).max_w(px(1100.)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .px(px(18.))
+                    .py(px(16.))
+                    .child(head),
+            );
+            let mut inner = div().flex().flex_col().gap(px(12.)).px(px(18.)).pb(px(16.));
             if team.projects.is_empty() {
-                block = block.child(div().text_color(theme::muted()).child("No projects yet."));
+                inner = inner.child(div().text_color(theme::muted()).child("No projects yet."));
             }
             for project in team.projects {
                 let project_id = project.id;
@@ -669,26 +790,33 @@ impl KanbanView {
                     .flex_wrap()
                     .items_center()
                     .gap(px(10.))
+                    .pt(px(10.))
+                    .border_t_1()
+                    .border_color(theme::border())
                     .child(
-                        link(("project", project.id as usize), project.name.clone())
-                            .min_w(px(160.))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.go(Page::Project(project_id), cx)
-                            })),
+                        div()
+                            .min_w(px(170.))
+                            .flex()
+                            .flex_col()
+                            .child(style::label("Project"))
+                            .child(
+                                link(("project", project.id as usize), project.name.clone())
+                                    .font_weight(FontWeight::BOLD)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.go(Page::Project(project_id), cx)
+                                    })),
+                            ),
                     );
                 for board in project.boards {
                     let board_id = board.id;
                     row =
                         row.child(
-                            div()
+                            style::tile()
                                 .id(("board-tile", board.id as usize))
-                                .px(px(12.))
-                                .py(px(8.))
-                                .bg(theme::raised_high())
-                                .border_l_2()
-                                .border_color(theme::primary())
+                                .gap(px(2.))
+                                .min_w(px(170.))
                                 .cursor_pointer()
-                                .hover(|d| d.bg(theme::selected_bg()))
+                                .hover(|d| d.border_color(theme::primary()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.go(Page::Board(board_id), cx)
                                 }))
@@ -701,8 +829,9 @@ impl KanbanView {
                                 ),
                         );
                 }
-                block = block.child(row);
+                inner = inner.child(row);
             }
+            block = block.child(inner);
             page = page.child(block);
         }
         page

@@ -2,7 +2,8 @@
 //! which hands a column's cards to crack in a new tab. And the board's settings.
 
 use super::form::{self, Spec};
-use super::{KanbanView, Page, button, field, heading, link};
+use super::style;
+use super::{KanbanView, Page, button, field, field_block, heading, link};
 use crate::ui::theme;
 use autokan::actions::boards::{CardView, ColumnView};
 use gpui::{
@@ -130,18 +131,30 @@ impl KanbanView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.))
-            .px(px(16.))
+            .gap(px(10.))
+            .px(px(20.))
             .py(px(10.))
+            .border_b_1()
+            .border_color(theme::border())
             .child(
                 link("crumb-team", board.team_name.clone())
                     .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Team(team_id), cx))),
             )
-            .child(div().text_color(theme::muted()).child("›"))
+            .child(
+                div()
+                    .text_color(theme::muted())
+                    .text_size(px(16.))
+                    .child("›"),
+            )
             .child(link("crumb-project", board.project_name.clone()).on_click(
                 cx.listener(move |this, _, _, cx| this.go(Page::Project(project_id), cx)),
             ))
-            .child(div().text_color(theme::muted()).child("›"))
+            .child(
+                div()
+                    .text_color(theme::muted())
+                    .text_size(px(16.))
+                    .child("›"),
+            )
             .child(
                 div()
                     .font_weight(FontWeight::BOLD)
@@ -149,12 +162,11 @@ impl KanbanView {
                     .child(board.name.clone()),
             );
         if board.synced {
-            crumbs = crumbs.child(
-                div()
-                    .text_size(theme::SMALL_SIZE)
-                    .text_color(theme::secondary())
-                    .child("⟳ synced"),
-            );
+            crumbs = crumbs.child(div().child(style::pill(
+                "⟳ synced",
+                theme::raised_high(),
+                theme::secondary(),
+            )));
         }
         crumbs = crumbs.child(div().flex_1());
         if board.access.manage {
@@ -168,36 +180,73 @@ impl KanbanView {
             .min_h_0()
             .flex()
             .flex_row()
-            .gap(px(10.))
-            .px(px(16.))
+            .items_start()
+            .gap(px(14.))
+            .px(px(20.))
+            .pt(px(16.))
             .pb(px(16.))
             .overflow_x_scroll();
         for column in &board.columns {
             columns = columns.child(self.render_column(&board, column, cx));
         }
-        if board.access.manage {
-            let new_column = self.input("new-column", "New column", cx);
+        if board.access.manage && self.adding != Some(0) {
             columns = columns.child(
                 div()
-                    .w(px(240.))
+                    .id("add-column-open")
+                    .w(px(220.))
                     .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(field(&new_column))
-                    .child(button("add-column", "Add column").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let name = this.take_input("new-column", cx);
-                            if !name.is_empty() {
-                                this.act(
-                                    "POST",
-                                    format!("/api/v1/boards/{board_id}/columns"),
-                                    json!({"name": name}),
-                                    cx,
-                                );
-                            }
-                        },
-                    ))),
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(px(style::RADIUS))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(theme::raised_max())
+                    .cursor_pointer()
+                    .text_color(theme::muted())
+                    .hover(|d| d.text_color(theme::text()).border_color(theme::primary()))
+                    .child("+ Add a column")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.adding = Some(0);
+                        cx.notify();
+                    })),
+            );
+        }
+        if board.access.manage && self.adding == Some(0) {
+            let new_column = self.input("new-column", "Column name", cx);
+            columns = columns.child(
+                style::panel(false)
+                    .w(px(260.))
+                    .flex_none()
+                    .p(px(10.))
+                    .gap(px(8.))
+                    .child(field_block(&new_column))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(10.))
+                            .items_center()
+                            .child(button("add-column", "Add column").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let name = this.take_input("new-column", cx);
+                                    if !name.is_empty() {
+                                        this.act(
+                                            "POST",
+                                            format!("/api/v1/boards/{board_id}/columns"),
+                                            json!({"name": name}),
+                                            cx,
+                                        );
+                                    }
+                                    this.adding = None;
+                                },
+                            )))
+                            .child(link("add-column-cancel", "Cancel").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.adding = None;
+                                    cx.notify();
+                                },
+                            ))),
+                    ),
             );
         }
         div()
@@ -227,19 +276,18 @@ impl KanbanView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.))
+            .gap(px(8.))
+            .px(px(12.))
+            .pt(px(10.))
+            .pb(px(4.))
             .child(
                 div()
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme::text())
-                    .child(column.name.clone()),
+                    .child(column.name.to_uppercase()),
             )
-            .child(
-                div()
-                    .text_color(theme::muted())
-                    .child(cards.len().to_string()),
-            )
-            .child(div().flex_1());
+            .child(div().flex_1())
+            .child(style::count(cards.len()));
         if board.access.manage {
             let name = column.name.clone();
             header = header
@@ -251,8 +299,9 @@ impl KanbanView {
                     |dragged, _, _, cx| cx.new(|_| DragPreview(dragged.name.clone().into())),
                 )
                 .child(
-                    link(("column-edit", column_id as usize), "edit")
-                        .text_size(theme::SMALL_SIZE)
+                    link(("column-edit", column_id as usize), "⋯")
+                        .px(px(4.))
+                        .text_color(theme::muted())
                         .on_click(cx.listener({
                             let column = column.clone();
                             move |this, _, _, cx| {
@@ -270,26 +319,36 @@ impl KanbanView {
                         })),
                 );
         }
-        if !cards.is_empty() && board.access.participant() {
-            header = header.child(
-                link(("column-agent", column_id as usize), "Send to agent")
+        // Send To Agent, as a quiet chip under the header.
+        let agent = (!cards.is_empty() && board.access.participant()).then(|| {
+            div().flex().flex_row().px(px(12.)).pb(px(6.)).child(
+                div()
+                    .id(("column-agent", column_id as usize))
+                    .flex_none()
+                    .px(px(8.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(theme::raised_max())
                     .text_size(theme::SMALL_SIZE)
+                    .text_color(theme::muted())
+                    .cursor_pointer()
+                    .hover(|d| {
+                        d.text_color(theme::primary())
+                            .border_color(theme::primary())
+                    })
+                    .child("✦ Send to agent")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.send_column_to_agent(column_id, window, cx)
                     })),
-            );
-        }
-        let mut list = div()
+            )
+        });
+        let list = style::panel(true)
             .id(("column", column_id as usize))
             .w(px(280.))
             .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .p(px(8.))
-            .bg(theme::raised())
-            .overflow_y_scroll()
+            .max_h_full()
             // Dropped on the column itself: to its end.
             .drag_over::<DraggedCard>(|style, _, _, _| style.bg(theme::raised_high()))
             .on_drop(cx.listener(move |this, dragged: &DraggedCard, _, cx| {
@@ -306,10 +365,21 @@ impl KanbanView {
             .on_drop(cx.listener(move |this, dragged: &DraggedColumn, _, cx| {
                 this.reorder_column(dragged.id, column_id, cx)
             }))
-            .child(header);
+            .child(header)
+            .children(agent);
+        // The cards, scrolling when the column is taller than the window.
+        let mut body = div()
+            .id(("column-cards", column_id as usize))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(8.))
+            .pb(px(8.))
+            .min_h_0()
+            .overflow_y_scroll();
         if editing {
             let path = format!("/api/v1/columns/{column_id}");
-            list = list
+            body = body
                 .child(self.render_form(
                     &format!("column-{column_id}"),
                     "Save column",
@@ -334,34 +404,68 @@ impl KanbanView {
                 );
         }
         for (position, card) in cards.iter().enumerate() {
-            list = list.child(self.render_card_tile(card, column_id, position, cx));
+            body = body.child(self.render_card_tile(card, column_id, position, cx));
         }
-        if board.access.create_cards {
+        if board.access.create_cards && self.adding != Some(column_id) {
+            body = body.child(
+                div()
+                    .id(("add-card-open", column_id as usize))
+                    .px(px(4.))
+                    .py(px(4.))
+                    .cursor_pointer()
+                    .text_color(theme::muted())
+                    .hover(|d| d.text_color(theme::text()))
+                    .child("+ Add a card")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.adding = Some(column_id);
+                        cx.notify();
+                    })),
+            );
+        }
+        if board.access.create_cards && self.adding == Some(column_id) {
             let key = format!("new-card-{column_id}");
-            let input = self.input(&key, "Add a card", cx);
-            list =
-                list.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.))
-                        .child(field(&input))
-                        .child(button(("add-card", column_id as usize), "+").on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let title = this.take_input(&format!("new-card-{column_id}"), cx);
-                                if !title.is_empty() {
-                                    this.act(
-                                        "POST",
-                                        format!("/api/v1/columns/{column_id}/cards"),
-                                        json!({"title": title}),
-                                        cx,
-                                    );
-                                }
-                            }),
-                        )),
-                );
+            let input = self.input(&key, "Card title", cx);
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(field_block(&input))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(
+                                button(("add-card", column_id as usize), "Add card").on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        let title =
+                                            this.take_input(&format!("new-card-{column_id}"), cx);
+                                        if !title.is_empty() {
+                                            this.act(
+                                                "POST",
+                                                format!("/api/v1/columns/{column_id}/cards"),
+                                                json!({"title": title}),
+                                                cx,
+                                            );
+                                        }
+                                        this.adding = None;
+                                    }),
+                                ),
+                            )
+                            .child(
+                                link(("add-card-cancel", column_id as usize), "Cancel").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.adding = None;
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    ),
+            );
         }
-        list
+        list.child(body)
     }
 
     fn render_card_tile(
@@ -372,21 +476,10 @@ impl KanbanView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let card_id = card.id;
-        let mut tile = div()
+        let mut tile = style::tile()
             .id(("card", card.id as usize))
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .p(px(8.))
-            .bg(theme::raised_high())
-            .border_l_2()
-            .border_color(if card.editable {
-                theme::primary()
-            } else {
-                theme::border()
-            })
             .cursor_pointer()
-            .hover(|d| d.bg(theme::selected_bg()))
+            .hover(|d| d.border_color(theme::primary()))
             .on_click(cx.listener(move |this, _, _, cx| this.open_card(card_id, cx)));
         if !card.labels.is_empty() {
             let mut labels = div().flex().flex_row().flex_wrap().gap(px(4.));
@@ -399,7 +492,8 @@ impl KanbanView {
         let mut meta = div()
             .flex()
             .flex_row()
-            .gap(px(8.))
+            .items_center()
+            .gap(px(10.))
             .text_size(theme::SMALL_SIZE)
             .text_color(theme::muted());
         if !card.description.trim().is_empty() {
@@ -413,14 +507,21 @@ impl KanbanView {
         }
         if !card.assignees.is_empty() {
             meta = meta.child(div().flex_1()).child(
-                card.assignees
-                    .iter()
-                    .map(|a| initials(&a.display_name))
-                    .collect::<Vec<_>>()
-                    .join(" "),
+                div().flex().flex_row().gap(px(2.)).children(
+                    card.assignees
+                        .iter()
+                        .map(|a| style::avatar(&a.display_name, 22.)),
+                ),
             );
         }
-        tile = tile.child(meta);
+        // An empty meta line would only add space.
+        if !card.description.trim().is_empty()
+            || card.comment_count > 0
+            || card.jira.is_some()
+            || !card.assignees.is_empty()
+        {
+            tile = tile.child(meta);
+        }
         if card.editable {
             tile = tile
                 .on_drag(
@@ -713,18 +814,10 @@ pub fn label_color(name: &str) -> gpui::Hsla {
 }
 
 pub fn label_chip(name: &str, color: &str) -> gpui::Div {
-    div()
-        .px(px(6.))
-        .text_size(theme::SMALL_SIZE)
-        .bg(label_color(color))
-        .text_color(gpui::rgb(0x101010))
-        .child(name.to_owned())
-}
-
-pub fn initials(name: &str) -> String {
-    name.split_whitespace()
-        .filter_map(|w| w.chars().next())
-        .take(2)
-        .collect::<String>()
-        .to_uppercase()
+    style::pill(
+        name.to_owned(),
+        label_color(color),
+        gpui::rgb(0xFFFFFF).into(),
+    )
+    .font_weight(FontWeight::BOLD)
 }
