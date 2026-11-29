@@ -668,3 +668,25 @@ fn the_model_asks_and_a_host_or_nobody_answers() {
     assert!(child.wait().unwrap().success());
     assert_eq!(result, "SQLite, in memory");
 }
+
+#[test]
+fn review_runs_read_only() {
+    let env = Env::new("review");
+    env.run("/review commit HEAD", &[]);
+    let first: Value = serde_json::from_str(&env.requests()[0]).unwrap();
+    let tools: Vec<&str> = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    assert!(
+        tools.contains(&"read") && tools.contains(&"grep"),
+        "{tools:?}"
+    );
+    assert!(
+        !tools.contains(&"edit") && !tools.contains(&"bash"),
+        "{tools:?}"
+    );
+    assert!(first.to_string().contains("Review commit HEAD"));
+}

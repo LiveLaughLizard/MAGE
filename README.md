@@ -515,6 +515,11 @@ They run in the sandbox with the repository's command-running settings switched 
 (fsmonitor, hooks, external diff), so reading an untrusted repository can't run its code.
 The sidebar shows the branch, commits ahead and behind, and the number of changed files.
 
+**`/review`** asks for a code review, read-only (it runs as the Plan agent): the
+uncommitted changes by default, or `/review branch [base]`, `/review commit <ref>`,
+`/review pr <number>` (needs `gh`). Findings come most serious first, with `path:line`,
+what goes wrong and how to fix it.
+
 **`/commit`** asks the model to read the diff and the repository's log, then draft a
 message in the same style. The commit itself always waits for you on the approval card,
 even in YOLO mode, and it never happens in headless runs.
@@ -877,7 +882,7 @@ bash  = "ask"             # or "allow" for commands on neither list
 **Modes** are in the command palette (`ctrl-p`) and as slash commands:
 - **Normal**
 - **Accept edits:** file edits in the project never ask.
-- **Review edits** (`/review`): every file change asks first, and the card shows it hunk
+- **Review edits** (`/review-edits`): every file change asks first, and the card shows it hunk
   by hunk. Untick the parts you don't want and press `p` (Apply selected); the model
   is told exactly which changes landed and which were rejected. When the model changes
   several files in one step, they come as one card, file by file.

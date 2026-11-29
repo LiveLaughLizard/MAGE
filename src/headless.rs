@@ -104,6 +104,11 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
                 }
             }
         }
+        // A code review only reads: it runs as the Plan agent.
+        let mut selection = selection;
+        if workspace.reads_only(&options.prompt) {
+            selection.agent = crate::tools::Agent::Plan;
+        }
         let mut config = workspace.turn_config(&selection)?;
         config.max_steps = options.max_steps;
         // A one-shot run learns only when asked: the review costs a few more requests,

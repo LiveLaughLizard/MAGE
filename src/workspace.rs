@@ -231,6 +231,10 @@ impl Workspace {
             };
             return Some((format!("{COMMIT_PROMPT}{hint}"), "commit".to_owned()));
         }
+        // Built-in: `/review [target]` reviews changes (read-only; see `reads_only`).
+        if name == "review" && self.skill("review").is_none() {
+            return Some((review_prompt(args), "review".to_owned()));
+        }
         // Built-in: `/learn [focus]` writes or improves a skill from this session.
         if name == "learn" && self.skill("learn").is_none() {
             let focus = match args.trim() {
@@ -264,6 +268,69 @@ impl Workspace {
         };
         shown.trim_end_matches('/').to_owned()
     }
+}
+
+/// Whether `input` is a built-in command that only reads (`/review`), so its turn runs
+/// as the Plan agent.
+impl Workspace {
+    pub fn reads_only(&self, input: &str) -> bool {
+        let Some(rest) = input.strip_prefix('/') else {
+            return false;
+        };
+        let name = rest.split_whitespace().next().unwrap_or("");
+        name == "review" && self.skill("review").is_none()
+    }
+}
+
+/// The request behind `/review [uncommitted | branch [base] | commit <ref> | pr <n>]`.
+fn review_prompt(args: &str) -> String {
+    let words: Vec<&str> = args.split_whitespace().collect();
+    let (what, how) = match words.as_slice() {
+        [] | ["uncommitted"] => (
+            "the uncommitted changes".to_owned(),
+            "Get them with git_status and git_diff (both staged and unstaged); read new \
+             untracked files that belong to the change."
+                .to_owned(),
+        ),
+        ["branch"] | ["branch", ..] => {
+            let base = words.get(1).copied().unwrap_or("the default branch");
+            (
+                format!("this branch's changes against {base}"),
+                format!(
+                    "Find the merge base with {base} (`git merge-base HEAD {base}`; for the \
+                     default branch, try main, then master, then the remote's HEAD) and diff \
+                     from it to HEAD. Read the commit messages with git_log for intent."
+                ),
+            )
+        }
+        ["commit", reference, ..] => (
+            format!("commit {reference}"),
+            format!("Read it with git_show {reference}."),
+        ),
+        ["pr", number, ..] => (
+            format!("pull request {number}"),
+            format!(
+                "Get it with `gh pr view {number}` (title, description) and `gh pr diff \
+                 {number}`. If `gh` isn't available or signed in, say so and stop."
+            ),
+        ),
+        other => (
+            other.join(" "),
+            "Work out from git which changes those are, and review them.".to_owned(),
+        ),
+    };
+    format!(
+        "Review {what}. {how}
+
+Read the surrounding code where a change depends on it: a diff alone hides most bugs. \
+Then report what you found, most serious first:
+- bugs: wrong results, crashes, data loss, races, security holes, broken error handling;
+- behaviour that changed in a way callers or users won't expect;
+- missing or wrong tests for what changed.
+For each finding give `path:line`, what goes wrong and in what situation, and how to fix \
+it. Leave out style and naming unless they hide a bug. If you find nothing worth fixing, \
+say so plainly; don't invent findings. Don't change any files."
+    )
 }
 
 const LEARN_PROMPT: &str = "\
@@ -336,4 +403,19 @@ fn judge(
             Ok(completion.message.text())
         })
     })
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::review_prompt;
+
+    #[test]
+    fn each_target_says_how_to_get_its_diff() {
+        assert!(review_prompt("").starts_with("Review the uncommitted changes."));
+        assert!(review_prompt("branch develop").contains("git merge-base HEAD develop"));
+        assert!(review_prompt("branch").contains("try main, then master"));
+        assert!(review_prompt("commit abc123").contains("git_show abc123"));
+        assert!(review_prompt("pr 42").contains("gh pr diff 42"));
+        assert!(review_prompt("").contains("Don't change any files."));
+    }
 }

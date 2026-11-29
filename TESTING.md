@@ -54,6 +54,10 @@ and how it feels to use.
 - [ ] **Context overflow**: compact and retry when a provider says the prompt is too
   long. Check by setting a model's `context` higher than it really is and filling it.
 
+- [ ] **`/review pr <number>`** with `gh` signed in, and `/review branch` on a repo whose
+  default branch is `master` or only on the remote. `/review` of uncommitted changes
+  was checked on GLM.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read
@@ -101,3 +105,5 @@ and how it feels to use.
 - 2026-11-28: **Prompt box grows with wrapped text** in an open session, capped at
   three rows with the scroll bar (screenshots in the isolated display).
 - 2026-11-28: **Session title from the model** (GLM): "Rename most_common to mode".
+- 2026-11-28: **`/review`** of uncommitted changes (GLM): read-only tools only, findings
+  with `path:line`, most serious first.

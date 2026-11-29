@@ -100,9 +100,14 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["acceptedits"],
     ),
     (
-        "review",
+        "review-edits",
         "Review edits: approve each file change, hunk by hunk",
-        &["review-edits"],
+        &[],
+    ),
+    (
+        "review",
+        "Code review: uncommitted changes, or /review branch [base], commit <ref>, pr <number>",
+        &["code-review"],
     ),
     ("normal", "Normal mode: ask before risky actions", &[]),
     ("sandbox", "Sandbox shell commands: on / off", &[]),
@@ -940,7 +945,14 @@ impl CrackView {
             }
             Some("yolo") => self.toggle_yolo(cx),
             Some("accept-edits") => self.set_mode(crate::policy::Mode::AcceptEdits, cx),
-            Some("review") => self.set_mode(crate::policy::Mode::Review, cx),
+            Some("review-edits") => self.set_mode(crate::policy::Mode::Review, cx),
+            Some("review") => {
+                if self.running.is_some() {
+                    self.show_toast("Wait for the reply to finish first.", true, cx);
+                } else {
+                    self.start_turn(format!("/review {args}").trim_end().to_owned(), cx);
+                }
+            }
             Some("normal") => self.set_mode(crate::policy::Mode::Normal, cx),
             Some("sandbox") => self.toggle_sandbox(false, cx),
             Some("sandbox-network") => self.toggle_sandbox(true, cx),
@@ -1079,8 +1091,13 @@ impl CrackView {
         }
         // Skills crack learned since the last turn are on offer from this one.
         self.ws.refresh_skills();
+        // A code review only reads: it runs as the Plan agent whatever is selected.
+        let mut selection = self.selection.clone();
+        if self.ws.reads_only(&text) {
+            selection.agent = Agent::Plan;
+        }
         // The model may have been picked before discovery finished.
-        let config = match self.ws.turn_config(&self.selection) {
+        let config = match self.ws.turn_config(&selection) {
             Ok(mut config) => {
                 config.context_tokens = self.session.context_tokens;
                 config.hooks.set_session(&self.session.id);
@@ -1749,20 +1766,19 @@ impl CrackView {
         ]
         .into_iter()
         .collect();
-        let group = |name: &str| match name {
-            "new" | "sessions" | "rename" | "pin" | "branch" | "copy" | "tab" | "close" | "btw" => {
-                "Session"
-            }
-            "settings" => "System",
-            "models" | "effort" | "agents" | "connect" => "Agent",
-            "skills" | "init" | "reload" | "cd" | "compact" | "undo" | "redo" | "diff"
-            | "trust-hooks" | "commit" | "learn" | "memory" | "remember" | "export-memory"
-            | "usage" | "extensions" | "plugin" | "export" => "Session",
-            "yolo" | "accept-edits" | "review" | "normal" | "sandbox" | "sandbox-network" => {
-                "Safety"
-            }
-            _ => "System",
-        };
+        let group =
+            |name: &str| match name {
+                "new" | "sessions" | "rename" | "pin" | "branch" | "copy" | "tab" | "close"
+                | "btw" => "Session",
+                "settings" => "System",
+                "models" | "effort" | "agents" | "connect" => "Agent",
+                "skills" | "init" | "reload" | "cd" | "compact" | "undo" | "redo" | "diff"
+                | "trust-hooks" | "commit" | "learn" | "memory" | "remember" | "export-memory"
+                | "usage" | "extensions" | "plugin" | "export" => "Session",
+                "yolo" | "accept-edits" | "review-edits" | "normal" | "sandbox"
+                | "sandbox-network" => "Safety",
+                _ => "System",
+            };
         let mut items: Vec<PickerItem> = COMMANDS
             .iter()
             .filter(|(name, _, _)| {
