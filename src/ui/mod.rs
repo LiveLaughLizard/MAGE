@@ -20,6 +20,7 @@ mod titlebar;
 mod undo;
 mod video;
 mod view;
+mod voice;
 mod welcome;
 
 use crate::workspace::{Selection, Workspace};
@@ -53,6 +54,7 @@ actions!(
         CloseTabArmed,
         Quit,
         CopyLast,
+        Listen,
         PageUp,
         PageDown,
         ScrollTop,
@@ -105,6 +107,7 @@ pub(crate) const KEYMAP: &[(&str, &str)] = &[
     ("ctrl-x k", "Skills"),
     ("ctrl-x b", "Toggle sidebar"),
     ("ctrl-x y", "Copy last response"),
+    ("ctrl-x v", "Talk: say a prompt (again to stop)"),
     ("ctrl-x o", "Write the prompt in your editor ($EDITOR)"),
     ("ctrl-`", "Terminal pane: open, focus, hide"),
     (
@@ -163,6 +166,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-5", OpenRecent5, ws),
         KeyBinding::new("ctrl-x b", ToggleSidebar, ws),
         KeyBinding::new("ctrl-x y", CopyLast, ws),
+        KeyBinding::new("ctrl-x v", Listen, ws),
         KeyBinding::new("ctrl-x q", Quit, ws),
         KeyBinding::new("ctrl-x o", OpenEditor, ws),
         KeyBinding::new("ctrl-x s", StashPrompt, ws),

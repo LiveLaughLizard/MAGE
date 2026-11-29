@@ -73,6 +73,16 @@ impl CrackView {
             },
             false,
         ));
+        items.push(item(
+            "speak_replies",
+            "Speak replies (read every answer aloud; [voice] in the config picks the voice)",
+            if crate::state::State::load().speak_replies.unwrap_or(false) {
+                "on".into()
+            } else {
+                "off".into()
+            },
+            false,
+        ));
         #[cfg(feature = "web-ui")]
         items.push(item(
             "web_ui",
@@ -134,6 +144,7 @@ impl CrackView {
                 "theme" | "font" => "Appearance".into(),
                 "web_ui" => "Access".into(),
                 "kanban" => "Appearance".into(),
+                "speak_replies" => "Voice".into(),
                 "effort" | "explorer_model" | "mode" | "server_compaction"
                 | "clear_tool_results" => "Agent".into(),
                 _ => "Permissions".into(),
@@ -155,6 +166,10 @@ impl CrackView {
                 .chain(theme::user_themes().into_iter().map(|n| (n.clone(), n)))
                 .map(|(id, title)| choice(&id, &title, current == id))
                 .collect()
+            }
+            Some("speak_replies") => {
+                let on = crate::state::State::load().speak_replies.unwrap_or(false);
+                vec![choice("off", "Off", !on), choice("on", "On", on)]
             }
             #[cfg(feature = "kanban")]
             Some("kanban") => vec![
@@ -303,6 +318,14 @@ impl CrackView {
                 theme::set_theme(value);
                 crate::state::State::update(|s| s.theme = Some(value.to_owned()));
                 cx.refresh_windows();
+            }
+            "speak_replies" => {
+                let on = value == "on";
+                crate::state::State::update(|s| s.speak_replies = Some(on));
+                if !on {
+                    self.stop_speaking();
+                }
+                cx.notify();
             }
             #[cfg(feature = "kanban")]
             "kanban" => {

@@ -200,6 +200,36 @@ impl CrackView {
                     })),
             );
 
+        // Talking: click to say a prompt (ctrl-x v); what the assistant is doing.
+        let listening = self.voice.listening.is_some();
+        meta = meta
+            .child(div().text_color(theme::muted()).child("·"))
+            .child(
+                div()
+                    .id("meta-voice")
+                    .cursor_pointer()
+                    .hover(|d| d.underline())
+                    .text_color(if listening {
+                        theme::error()
+                    } else {
+                        theme::muted()
+                    })
+                    .child(if listening { "listening…" } else { "talk" })
+                    .on_click(cx.listener(|this, _, window, cx| this.listen(window, cx))),
+            );
+        if self.voice.assistant.is_some() {
+            meta = meta.child(
+                div()
+                    .id("meta-voice-on")
+                    .cursor_pointer()
+                    .text_color(theme::success())
+                    .child("voice on")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.voice_command("off", window, cx)),
+                    ),
+            );
+        }
+
         // The permission mode, when it isn't the normal one.
         match self.selection.mode {
             crate::policy::Mode::Normal => {}
@@ -1759,6 +1789,7 @@ impl Render for CrackView {
                 this.open_picker(PickerKind::Settings, window, cx)
             }))
             .on_action(cx.listener(|this, _: &CopyLast, _, cx| this.copy_last(cx)))
+            .on_action(cx.listener(|this, _: &Listen, window, cx| this.listen(window, cx)))
             .on_action(cx.listener(|this, _: &super::OpenEditor, _, cx| this.open_editor(cx)))
             .on_action(cx.listener(|this, _: &super::StashPrompt, _, cx| this.stash_prompt("", cx)))
             .on_action(cx.listener(|this, _: &super::ToggleTerminal, window, cx| {

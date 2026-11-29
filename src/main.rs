@@ -71,6 +71,7 @@ mod transfer;
 mod ui;
 mod update;
 mod usage;
+mod voice;
 #[cfg(feature = "web-ui")]
 mod web;
 mod websearch;

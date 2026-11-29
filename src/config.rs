@@ -108,6 +108,8 @@ pub struct Config {
     pub kanban_server: Option<String>,
     /// An outside memory service (`[memory_service]`, from the user's own config only).
     pub memory_service: crate::memory_service::Settings,
+    /// Talking to crack (`[voice]`, from the user's own config only).
+    pub voice: crate::voice::Settings,
     /// Models the `mixture` tool asks (`[mixture] models`, `aggregator`).
     pub mixture: crate::mixture::Settings,
     /// In a profile: share the main sessions, memory and usage (read when choosing the
@@ -274,6 +276,7 @@ impl Config {
                 // A project doesn't choose where commands run, or where memories go.
                 layer.shell = Default::default();
                 layer.memory_service = Default::default();
+                layer.voice = Default::default();
             }
             config.overlay(layer);
         }
@@ -407,6 +410,9 @@ impl Config {
         }
         if layer.memory_service.name().is_some() {
             self.memory_service = layer.memory_service;
+        }
+        if layer.voice != Default::default() {
+            self.voice = layer.voice;
         }
         if layer.video_model.is_some() {
             self.video_model = layer.video_model;

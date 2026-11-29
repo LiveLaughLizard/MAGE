@@ -194,6 +194,16 @@ and how it feels to use.
 - [ ] **Signing in to a shared kanban server**: set `kanban_server`, sign in with a
   password, LDAP, and single sign-on through the browser (the localhost callback).
 
+- [ ] **Voice with a real microphone and speakers**: `ctrl-x v` and the talk button
+  (including pressing again to stop), `/voice on` with a person saying the wake word
+  and a request, Speak replies, Esc stopping speech, and that the assistant doesn't
+  hear itself. OpenAI transcription and speech with a real key; Piper, espeak-ng and
+  `say` reading an answer; the default inputs on macOS (avfoundation) and Windows
+  (dshow). Checked: recording, silence detection, the wake word and whisper.cpp
+  transcription on a synthesized recording standing in for the microphone (the
+  ignored test `voice::tests::records_hears_the_wake_word_and_transcribes`), and the
+  talk control on the prompt line by screenshot.
+
 ## Platforms (needs the hardware)
 
 - [ ] **macOS**: CI builds only. The Seatbelt sandbox, the window, and the release

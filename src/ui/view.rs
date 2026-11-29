@@ -81,6 +81,11 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["board", "tasks", "cards", "autokan"],
     ),
     (
+        "voice",
+        "The voice assistant: /voice on (say the wake word, then ask), /voice off",
+        &["talk", "speak", "wake word", "microphone"],
+    ),
+    (
         "stats",
         "Usage over time: spending and tokens by day, model and project (/stats 7, /stats all)",
         &["analytics", "spending", "costs"],
@@ -266,6 +271,8 @@ pub struct CrackView {
     pub(super) terminal_open: bool,
     /// The analytics view, while it's open.
     pub(super) stats: Option<super::stats::Stats>,
+    /// Listening and speaking.
+    pub(super) voice: super::voice::Voice,
     /// The kanban view (made the first time it's shown), and whether it's showing.
     #[cfg(feature = "kanban")]
     pub(super) kanban: Option<Entity<super::kanban::KanbanView>>,
@@ -429,6 +436,7 @@ impl CrackView {
             terminal: None,
             terminal_open: false,
             stats: None,
+            voice: Default::default(),
             #[cfg(feature = "kanban")]
             kanban: None,
             showing_kanban: false,
@@ -1042,6 +1050,7 @@ impl CrackView {
                 #[cfg(not(feature = "kanban"))]
                 self.show_toast("This build of crack has no kanban.", true, cx);
             }
+            Some("voice") => self.voice_command(args, window, cx),
             Some("stats") => {
                 let days = args
                     .split_whitespace()
@@ -1365,6 +1374,9 @@ impl CrackView {
                 self.queued.splice(0..0, left);
             }
             crate::recovery::clear(&self.session.id);
+            if !interrupted {
+                self.speak_answer(cx);
+            }
             self.keep_cache_warm(cx);
             self.refresh_git(cx);
             self.esc_armed = None;
@@ -2013,7 +2025,7 @@ impl CrackView {
     }
 
     pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
-        if self.stats.take().is_some() || self.diff_view.take().is_some() {
+        if self.stop_speaking() || self.stats.take().is_some() || self.diff_view.take().is_some() {
             cx.notify();
             return;
         }

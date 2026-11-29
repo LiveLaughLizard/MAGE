@@ -32,6 +32,9 @@ pub struct State {
     /// Chosen in Settings: the left bar that switches between crack and the kanban.
     #[serde(default)]
     pub kanban: Option<bool>,
+    /// Chosen in Settings: read every answer aloud.
+    #[serde(default)]
+    pub speak_replies: Option<bool>,
 }
 
 /// The state as last loaded or saved by this process. Saves go through the store's

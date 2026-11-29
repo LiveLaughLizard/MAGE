@@ -947,6 +947,35 @@ goal shows above the prompt; `/goal pause`, `/goal resume`, `/goal clear`. Headl
 message in the same style. The commit itself always waits for you on the approval card,
 even in YOLO mode, and it never happens in headless runs.
 
+## Voice
+
+Talk to crack instead of typing, and have it answer aloud:
+
+- **`ctrl-x v`** (or **talk** on the prompt line) listens until you pause and puts what
+  you said in the prompt, to check and send. Press it again to stop early.
+- **`/voice on`** is the hands-free assistant: say the wake word ("hey crack"), pause
+  for "Listening…", then ask. It sends what it heard, reads the answer aloud and waits
+  for the wake word again. `/voice off` (or **voice on** on the prompt line) stops it.
+- **Speak replies** in Settings reads every answer aloud. Esc stops the speech.
+
+Sound goes through ffmpeg (the microphone) and ffplay. Speech becomes text with
+OpenAI's transcription (your OpenAI key) or [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+on this machine; answers are read by OpenAI's speech, [Piper](https://github.com/rhasspy/piper),
+espeak-ng or macOS's `say`. The wake word only listens locally, with whisper.cpp, so
+nothing leaves the machine until it's heard. Code in an answer isn't read out.
+
+```toml
+[voice]                                   # your own config only
+whisper_model = "~/models/ggml-base.en.bin"  # local speech to text (listen = "whisper")
+wake_model = "~/models/ggml-tiny.en.bin"  # small and quick, for the wake word
+speak = "piper"                           # or "openai", "espeak", "say", "off"
+voice = "~/voices/en_US-amy-medium.onnx"  # the Piper model, or an OpenAI or espeak voice
+# wake_word = "hey crack"; language = "en"
+# input = "pulse:default"                 # ffmpeg's format:device (Windows: "dshow:audio=Microphone")
+```
+
+Builds without `cloud` use only the local programs.
+
 ## Memory
 
 crack remembers useful facts about each project between sessions: your corrections and
