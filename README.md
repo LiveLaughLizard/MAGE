@@ -976,6 +976,25 @@ voice = "~/voices/en_US-amy-medium.onnx"  # the Piper model, or an OpenAI or esp
 
 Builds without `cloud` use only the local programs.
 
+## Desktop control
+
+With desktop control on, the model can look at your screen and use the mouse and
+keyboard, for apps and dialogs no other tool reaches. It's off unless your own config
+turns it on, and every screenshot, click and keypress asks first (unless a rule
+allows `desktop`, or in YOLO mode):
+
+```toml
+[desktop]
+enabled = true
+# backend = "x11"   # or "wayland", "macos", "windows" (default: this session's)
+```
+
+It uses each platform's programs: on X11 `xdotool` (with `maim` or ImageMagick's
+`import`), on Wayland `grim` or KDE's `spectacle` with `ydotool` (and `ydotoold`
+running), on macOS `screencapture` and `cliclick`, and PowerShell on Windows.
+Screenshots reach the model scaled to fit 1280×800, and the positions it gives are
+scaled back.
+
 ## Memory
 
 crack remembers useful facts about each project between sessions: your corrections and

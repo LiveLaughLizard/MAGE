@@ -204,6 +204,13 @@ and how it feels to use.
   ignored test `voice::tests::records_hears_the_wake_word_and_transcribes`), and the
   talk control on the prompt line by screenshot.
 
+- [ ] **Desktop control on a real desktop**: Wayland with `grim` and with `spectacle`
+  (KDE) and `ydotool`, macOS with `cliclick` (a Retina screen: clicks land where the
+  screenshot shows), Windows with PowerShell (and display scaling), and the approval
+  card for each action. Checked: X11 on an Xvfb display of its own (screenshot scaled
+  from 2560×1600, a click, typing and keys reaching an xterm; the ignored test
+  `desktop_control::tests::screenshots_clicks_and_types_on_x11`).
+
 ## Platforms (needs the hardware)
 
 - [ ] **macOS**: CI builds only. The Seatbelt sandbox, the window, and the release

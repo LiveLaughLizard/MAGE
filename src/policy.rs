@@ -784,6 +784,17 @@ impl Policy {
                 }
             ));
         }
+        // Seeing the screen or acting on it: ask, unless a rule allows it (or YOLO mode).
+        if tool == "desktop" && !self.yolo() && !self.allow.iter().any(|r| r.matches(&call)) {
+            return Decision::Ask(
+                if input["action"] == "screenshot" {
+                    "looks at your screen"
+                } else {
+                    "uses your mouse and keyboard"
+                }
+                .into(),
+            );
+        }
         // Nor is a job that will run later on its own.
         if tool == "schedule" {
             return Decision::Ask("scheduled jobs always ask first".into());
@@ -1173,6 +1184,28 @@ mod tests {
             ),
             Decision::Deny(_)
         ));
+    }
+
+    #[test]
+    fn desktop_control_asks_unless_allowed() {
+        let p = policy(Default::default());
+        for action in ["screenshot", "click", "type"] {
+            assert!(
+                matches!(
+                    p.check("desktop", &json!({"action": action})),
+                    Decision::Ask(_)
+                ),
+                "{action}"
+            );
+        }
+        let p = policy(PermissionsConfig {
+            allow: vec!["desktop".into()],
+            ..Default::default()
+        });
+        assert_eq!(
+            p.check("desktop", &json!({"action": "click"})),
+            Decision::Allow
+        );
     }
 
     #[test]

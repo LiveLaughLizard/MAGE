@@ -110,6 +110,8 @@ pub struct Config {
     pub memory_service: crate::memory_service::Settings,
     /// Talking to crack (`[voice]`, from the user's own config only).
     pub voice: crate::voice::Settings,
+    /// The `desktop` tool (`[desktop]`, from the user's own config only).
+    pub desktop: crate::desktop_control::Settings,
     /// Models the `mixture` tool asks (`[mixture] models`, `aggregator`).
     pub mixture: crate::mixture::Settings,
     /// In a profile: share the main sessions, memory and usage (read when choosing the
@@ -277,6 +279,7 @@ impl Config {
                 layer.shell = Default::default();
                 layer.memory_service = Default::default();
                 layer.voice = Default::default();
+                layer.desktop = Default::default();
             }
             config.overlay(layer);
         }
@@ -413,6 +416,9 @@ impl Config {
         }
         if layer.voice != Default::default() {
             self.voice = layer.voice;
+        }
+        if layer.desktop.enabled || layer.desktop.backend.is_some() {
+            self.desktop = layer.desktop;
         }
         if layer.video_model.is_some() {
             self.video_model = layer.video_model;

@@ -18,6 +18,7 @@ mod config;
 mod context;
 mod delegate;
 mod desktop;
+mod desktop_control;
 mod docs;
 mod doctor;
 mod execute;

@@ -385,6 +385,10 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     #[cfg(feature = "cloud")]
     all.push(crate::media::video_spec());
     all.push(crate::browser::spec());
+    // Only when the user turned it on.
+    if ctx.config.desktop.enabled {
+        all.push(crate::desktop_control::spec());
+    }
     // Offered to the models trained on it (see `agent::turn_specs`).
     all.push(crate::patch::spec());
     all.push(crate::skills::manage_spec());
@@ -767,6 +771,17 @@ pub fn title(name: &str, input: &Value) -> String {
             }
         }
         "schedule" => format!("Schedule ({}): {}", arg("when"), arg("prompt")),
+        "desktop" => match arg("action").as_str() {
+            "click" | "move" => format!(
+                "Desktop: {} at {}, {}",
+                arg("action"),
+                input["x"],
+                input["y"]
+            ),
+            "type" => format!("Desktop: type \"{}\"", arg("text")),
+            "key" => format!("Desktop: press {}", arg("keys")),
+            other => format!("Desktop: {other}"),
+        },
         "kanban" => match arg("action").as_str() {
             "add" => format!("Kanban: add \"{}\"", arg("title")),
             "move" => format!("Kanban: move #{} to {}", input["card"], arg("column")),
@@ -1183,6 +1198,24 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                     },
                 )
             })
+        }
+        "desktop" => {
+            let (settings, input) = (ctx.config.desktop.clone(), input.clone());
+            tokio::task::spawn_blocking(move || crate::desktop_control::tool(&settings, &input))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r)
+                .map(|(text, images)| {
+                    let mut output = ToolOutput::ok(
+                        text,
+                        ToolMeta {
+                            title: title.clone(),
+                            ..Default::default()
+                        },
+                    );
+                    output.images = images;
+                    output
+                })
         }
         "browser" => crate::browser::run(input, &ctx.browser)
             .await
