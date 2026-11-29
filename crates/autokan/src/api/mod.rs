@@ -3,6 +3,7 @@
 //! account). Requests carry a session token as `Authorization: Bearer`; the same
 //! permission checks and operations as the web pages apply.
 
+mod admin;
 mod boards;
 mod cards;
 mod org;
@@ -31,6 +32,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/logout", post(logout))
         .route("/api/v1/me", get(me))
         .route("/api/v1/auth/native", get(native_page).post(native_confirm))
+        .merge(admin::router())
         .merge(org::router())
         .merge(boards::router())
         .merge(cards::router())

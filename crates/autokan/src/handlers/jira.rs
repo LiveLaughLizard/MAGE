@@ -1,11 +1,11 @@
 //! Jira: the project's connection settings, and the per-card panel (create issue, status, moves).
 use super::redirect;
 use crate::auth::User;
-use crate::db::{query, query_as};
+use crate::db::query_as;
 use crate::error::Res;
 use crate::jira::{self, Client, Settings};
 use crate::ops;
-use crate::perm::{board_access, project_access, require};
+use crate::perm::board_access;
 use crate::views::panel;
 use crate::AppState;
 use axum::extract::{Path, State};
@@ -54,66 +54,6 @@ fn connection_fields(
     }
 }
 
-/// Validated connection fields from either form. A stored secret is only ever sent to the address
-/// it was entered for, so changing the address clears it unless a new one is given.
-struct Connection {
-    base_url: String,
-    auth: String,
-    username: String,
-    token: String,
-    ca_cert: String,
-}
-
-fn connection(
-    f: &SettingsForm,
-    old_url: &str,
-    old_token: &str,
-) -> Res<(Connection, Option<String>)> {
-    let base_url = f.base_url.trim().trim_end_matches('/').to_string();
-    crate::ops::check_base_url(&base_url)?;
-    let moved = base_url != old_url;
-    let token = if !f.token.is_empty() {
-        f.token.clone()
-    } else if moved {
-        String::new()
-    } else {
-        old_token.to_string()
-    };
-    let auth = if f.auth == "bearer" {
-        "bearer"
-    } else {
-        "basic"
-    }
-    .to_string();
-    let username = f.username.trim().to_string();
-    let ca_cert = f.ca_cert.trim().to_string();
-    let problem = if let Err(e) = crate::tls::parse_ca(&ca_cert) {
-        Some(e)
-    } else if base_url.is_empty() {
-        Some("The Jira address is required".to_string())
-    } else if token.is_empty() {
-        Some(if moved && !old_token.is_empty() {
-            "The address changed, so the token must be entered again".to_string()
-        } else {
-            "A token or password is required".to_string()
-        })
-    } else if auth == "basic" && username.is_empty() {
-        Some("An email or username is required for this sign-in method".to_string())
-    } else {
-        None
-    };
-    Ok((
-        Connection {
-            base_url,
-            auth,
-            username,
-            token,
-            ca_cert,
-        },
-        problem,
-    ))
-}
-
 // ---- organization-wide connection (admin panel)
 
 pub async fn platform_panel(state: &AppState) -> Markup {
@@ -150,47 +90,11 @@ pub async fn platform_panel(state: &AppState) -> Markup {
 pub async fn save_platform(
     State(state): State<AppState>,
     user: User,
-    Form(f): Form<SettingsForm>,
+    Form(f): Form<crate::actions::admin::JiraForm>,
 ) -> Res<Response> {
-    require(user.has("admin.jira"))?;
-    let old = jira::platform(&state.db).await;
-    let (c, problem) = connection(&f, &old.base_url, &old.token)?;
-    let mut p = jira::Platform {
-        enabled: f.enabled.is_some(),
-        base_url: c.base_url,
-        auth: c.auth,
-        username: c.username,
-        token: c.token,
-        ca_cert: c.ca_cert,
-    };
-    let mut outcome: Result<String, String> =
-        Ok("Saved. The organization's Jira connection is switched off.".into());
-    if p.enabled {
-        outcome = match problem {
-            Some(e) => Err(e),
-            None => match Client::new(&state, &Settings::default().with_platform(&p)) {
-                Ok(client) => client.check_account().await.map(|who| {
-                    format!("Saved. {who} Team admins can now use it for their projects.")
-                }),
-                Err(e) => Err(e),
-            },
-        };
-    }
-    if outcome.is_err() {
-        p.enabled = false;
-    }
-    crate::db::set_setting(&state.db, "jira", &p).await?;
-    tracing::warn!(
-        "organization Jira connection changed by {} (enabled: {})",
-        user.username,
-        p.enabled
-    );
-    let (key, message) = match outcome {
+    let (key, message) = match crate::actions::admin::save_jira_platform(&state, &user, f).await? {
         Ok(m) => ("msg", m),
-        Err(e) => (
-            "error",
-            format!("Saved, but the connection was left switched off: {e}"),
-        ),
+        Err(e) => ("error", e),
     };
     let q: String = url::form_urlencoded::byte_serialize(message.as_bytes()).collect();
     Ok(redirect(format!("/admin?tab=jira&{key}={q}")))
@@ -275,27 +179,6 @@ pub async fn settings_panel(state: &AppState, project_id: i64, team_admin: bool)
     ))
 }
 
-#[derive(Deserialize)]
-pub struct SettingsForm {
-    #[serde(default)]
-    source: String,
-    #[serde(default)]
-    base_url: String,
-    #[serde(default)]
-    auth: String,
-    #[serde(default)]
-    username: String,
-    #[serde(default)]
-    token: String,
-    #[serde(default)]
-    project_key: String,
-    #[serde(default)]
-    issue_type: String,
-    #[serde(default)]
-    ca_cert: String,
-    enabled: Option<String>,
-}
-
 fn project_back(project_id: i64, key: &str, message: &str) -> Response {
     let q: String = url::form_urlencoded::byte_serialize(message.as_bytes()).collect();
     redirect(format!("/projects/{project_id}?jira_{key}={q}#jira"))
@@ -305,112 +188,14 @@ pub async fn save_settings(
     State(state): State<AppState>,
     user: User,
     Path(id): Path<i64>,
-    Form(f): Form<SettingsForm>,
+    Form(f): Form<crate::actions::admin::JiraForm>,
 ) -> Res<Response> {
-    require(project_access(&state.db, &user, id).await?.team_admin)?;
-    let old = jira::stored_settings(&state.db, id)
-        .await?
-        .unwrap_or_default();
-    let platform = jira::platform(&state.db).await;
-    let use_platform = f.source == "platform";
-    let project_key = f.project_key.trim().to_uppercase();
-    let issue_type = if f.issue_type.trim().is_empty() {
-        "Task".to_string()
-    } else {
-        f.issue_type.trim().to_string()
-    };
-    let enabled = f.enabled.is_some();
-
-    // What gets stored, and what (if anything) stops it from being enabled.
-    let (mut cfg, mut problem) = if use_platform {
-        // The project's own connection fields are kept as they were, in case it switches back.
-        let cfg = Settings {
-            project_id: id,
-            project_key,
-            issue_type,
-            enabled,
-            source: "platform".into(),
-            ..old.clone()
-        };
-        (
-            cfg,
-            (!platform.usable())
-                .then(|| "The organization's Jira connection is not available".to_string()),
-        )
-    } else {
-        let (c, problem) = connection(&f, &old.base_url, &old.token)?;
-        let cfg = Settings {
-            project_id: id,
-            base_url: c.base_url,
-            auth: c.auth,
-            username: c.username,
-            token: c.token,
-            ca_cert: c.ca_cert,
-            project_key,
-            issue_type,
-            enabled,
-            source: "own".into(),
-        };
-        (cfg, problem)
-    };
-    if problem.is_none() && cfg.project_key.is_empty() {
-        problem = Some("The Jira project key is required".into());
-    }
-    let mut outcome: Result<String, String> =
-        Ok("Jira settings saved. Jira is disabled for this project.".into());
-    if cfg.enabled {
-        outcome = match problem {
-            Some(e) => Err(e),
-            None => {
-                let effective = if use_platform {
-                    cfg.clone().with_platform(&platform)
-                } else {
-                    cfg.clone()
-                };
-                match Client::new(&state, &effective) {
-                    Ok(client) => client
-                        .check()
-                        .await
-                        .map(|who| format!("Jira settings saved. {who}")),
-                    Err(e) => Err(e),
-                }
-            }
-        };
-    }
-    if outcome.is_err() {
-        cfg.enabled = false;
-    }
-    query("DELETE FROM jira_settings WHERE project_id = ?")
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    query("INSERT INTO jira_settings (project_id, base_url, auth, username, token, project_key, issue_type, ca_cert, enabled, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(id)
-        .bind(&cfg.base_url)
-        .bind(if cfg.auth.is_empty() { "basic" } else { cfg.auth.as_str() })
-        .bind(&cfg.username)
-        .bind(&cfg.token)
-        .bind(&cfg.project_key)
-        .bind(&cfg.issue_type)
-        .bind(&cfg.ca_cert)
-        .bind(cfg.enabled)
-        .bind(&cfg.source)
-        .execute(&state.db)
-        .await?;
-    tracing::warn!(
-        "Jira settings of project {id} changed by {} (source: {}, enabled: {})",
-        user.username,
-        cfg.source,
-        cfg.enabled
-    );
-    Ok(match outcome {
-        Ok(m) => project_back(id, "msg", &m),
-        Err(e) => project_back(
-            id,
-            "error",
-            &format!("Jira settings saved, but Jira was left disabled: {e}"),
-        ),
-    })
+    Ok(
+        match crate::actions::admin::save_project_jira(&state, &user, id, f).await? {
+            Ok(m) => project_back(id, "msg", &m),
+            Err(e) => project_back(id, "error", &e),
+        },
+    )
 }
 
 // ---------------------------------------------------------------- per-card panel

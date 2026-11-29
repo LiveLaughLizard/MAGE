@@ -411,3 +411,76 @@ async fn signing_in_gives_a_token_and_signing_out_ends_it() {
     let (status, _) = s.call(&token, Method::GET, "/api/v1/me", None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn admins_see_settings_without_secrets_and_save_them() {
+    let s = server().await;
+    let root = autokan::api::local_session(&s.state).await.unwrap();
+    let (_, ana_token) = s.user("ana").await;
+    let (status, _) = s.call(&ana_token, Method::GET, "/api/v1/admin", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "no admin permission");
+
+    // A service, its key stored but never shown back.
+    let saved = s
+        .send(&root, Method::POST, "/api/v1/admin/services", json!({"name": "Claude", "kind": "anthropic", "api_key": "sk-secret", "models": "claude-opus-5-5\nclaude-sonnet-5-5", "enabled": "on"}))
+        .await;
+    assert_eq!(saved["ok"], true, "{saved}");
+    let overview = s.get(&root, "/api/v1/admin").await;
+    let service = &overview["agent"]["services"][0];
+    assert_eq!(
+        (
+            service["has_api_key"].as_bool(),
+            service["models"][1].as_str()
+        ),
+        (Some(true), Some("claude-sonnet-5-5"))
+    );
+    assert!(!overview.to_string().contains("sk-secret"));
+
+    // A role with a permission, mapped to a group.
+    s.send(
+        &root,
+        Method::POST,
+        "/api/v1/admin/roles",
+        json!({"name": "Leads"}),
+    )
+    .await;
+    let role = s.get(&root, "/api/v1/admin").await["rbac"]["roles"][0]["id"]
+        .as_i64()
+        .unwrap();
+    s.send(
+        &root,
+        Method::PUT,
+        &format!("/api/v1/admin/roles/{role}"),
+        json!({"name": "Leads", "perms": ["teams.create", "nonsense"]}),
+    )
+    .await;
+    s.send(
+        &root,
+        Method::POST,
+        "/api/v1/admin/mappings",
+        json!({"group_name": "leads", "role_id": role}),
+    )
+    .await;
+    let rbac = &s.get(&root, "/api/v1/admin").await["rbac"];
+    assert_eq!(
+        rbac["roles"][0]["permissions"],
+        json!(["teams.create"]),
+        "unknown permissions dropped"
+    );
+    assert_eq!(rbac["mappings"][0]["group_name"], "leads");
+
+    // OIDC that can't be reached is saved but left off, with why.
+    let oidc = s
+        .send(&root, Method::PUT, "/api/v1/admin/oidc", json!({"issuer": "http://127.0.0.1:9/", "client_id": "crack", "client_secret": "shh", "enabled": "on"}))
+        .await;
+    assert_eq!(oidc["ok"], false, "{oidc}");
+    let overview = s.get(&root, "/api/v1/admin").await;
+    assert_eq!(
+        (
+            overview["oidc"]["enabled"].as_bool(),
+            overview["oidc"]["has_client_secret"].as_bool()
+        ),
+        (Some(false), Some(true))
+    );
+    assert!(!overview.to_string().contains("\"shh\""));
+}

@@ -2,13 +2,11 @@
 //! Only the break glass account sees it until a role granting `admin.*` is mapped to a group
 //! delivered by one of the sign-in providers.
 use super::redirect;
-use crate::auth::{self, User, PERMISSIONS};
-use crate::db::{get_setting, set_setting};
-use crate::db::{query, query_as};
-use crate::error::{bad, AppError, Res};
+use crate::auth::{User, PERMISSIONS};
+use crate::db::get_setting;
+use crate::db::query_as;
+use crate::error::Res;
 use crate::llm::{self, AgentDefaults, Service};
-use crate::ops::check_base_url;
-use crate::ops::clean_name;
 use crate::perm::require;
 use crate::views::{page, panel, target_select};
 use crate::{ldap, oidc, saml, AppState};
@@ -40,6 +38,14 @@ fn tabs(user: &User) -> Vec<(&'static str, &'static str)> {
         t.push(("account", "Break glass account"));
     }
     t
+}
+
+/// Back to the admin tab with an action's message.
+fn said(tab: &str, outcome: Result<String, String>) -> Response {
+    match outcome {
+        Ok(message) => back(tab, "msg", &message),
+        Err(message) => back(tab, "error", &message),
+    }
 }
 
 fn back(tab: &str, key: &str, msg: &str) -> Response {
@@ -206,85 +212,15 @@ async fn oidc_tab(state: &AppState) -> Markup {
     )
 }
 
-#[derive(Deserialize)]
-pub struct OidcForm {
-    issuer: String,
-    client_id: String,
-    #[serde(default)]
-    client_secret: String,
-    #[serde(default)]
-    scopes: String,
-    #[serde(default)]
-    groups_claim: String,
-    #[serde(default)]
-    button_label: String,
-    #[serde(default)]
-    ca_cert: String,
-    enabled: Option<String>,
-}
-
 pub async fn save_oidc(
     State(state): State<AppState>,
     user: User,
-    Form(f): Form<OidcForm>,
+    Form(f): Form<crate::actions::admin::OidcForm>,
 ) -> Res<Response> {
-    require(user.has("admin.oidc"))?;
-    let old = oidc::load_config(&state.db).await;
-    let mut cfg = oidc::OidcConfig {
-        enabled: f.enabled.is_some(),
-        issuer: f.issuer.trim().trim_end_matches('/').to_string(),
-        client_id: f.client_id.trim().to_string(),
-        client_secret: if f.client_secret.is_empty() {
-            old.client_secret
-        } else {
-            f.client_secret
-        },
-        scopes: f.scopes.trim().to_string(),
-        groups_claim: f.groups_claim.trim().to_string(),
-        button_label: f.button_label.trim().to_string(),
-        ca_cert: f.ca_cert.trim().to_string(),
-    };
-    let mut problem = crate::tls::parse_ca(&cfg.ca_cert).err();
-    if problem.is_none() && cfg.enabled {
-        if cfg.issuer.is_empty() || cfg.client_id.is_empty() {
-            problem = Some("Issuer URL and client ID are required".to_string());
-        } else if !cfg.scopes().split_whitespace().any(|s| s == "openid") {
-            problem = Some("Scopes must include 'openid'".to_string());
-        } else {
-            let http = crate::tls::http_client(&state.http, &cfg.ca_cert);
-            let found = match &http {
-                Ok(http) => oidc::discover(http, &cfg.issuer).await.map(|_| ()),
-                Err(e) => Err(e.clone()),
-            };
-            problem = found.err();
-        }
-    }
-    if problem.is_some() {
-        cfg.enabled = false;
-    }
-    set_setting(&state.db, "oidc", &cfg).await?;
-    tracing::warn!(
-        "OIDC configuration changed by {} (enabled: {})",
-        user.username,
-        cfg.enabled
-    );
-    Ok(match problem {
-        Some(p) => back(
-            "oidc&provider=oidc",
-            "error",
-            &format!("OpenID Connect settings saved, but it was left disabled: {p}"),
-        ),
-        None if cfg.enabled => back(
-            "oidc&provider=oidc",
-            "msg",
-            "OpenID Connect settings saved. Discovery succeeded and it is enabled.",
-        ),
-        None => back(
-            "oidc&provider=oidc",
-            "msg",
-            "OpenID Connect settings saved. OpenID Connect sign-in is disabled.",
-        ),
-    })
+    Ok(said(
+        "oidc&provider=oidc",
+        crate::actions::admin::save_oidc(&state, &user, f).await?,
+    ))
 }
 
 /// "Paste your CA" box shared by the identity provider forms.
@@ -393,194 +329,26 @@ async fn ldap_panel(state: &AppState) -> Markup {
     )
 }
 
-#[derive(Deserialize)]
-pub struct LdapForm {
-    #[serde(default)]
-    url: String,
-    #[serde(default)]
-    button_label: String,
-    #[serde(default)]
-    bind_dn: String,
-    #[serde(default)]
-    bind_password: String,
-    starttls: Option<String>,
-    #[serde(default)]
-    ca_cert: String,
-    #[serde(default)]
-    user_base: String,
-    #[serde(default)]
-    user_scope: String,
-    #[serde(default)]
-    user_filter: String,
-    #[serde(default)]
-    attr_username: String,
-    #[serde(default)]
-    attr_display: String,
-    #[serde(default)]
-    attr_email: String,
-    #[serde(default)]
-    group_base: String,
-    #[serde(default)]
-    group_scope: String,
-    #[serde(default)]
-    group_filter: String,
-    #[serde(default)]
-    attr_group: String,
-    #[serde(default)]
-    nested: String,
-    enabled: Option<String>,
-}
-
 pub async fn save_ldap(
     State(state): State<AppState>,
     user: User,
-    Form(f): Form<LdapForm>,
+    Form(f): Form<crate::actions::admin::LdapForm>,
 ) -> Res<Response> {
-    require(user.has("admin.oidc"))?;
-    let old = ldap::load_config(&state.db).await;
-    let defaults = ldap::LdapConfig::default();
-    let or = |value: &str, fallback: &str| {
-        if value.trim().is_empty() {
-            fallback.to_string()
-        } else {
-            value.trim().to_string()
-        }
-    };
-    let one_of = |value: &str, allowed: &[&str], fallback: &str| {
-        if allowed.contains(&value) {
-            value.to_string()
-        } else {
-            fallback.to_string()
-        }
-    };
-    let url = f.url.trim().to_string();
-    // The stored password only ever goes to the server it was entered for.
-    let moved = url != old.url;
-    let mut cfg = ldap::LdapConfig {
-        enabled: f.enabled.is_some(),
-        starttls: f.starttls.is_some(),
-        ca_cert: f.ca_cert.trim().to_string(),
-        bind_dn: f.bind_dn.trim().to_string(),
-        bind_password: if !f.bind_password.is_empty() {
-            f.bind_password.clone()
-        } else if moved {
-            String::new()
-        } else {
-            old.bind_password.clone()
-        },
-        user_base: f.user_base.trim().to_string(),
-        user_scope: one_of(&f.user_scope, &["sub", "one", "base"], "sub"),
-        user_filter: or(&f.user_filter, &defaults.user_filter),
-        attr_username: or(&f.attr_username, &defaults.attr_username),
-        attr_display: or(&f.attr_display, &defaults.attr_display),
-        attr_email: or(&f.attr_email, &defaults.attr_email),
-        group_base: f.group_base.trim().to_string(),
-        group_scope: one_of(&f.group_scope, &["sub", "one", "base"], "sub"),
-        group_filter: or(&f.group_filter, &defaults.group_filter),
-        attr_group: or(&f.attr_group, &defaults.attr_group),
-        nested: one_of(&f.nested, &["off", "recursive", "ad"], "recursive"),
-        button_label: f.button_label.trim().to_string(),
-        url,
-    };
-    let mut problem = crate::tls::parse_ca(&cfg.ca_cert).err();
-    if problem.is_none() && cfg.enabled {
-        if !(cfg.url.starts_with("ldap://") || cfg.url.starts_with("ldaps://")) {
-            problem = Some("The server URL must start with ldap:// or ldaps://".into());
-        } else if cfg.user_base.is_empty() {
-            problem = Some("At least one user search base is required".into());
-        } else if !cfg.user_filter.contains("{username}") {
-            problem = Some("The user filter must contain {username}".into());
-        } else if moved && f.bind_password.is_empty() && !old.bind_password.is_empty() {
-            problem = Some(
-                "The server URL changed, so the service account password must be entered again"
-                    .into(),
-            );
-        }
-    }
-    if problem.is_some() {
-        cfg.enabled = false;
-    }
-    set_setting(&state.db, "ldap", &cfg).await?;
-    tracing::warn!(
-        "LDAP configuration changed by {} (enabled: {})",
-        user.username,
-        cfg.enabled
-    );
-    Ok(match problem {
-        Some(p) => back(
-            "oidc&provider=ldap",
-            "error",
-            &format!("LDAP settings saved, but LDAP sign-in was left disabled: {p}"),
-        ),
-        None if cfg.enabled => back(
-            "oidc&provider=ldap",
-            "msg",
-            "LDAP settings saved and enabled. Use “Look up” below the form to check them.",
-        ),
-        None => back(
-            "oidc&provider=ldap",
-            "msg",
-            "LDAP settings saved. LDAP sign-in is disabled.",
-        ),
-    })
-}
-
-#[derive(Deserialize)]
-pub struct LdapTestForm {
-    username: String,
-    #[serde(default)]
-    password: String,
+    Ok(said(
+        "oidc&provider=ldap",
+        crate::actions::admin::save_ldap(&state, &user, f).await?,
+    ))
 }
 
 pub async fn test_ldap(
     State(state): State<AppState>,
     user: User,
-    Form(f): Form<LdapTestForm>,
+    Form(f): Form<crate::actions::admin::LdapTestForm>,
 ) -> Res<Response> {
-    require(user.has("admin.oidc"))?;
-    let cfg = ldap::load_config(&state.db).await;
-    let password = (!f.password.is_empty()).then_some(f.password.as_str());
-    Ok(
-        match ldap::authenticate(&cfg, &f.username, password).await {
-            Ok(u) => back(
-                "oidc&provider=ldap",
-                "msg",
-                &format!(
-                    "Found {} — username “{}”, name “{}”, email {}. {}Groups ({}): {}",
-                    u.dn,
-                    u.username,
-                    u.display_name,
-                    u.email.as_deref().unwrap_or("none"),
-                    if password.is_some() {
-                        "Password accepted. "
-                    } else {
-                        ""
-                    },
-                    u.groups.len(),
-                    if u.groups.is_empty() {
-                        "none".to_string()
-                    } else {
-                        u.groups.join(", ")
-                    }
-                ),
-            ),
-            Err(ldap::LdapError::Invalid) if password.is_some() => back(
-                "oidc&provider=ldap",
-                "error",
-                "No matching user, or the password was rejected.",
-            ),
-            Err(ldap::LdapError::Invalid) => back(
-                "oidc&provider=ldap",
-                "error",
-                "No entry matched that username under the configured search bases.",
-            ),
-            Err(ldap::LdapError::Unavailable(e)) => back(
-                "oidc&provider=ldap",
-                "error",
-                &format!("LDAP test failed: {e}"),
-            ),
-        },
-    )
+    Ok(said(
+        "oidc&provider=ldap",
+        crate::actions::admin::test_ldap(&state, &user, f).await?,
+    ))
 }
 
 // ---------------------------------------------------------------- SAML
@@ -639,109 +407,15 @@ async fn saml_panel(state: &AppState) -> Markup {
     )
 }
 
-#[derive(Deserialize)]
-pub struct SamlForm {
-    #[serde(default)]
-    idp_metadata: String,
-    #[serde(default)]
-    idp_metadata_url: String,
-    #[serde(default)]
-    ca_cert: String,
-    #[serde(default)]
-    entity_id: String,
-    #[serde(default)]
-    attr_username: String,
-    #[serde(default)]
-    attr_display: String,
-    #[serde(default)]
-    attr_email: String,
-    #[serde(default)]
-    attr_groups: String,
-    #[serde(default)]
-    button_label: String,
-    enabled: Option<String>,
-}
-
 pub async fn save_saml(
     State(state): State<AppState>,
     user: User,
-    Form(f): Form<SamlForm>,
+    Form(f): Form<crate::actions::admin::SamlForm>,
 ) -> Res<Response> {
-    require(user.has("admin.oidc"))?;
-    let mut cfg = saml::SamlConfig {
-        enabled: f.enabled.is_some(),
-        idp_metadata: f.idp_metadata.trim().to_string(),
-        idp_metadata_url: f.idp_metadata_url.trim().to_string(),
-        ca_cert: f.ca_cert.trim().to_string(),
-        entity_id: f.entity_id.trim().to_string(),
-        attr_username: f.attr_username.trim().to_string(),
-        attr_display: f.attr_display.trim().to_string(),
-        attr_email: f.attr_email.trim().to_string(),
-        attr_groups: f.attr_groups.trim().to_string(),
-        button_label: f.button_label.trim().to_string(),
-    };
-    let mut problem = crate::tls::parse_ca(&cfg.ca_cert).err();
-    if problem.is_none() && !cfg.idp_metadata_url.is_empty() {
-        // Fetch over TLS only: the metadata carries the certificate every response is checked against.
-        let fetched = async {
-            if !cfg.idp_metadata_url.starts_with("https://") {
-                return Err(
-                    "The IdP metadata URL must use https:// (or paste the XML instead)".to_string(),
-                );
-            }
-            let http = crate::tls::http_client(&state.http, &cfg.ca_cert)?;
-            let resp = http
-                .get(&cfg.idp_metadata_url)
-                .timeout(std::time::Duration::from_secs(20))
-                .send()
-                .await
-                .map_err(|e| format!("Could not download the IdP metadata: {e}"))?;
-            if !resp.status().is_success() {
-                return Err(format!("The IdP metadata URL returned {}", resp.status()));
-            }
-            resp.text()
-                .await
-                .map_err(|e| format!("Could not read the IdP metadata: {e}"))
-        }
-        .await;
-        match fetched {
-            Ok(xml) => cfg.idp_metadata = xml.trim().to_string(),
-            Err(e) => problem = Some(e),
-        }
-    }
-    if problem.is_none() && cfg.enabled {
-        if cfg.idp_metadata.is_empty() {
-            problem = Some("IdP metadata is required".into());
-        } else {
-            problem = saml::validate(&state, &cfg).err();
-        }
-    }
-    if problem.is_some() {
-        cfg.enabled = false;
-    }
-    set_setting(&state.db, "saml", &cfg).await?;
-    tracing::warn!(
-        "SAML configuration changed by {} (enabled: {})",
-        user.username,
-        cfg.enabled
-    );
-    Ok(match problem {
-        Some(p) => back(
-            "oidc&provider=saml",
-            "error",
-            &format!("SAML settings saved, but SAML sign-in was left disabled: {p}"),
-        ),
-        None if cfg.enabled => back(
-            "oidc&provider=saml",
-            "msg",
-            "SAML settings saved and enabled.",
-        ),
-        None => back(
-            "oidc&provider=saml",
-            "msg",
-            "SAML settings saved. SAML sign-in is disabled.",
-        ),
-    })
+    Ok(said(
+        "oidc&provider=saml",
+        crate::actions::admin::save_saml(&state, &user, f).await?,
+    ))
 }
 
 // ---------------------------------------------------------------- RBAC
@@ -853,62 +527,27 @@ fn perm_checkboxes(granted: &[String]) -> Markup {
     }
 }
 
-#[derive(Deserialize)]
-pub struct RoleForm {
-    name: String,
-    #[serde(default)]
-    perms: Vec<String>,
-}
-
 pub async fn create_role(
     State(state): State<AppState>,
     user: User,
-    Form(f): Form<RoleForm>,
+    Form(f): Form<crate::actions::admin::RoleForm>,
 ) -> Res<Response> {
-    require(user.has("admin.rbac"))?;
-    let name = clean_name(&f.name, "Role name")?;
-    let r = query("INSERT INTO roles (name) VALUES (?)")
-        .bind(&name)
-        .execute(&state.db)
-        .await;
-    Ok(match r {
-        Ok(_) => back(
-            "rbac",
-            "msg",
-            "Role created. Tick its permissions and save.",
-        ),
-        Err(_) => back("rbac", "error", "A role with that name already exists"),
-    })
+    Ok(said(
+        "rbac",
+        crate::actions::admin::create_role(&state, &user, f).await?,
+    ))
 }
 
 pub async fn update_role(
     State(state): State<AppState>,
     user: User,
     Path(id): Path<i64>,
-    Form(f): Form<RoleForm>,
+    Form(f): Form<crate::actions::admin::RoleForm>,
 ) -> Res<Response> {
-    require(user.has("admin.rbac"))?;
-    let perms: Vec<&String> = f
-        .perms
-        .iter()
-        .filter(|p| PERMISSIONS.iter().any(|(k, _)| k == p))
-        .collect();
-    // Only full platform admins may hand out platform.admin, so admin.rbac alone is not a path to it
-    // by ticking the box. (admin.rbac holders can still grant every other permission.)
-    if perms.iter().any(|p| *p == "platform.admin") && !user.has("platform.admin") {
-        return Err(AppError::Forbidden);
-    }
-    let r = query("UPDATE roles SET name = ?, permissions = ? WHERE id = ?")
-        .bind(clean_name(&f.name, "Role name")?)
-        .bind(serde_json::to_string(&perms)?)
-        .bind(id)
-        .execute(&state.db)
-        .await;
-    tracing::warn!("role {id} updated by {}: {perms:?}", user.username);
-    Ok(match r {
-        Ok(_) => back("rbac", "msg", "Role saved."),
-        Err(_) => back("rbac", "error", "A role with that name already exists"),
-    })
+    Ok(said(
+        "rbac",
+        crate::actions::admin::update_role(&state, &user, id, f).await?,
+    ))
 }
 
 pub async fn delete_role(
@@ -916,61 +555,21 @@ pub async fn delete_role(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    require(user.has("admin.rbac"))?;
-    query("DELETE FROM group_mappings WHERE role_id = ?")
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    query("DELETE FROM roles WHERE id = ?")
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    Ok(back("rbac", "msg", "Role deleted."))
-}
-
-#[derive(Deserialize)]
-pub struct MappingForm {
-    group_name: String,
-    role_id: i64,
+    Ok(said(
+        "rbac",
+        crate::actions::admin::delete_role(&state, &user, id).await?,
+    ))
 }
 
 pub async fn create_mapping(
     State(state): State<AppState>,
     user: User,
-    Form(f): Form<MappingForm>,
+    Form(f): Form<crate::actions::admin::MappingForm>,
 ) -> Res<Response> {
-    require(user.has("admin.rbac"))?;
-    let group = f.group_name.trim();
-    if group.is_empty() {
-        return Err(bad("Group name cannot be empty"));
-    }
-    let (perms,): (String,) = query_as("SELECT permissions FROM roles WHERE id = ?")
-        .bind(f.role_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    if perms.contains("\"platform.admin\"") && !user.has("platform.admin") {
-        return Err(AppError::Forbidden);
-    }
-    let mapped: Option<(i64,)> =
-        query_as("SELECT id FROM group_mappings WHERE group_name = ? AND role_id = ?")
-            .bind(group)
-            .bind(f.role_id)
-            .fetch_optional(&state.db)
-            .await?;
-    if mapped.is_none() {
-        query("INSERT INTO group_mappings (group_name, role_id) VALUES (?, ?)")
-            .bind(group)
-            .bind(f.role_id)
-            .execute(&state.db)
-            .await?;
-    }
-    tracing::warn!(
-        "group '{group}' mapped to role {} by {}",
-        f.role_id,
-        user.username
-    );
-    Ok(back("rbac", "msg", "Group mapped."))
+    Ok(said(
+        "rbac",
+        crate::actions::admin::create_mapping(&state, &user, f).await?,
+    ))
 }
 
 pub async fn delete_mapping(
@@ -978,12 +577,10 @@ pub async fn delete_mapping(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    require(user.has("admin.rbac"))?;
-    query("DELETE FROM group_mappings WHERE id = ?")
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    Ok(back("rbac", "msg", "Mapping removed."))
+    Ok(said(
+        "rbac",
+        crate::actions::admin::delete_mapping(&state, &user, id).await?,
+    ))
 }
 
 // ---------------------------------------------------------------- Users
@@ -1068,27 +665,9 @@ pub async fn set_user_disabled(
     Path(id): Path<i64>,
     Form(f): Form<DisabledForm>,
 ) -> Res<Response> {
-    require(user.has("admin.users"))?;
-    let disabled = f.disabled == "1";
-    query("UPDATE users SET disabled = ? WHERE id = ? AND kind != 'breakglass'")
-        .bind(disabled)
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    if disabled {
-        query("DELETE FROM sessions WHERE user_id = ? AND user_id IN (SELECT id FROM users WHERE kind != 'breakglass')")
-            .bind(id)
-            .execute(&state.db)
-            .await?;
-    }
-    Ok(back(
+    Ok(said(
         "users",
-        "msg",
-        if disabled {
-            "User disabled."
-        } else {
-            "User enabled."
-        },
+        crate::actions::admin::set_user_disabled(&state, &user, id, f.disabled == "1").await?,
     ))
 }
 
@@ -1187,119 +766,27 @@ async fn agent_tab(state: &AppState) -> Res<Markup> {
     })
 }
 
-#[derive(Deserialize)]
-pub struct ServiceForm {
-    name: String,
-    kind: String,
-    #[serde(default)]
-    base_url: String,
-    #[serde(default)]
-    api_key: String,
-    #[serde(default)]
-    models: String,
-    enabled: Option<String>,
-    clear_key: Option<String>,
-}
-
-/// Validated (name, kind, base_url, models JSON) from a service form.
-fn service_fields(f: &ServiceForm) -> Res<(String, String, String, String)> {
-    let name = clean_name(&f.name, "Service name")?;
-    if !llm::KINDS.iter().any(|k| k.0 == f.kind) {
-        return Err(bad("Unknown provider"));
-    }
-    let base_url = f.base_url.trim().trim_end_matches('/').to_string();
-    check_base_url(&base_url)?;
-    if f.kind == "compatible" && base_url.is_empty() {
-        return Err(bad("An OpenAI-compatible service needs a base URL"));
-    }
-    let mut models: Vec<String> = Vec::new();
-    for m in f.models.lines().map(str::trim).filter(|m| !m.is_empty()) {
-        if m.contains('|') {
-            return Err(bad("Model ids cannot contain '|'"));
-        }
-        if !models.iter().any(|x| x == m) {
-            models.push(m.to_string());
-        }
-    }
-    if models.is_empty() {
-        return Err(bad("List at least one model"));
-    }
-    Ok((
-        name,
-        f.kind.clone(),
-        base_url,
-        serde_json::to_string(&models)?,
-    ))
-}
-
 pub async fn create_service(
     State(state): State<AppState>,
     user: User,
-    Form(f): Form<ServiceForm>,
+    Form(f): Form<crate::actions::admin::ServiceForm>,
 ) -> Res<Response> {
-    require(user.has("admin.agent"))?;
-    let (name, kind, base_url, models) = service_fields(&f)?;
-    let r = query("INSERT INTO llm_services (name, kind, base_url, api_key, models, enabled) VALUES (?, ?, ?, ?, ?, ?)")
-        .bind(&name)
-        .bind(&kind)
-        .bind(&base_url)
-        .bind(f.api_key.trim())
-        .bind(&models)
-        .bind(f.enabled.is_some())
-        .execute(&state.db)
-        .await;
-    tracing::warn!(
-        "agent service '{name}' ({kind}) created by {}",
-        user.username
-    );
-    Ok(match r {
-        Ok(_) => back(
-            "agent",
-            "msg",
-            "Service added. Use “Test connection” to check the key.",
-        ),
-        Err(_) => back("agent", "error", "A service with that name already exists"),
-    })
+    Ok(said(
+        "agent",
+        crate::actions::admin::create_service(&state, &user, f).await?,
+    ))
 }
 
 pub async fn update_service(
     State(state): State<AppState>,
     user: User,
     Path(id): Path<i64>,
-    Form(f): Form<ServiceForm>,
+    Form(f): Form<crate::actions::admin::ServiceForm>,
 ) -> Res<Response> {
-    require(user.has("admin.agent"))?;
-    let old = llm::service(&state.db, id)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    let (name, kind, base_url, models) = service_fields(&f)?;
-    // A stored key is only ever sent to the endpoint it was entered for: changing where the
-    // service points requires entering the key again.
-    let moved = base_url != old.base_url || kind != old.kind;
-    let api_key = if !f.api_key.trim().is_empty() {
-        f.api_key.trim().to_string()
-    } else if f.clear_key.is_some() || moved {
-        String::new()
-    } else {
-        old.api_key.clone()
-    };
-    let dropped_key = moved && f.api_key.trim().is_empty() && !old.api_key.is_empty();
-    let r = query("UPDATE llm_services SET name = ?, kind = ?, base_url = ?, api_key = ?, models = ?, enabled = ? WHERE id = ?")
-        .bind(&name)
-        .bind(&kind)
-        .bind(&base_url)
-        .bind(&api_key)
-        .bind(&models)
-        .bind(f.enabled.is_some())
-        .bind(id)
-        .execute(&state.db)
-        .await;
-    tracing::warn!("agent service '{name}' updated by {}", user.username);
-    Ok(match r {
-        Ok(_) if dropped_key => back("agent", "error", "Saved, but the stored API key was removed because the provider or base URL changed. Enter the key again."),
-        Ok(_) => back("agent", "msg", "Service saved."),
-        Err(_) => back("agent", "error", "A service with that name already exists"),
-    })
+    Ok(said(
+        "agent",
+        crate::actions::admin::update_service(&state, &user, id, f).await?,
+    ))
 }
 
 pub async fn delete_service(
@@ -1307,21 +794,10 @@ pub async fn delete_service(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    require(user.has("admin.agent"))?;
-    for sql in [
-        "UPDATE projects SET agent_service_id = NULL, agent_model = '' WHERE agent_service_id = ?",
-        "UPDATE columns SET agent_service_id = NULL, agent_model = '' WHERE agent_service_id = ?",
-        "DELETE FROM llm_services WHERE id = ?",
-    ] {
-        query(sql).bind(id).execute(&state.db).await?;
-    }
-    let mut defaults: AgentDefaults = get_setting(&state.db, "agent").await;
-    if defaults.service_id == Some(id) {
-        defaults.service_id = None;
-        defaults.model.clear();
-        set_setting(&state.db, "agent", &defaults).await?;
-    }
-    Ok(back("agent", "msg", "Service deleted."))
+    Ok(said(
+        "agent",
+        crate::actions::admin::delete_service(&state, &user, id).await?,
+    ))
 }
 
 pub async fn test_service(
@@ -1329,62 +805,21 @@ pub async fn test_service(
     user: User,
     Path(id): Path<i64>,
 ) -> Res<Response> {
-    require(user.has("admin.agent"))?;
-    let svc = llm::service(&state.db, id)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    Ok(match llm::list_models(&state.http, &svc).await {
-        Ok(ids) => {
-            let configured = svc.model_list();
-            let missing: Vec<&String> = configured.iter().filter(|m| !ids.contains(m)).collect();
-            let shown: Vec<&str> = ids.iter().take(60).map(String::as_str).collect();
-            let mut msg = format!(
-                "{} is reachable. {} models available: {}{}",
-                svc.name,
-                ids.len(),
-                shown.join(", "),
-                if ids.len() > 60 { ", …" } else { "" }
-            );
-            if missing.is_empty() {
-                back("agent", "msg", &msg)
-            } else {
-                msg.push_str(&format!(
-                    " — but these configured models were not in that list: {}",
-                    missing
-                        .iter()
-                        .map(|m| m.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-                back("agent", "error", &msg)
-            }
-        }
-        Err(e) => back("agent", "error", &format!("Connection test failed: {e}")),
-    })
-}
-
-#[derive(Deserialize)]
-pub struct AgentForm {
-    #[serde(default)]
-    agent_target: String,
-    #[serde(default)]
-    system_prompt: String,
+    Ok(said(
+        "agent",
+        crate::actions::admin::test_service(&state, &user, id).await?,
+    ))
 }
 
 pub async fn save_agent(
     State(state): State<AppState>,
     user: User,
-    Form(f): Form<AgentForm>,
+    Form(f): Form<crate::actions::admin::AgentForm>,
 ) -> Res<Response> {
-    require(user.has("admin.agent"))?;
-    let (service_id, model) = llm::parse_target(&state.db, &f.agent_target).await?;
-    let defaults = AgentDefaults {
-        service_id,
-        model,
-        system_prompt: f.system_prompt.trim().to_string(),
-    };
-    set_setting(&state.db, "agent", &defaults).await?;
-    Ok(back("agent", "msg", "Defaults saved."))
+    Ok(said(
+        "agent",
+        crate::actions::admin::save_agent(&state, &user, f).await?,
+    ))
 }
 
 // ---------------------------------------------------------------- Break glass account
@@ -1408,39 +843,15 @@ fn account_tab() -> Markup {
     )
 }
 
-#[derive(Deserialize)]
-pub struct PasswordForm {
-    current: String,
-    new: String,
-    confirm: String,
-}
-
 pub async fn change_password(
     State(state): State<AppState>,
     user: User,
-    Form(f): Form<PasswordForm>,
+    Form(f): Form<crate::actions::admin::PasswordForm>,
 ) -> Res<Response> {
-    require(user.is_breakglass())?;
-    let (hash,): (Option<String>,) = query_as("SELECT password_hash FROM users WHERE id = ?")
-        .bind(user.id)
-        .fetch_one(&state.db)
-        .await?;
-    if !auth::verify_password(&f.current, hash.as_deref().unwrap_or("")) {
-        return Ok(back("account", "error", "Current password is incorrect"));
-    }
-    if f.new.chars().count() < 12 {
-        return Ok(back(
-            "account",
-            "error",
-            "New password must be at least 12 characters",
-        ));
-    }
-    if f.new != f.confirm {
-        return Ok(back("account", "error", "New passwords do not match"));
-    }
-    auth::set_password(&state.db, user.id, &f.new).await?;
-    tracing::warn!("break glass password changed");
-    Ok(redirect(
-        "/login?error=Password+changed.+Please+sign+in+again.",
-    ))
+    Ok(
+        match crate::actions::admin::change_password(&state, &user, f).await? {
+            Ok(_) => redirect("/login?error=Password+changed.+Please+sign+in+again."),
+            Err(message) => back("account", "error", &message),
+        },
+    )
 }
