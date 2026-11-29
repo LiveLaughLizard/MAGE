@@ -1880,6 +1880,43 @@ fn notify(events: &Events, notices: &[String]) {
 }
 
 /// Logs a request's tokens and cost, and reports the cost to the session.
+/// A tiny request with the session's own system prompt, tools and history, so the
+/// provider's prompt cache stays warm while the user is away. Its usage is logged.
+pub async fn warm_cache(
+    config: TurnConfig,
+    mut history: Vec<Message>,
+    ctx: ToolContext,
+) -> anyhow::Result<Usage> {
+    let specs = turn_specs(&config, &ctx);
+    history.push(Message::user_text(
+        "(This is an automatic keep-alive request to keep the prompt cache warm, not a \
+         message from the user. Reply with just: ok)",
+    ));
+    let mut sink = |_: crate::providers::StreamEvent| {};
+    let completion = config
+        .endpoint
+        .complete(
+            &ctx.http,
+            ChatRequest {
+                model: &config.model,
+                system: &config.system,
+                messages: &history,
+                tools: &specs,
+                // The same effort: a change to thinking settings would miss the cache.
+                effort: config.effort,
+                max_tokens: 256,
+                compaction: false,
+                clear_tool_results_at: None,
+                web_search: config.server_web_search && config.endpoint.is_first_party_claude(),
+                sampling: config.caps.sampling(),
+            },
+            &mut sink,
+        )
+        .await?;
+    log_usage(&config, &ctx.session_id, &ctx.cwd, &completion.usage);
+    Ok(completion.usage)
+}
+
 fn record_usage(config: &TurnConfig, ctx: &ToolContext, usage: &Usage, events: &Events) {
     let cost = log_usage(config, &ctx.session_id, &ctx.cwd, usage);
     let _ = events.send(AgentEvent::Cost(cost.unwrap_or(0.0)));

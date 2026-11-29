@@ -501,6 +501,20 @@ when it's done; the model can also schedule a job with its `schedule` tool, whic
 always asks you first. Nothing runs while crack is closed: a run that came due then
 happens once when crack next opens (it's told it's late).
 
+## Keeping the prompt cache warm
+
+Providers keep a conversation's prompt cached for about five minutes; after a longer
+pause the next message pays full price for the whole history. With
+
+```toml
+cache_warm_minutes = 30
+```
+
+a session that sits idle after a turn sends a tiny keep-alive request (the same
+prompt, tools and history, asking for a one-word reply) every 4½ minutes, for up to
+that many minutes. Each costs a cached read of the history plus a few tokens, and shows
+in `/usage`. Off by default.
+
 ## Fallback models and several keys
 
 When a request fails for good (after its retries: an outage, overload, a quota, a bad

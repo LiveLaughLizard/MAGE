@@ -243,6 +243,8 @@ pub struct CrackView {
     pub(super) sidebar_scroll: ScrollHandle,
     pub(super) follow: bool,
     pub(super) running: Option<Running>,
+    /// Bumped whenever a turn starts, which stops cache warming for the last one.
+    pub(super) warm_generation: u64,
     pub(super) esc_armed: Option<Instant>,
     /// ctrl-d was pressed once; a second press within 2s closes the tab.
     pub(super) close_armed: Option<Instant>,
@@ -392,6 +394,7 @@ impl CrackView {
             question_picks: HashMap::new(),
             goals: HashMap::new(),
             stash: Vec::new(),
+            warm_generation: 0,
             shell_context: Vec::new(),
             loops: HashMap::new(),
             approval_focus: cx.focus_handle(),
@@ -1214,6 +1217,7 @@ impl CrackView {
         );
         crate::recovery::mark_running(&self.session.id, &crate::memory::project_key(&self.ws.cwd));
         self.follow = true;
+        self.warm_generation += 1;
 
         let (events_tx, mut events) = mpsc::unbounded_channel();
         let (cancel_tx, cancel) = watch::channel(false);
@@ -1298,6 +1302,7 @@ impl CrackView {
                 self.queued.splice(0..0, left);
             }
             crate::recovery::clear(&self.session.id);
+            self.keep_cache_warm(cx);
             self.refresh_git(cx);
             self.esc_armed = None;
             self.session.todos = self.todos.lock().unwrap().clone();
@@ -1445,6 +1450,46 @@ impl CrackView {
                 view.show_toast("The output goes with your next message.", false, cx);
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// With `cache_warm_minutes` set: while this session sits idle after a turn, a
+    /// small request every 4½ minutes keeps the provider's prompt cache (a 5-minute
+    /// lifetime) from expiring, for that many minutes.
+    fn keep_cache_warm(&mut self, cx: &mut Context<Self>) {
+        let Some(minutes) = self.ws.config.cache_warm_minutes.filter(|m| *m > 0) else {
+            return;
+        };
+        let generation = self.warm_generation;
+        let session_id = self.session.id.clone();
+        let until = Instant::now() + Duration::from_secs(minutes * 60);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(270)).await;
+                if Instant::now() > until {
+                    break;
+                }
+                // Stop once another turn starts or the tab shows another session.
+                let request = this.update(cx, |view, _| {
+                    if view.warm_generation != generation || view.running.is_some() || view.session.id != session_id {
+                        return None;
+                    }
+                    let config = view.ws.turn_config(&view.selection).ok()?;
+                    let ctx = view.ws.tool_context(&view.session.id, view.todos.clone(), None);
+                    Some((config, view.session.messages.clone(), ctx))
+                });
+                let Ok(Some((config, history, ctx))) = request else { break };
+                let warmed = crate::runtime::spawn(crate::agent::warm_cache(config, history, ctx)).await;
+                match warmed {
+                    Ok(Ok(usage)) => tracing::debug!(cached = usage.cache_read_tokens, "kept the prompt cache warm"),
+                    Ok(Err(error)) => {
+                        tracing::warn!(error = %format!("{error:#}"), "couldn't keep the prompt cache warm");
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
         })
         .detach();
     }

@@ -84,6 +84,9 @@ pub struct Config {
     pub skill_archive_days: Option<u64>,
     /// Have a model name each new session after its first request (default true).
     pub auto_title: Option<bool>,
+    /// Keep the prompt cache warm while a session sits idle, for this many minutes
+    /// after each turn (a small request every 4½ minutes; off by default).
+    pub cache_warm_minutes: Option<u64>,
     /// Models to carry a turn on with when the chosen one fails (`provider/model`).
     pub fallback: Vec<String>,
     /// The browser for the `browser` tool (default: the first Chrome, Chromium, Brave or
@@ -329,6 +332,9 @@ impl Config {
         }
         if layer.auto_title.is_some() {
             self.auto_title = layer.auto_title;
+        }
+        if layer.cache_warm_minutes.is_some() {
+            self.cache_warm_minutes = layer.cache_warm_minutes;
         }
         if !layer.fallback.is_empty() {
             self.fallback = layer.fallback;

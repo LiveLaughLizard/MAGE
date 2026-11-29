@@ -95,6 +95,10 @@ and how it feels to use.
   as JSON, re-imported and moved; a synthetic one continued on GLM; `/import` in the
   window.
 
+- [ ] **Cache warming on Anthropic**: a turn, an idle wait past five minutes, and the
+  next turn reading the cache (`cache_read_tokens` in `/usage`). Checked against the
+  mock: the keep-alive goes out at 4½ minutes with the turn's exact prefix.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read
