@@ -101,6 +101,8 @@ pub struct Config {
     pub image_model: Option<String>,
     /// The video service for `generate_video`, the same way.
     pub video_model: Option<String>,
+    /// Where shell commands run (`[shell]`, from the user's own config only).
+    pub shell: crate::remote::ShellConfig,
     /// In a profile: share the main sessions, memory and usage (read when choosing the
     /// data directory).
     #[allow(dead_code)]
@@ -262,6 +264,8 @@ impl Config {
                 for hook in layer.hooks.values_mut().flatten() {
                     hook.from_project = true;
                 }
+                // A project doesn't choose where commands run.
+                layer.shell = Default::default();
             }
             config.overlay(layer);
         }
@@ -383,6 +387,9 @@ impl Config {
         }
         if layer.auto_title.is_some() {
             self.auto_title = layer.auto_title;
+        }
+        if layer.shell.backend.is_some() {
+            self.shell = layer.shell;
         }
         if layer.video_model.is_some() {
             self.video_model = layer.video_model;

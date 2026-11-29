@@ -629,6 +629,29 @@ prompt, tools and history, asking for a one-word reply) every 4½ minutes, for u
 that many minutes. Each costs a cached read of the history plus a few tokens, and shows
 in `/usage`. Off by default.
 
+## Running commands elsewhere
+
+Shell commands can run in a container or on another machine instead of this one (in
+your own config; a project's config can't change it):
+
+```toml
+[shell]
+backend = "docker"       # a fresh container per command, the project mounted at the same path
+image = "rust:1.100"
+network = false          # no network inside
+
+# backend = "docker"; container = "dev"            # or run in a container that's up
+# backend = "podman"                               # the same, with Podman
+# backend = "ssh"; host = "me@build-box"; remote_dir = "/srv/app"
+```
+
+Containers run as you, so the files commands make are yours, and the file tools see
+the same files the commands do. Over SSH, commands run in the remote copy of the
+project (keep it in step with a shared filesystem or a sync tool); the file tools work
+on this machine's. The model is told where its commands run, the sidebar shows it, and
+permission rules apply as before; the container (or the other machine) takes the place
+of the sandbox.
+
 ## Network: a proxy and an allow list
 
 In your own config (a project's config can't change these):

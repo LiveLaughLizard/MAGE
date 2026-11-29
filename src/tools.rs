@@ -1232,7 +1232,10 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
 
     // In the sandbox, bash runs under bwrap: the project writable, the rest read-only.
     let root = crate::context::project_root(&ctx.cwd);
+    // `[shell]` can send commands to a container or another machine instead.
+    let remote = ctx.config.shell.argv(command, &workdir, &root)?;
     let argv: Vec<String> = match &ctx.sandbox {
+        _ if remote.is_some() => remote.unwrap_or_default(),
         Some(sandbox) if sandbox.active() => crate::policy::sandboxed(command, sandbox, &root)
             .ok_or_else(|| anyhow::anyhow!("the sandbox (bwrap) could not be started"))?,
         Some(sandbox) if sandbox.forced => {

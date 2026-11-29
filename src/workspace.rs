@@ -123,6 +123,10 @@ impl Workspace {
             memory: self.config.memory.unwrap_or(true),
         }
         .render();
+        let system = match self.config.shell.describe() {
+            Some(note) => system + &note,
+            None => system,
+        };
         let model_ref = model_ref.to_owned();
         Ok(TurnConfig {
             caps: self.registry.caps(&model_ref),

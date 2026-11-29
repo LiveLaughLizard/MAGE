@@ -49,6 +49,7 @@ mod procs;
 mod providers;
 mod recall;
 mod recovery;
+mod remote;
 mod repair;
 mod review;
 mod rg;

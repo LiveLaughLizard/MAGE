@@ -135,6 +135,10 @@ and how it feels to use.
   someone toggling the sandbox off in the window. Checked on Linux via `CRACK_POLICY`
   (deny rules, disabled tools refused even when the model asks for them by name).
 
+- [ ] **The SSH shell backend against a real host** (`remote_dir`, quoting, a
+  dropped connection), and Podman. Checked: Docker with `ubuntu:22.04` (same path, the
+  user's uid, the file made in the project), and a project's `[shell]` being ignored.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

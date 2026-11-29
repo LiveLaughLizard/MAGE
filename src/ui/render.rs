@@ -1591,7 +1591,16 @@ impl CrackView {
                         .gap(px(6.))
                         .child("sandbox")
                         .child(div().text_color(sandbox_color).child(sandbox_text)),
-                ),
+                )
+                .when(self.ws.config.shell.remote(), |d| {
+                    d.child(
+                        div().flex().flex_row().gap(px(6.)).child("shell").child(
+                            div()
+                                .text_color(theme::secondary())
+                                .child(self.ws.config.shell.summary()),
+                        ),
+                    )
+                }),
         );
 
         let servers = self.ws.mcp.snapshot();
