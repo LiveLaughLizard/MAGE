@@ -211,6 +211,16 @@ and how it feels to use.
   from 2560×1600, a click, typing and keys reaching an xterm; the ignored test
   `desktop_control::tests::screenshots_clicks_and_types_on_x11`).
 
+- [ ] **Idle CPU on a real desktop, with the prompt and with a kanban board open**.
+  In the test setup (weston nested in Xvfb, software rendering) the window redraws
+  about 60 times a second while idle, for two reasons found so far: the prompt's
+  blinking caret is an animation, and it redraws the whole window every frame; and on a
+  board, the buttons with a hover style (the "+" under each column) get mouse-move
+  events whose hover state keeps flipping, so they ask for a redraw each time. Without
+  that hover style the board goes quiet. Check `top` with the window idle on KDE and
+  on macOS; if it's busy there too, blink the caret on a timer and look into the hover
+  flipping.
+
 ## Platforms (needs the hardware)
 
 - [ ] **macOS**: CI builds only. The Seatbelt sandbox, the window, and the release
