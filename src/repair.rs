@@ -44,6 +44,11 @@ const ALIASES: &[(&str, &str)] = &[
 
 /// The call, repaired where it needed it; `None` when it was fine as it was.
 pub fn repair(name: &str, input: &Value, specs: &[ToolSpec]) -> Option<Fixed> {
+    // A tool the organisation turned off is refused under its own name, never
+    // translated into one that's on.
+    if crate::org::get().disables_tool(name) {
+        return None;
+    }
     let mut fixed_name = name.to_owned();
     let mut note = None;
     if !specs.iter().any(|s| s.name == name) {

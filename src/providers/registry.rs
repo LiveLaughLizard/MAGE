@@ -705,6 +705,8 @@ impl Registry {
         let providers = configs
             .into_iter()
             .filter(|(id, _)| !config.disabled_providers.contains(id))
+            // The organisation's policy can name the only providers allowed.
+            .filter(|(id, _)| crate::org::get().allows_provider(id))
             .map(|(id, provider)| {
                 let name = provider.name.clone().unwrap_or_else(|| id.clone());
                 let local = provider.local == Some(true);

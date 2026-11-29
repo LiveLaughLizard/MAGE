@@ -656,6 +656,13 @@ impl Policy {
     /// `sandboxed`: shell commands run in the sandbox, so unknown ones needn't ask.
     pub fn new(config: &PermissionsConfig, cwd: &Path, mode: Mode, sandboxed: bool) -> Policy {
         let root = crate::context::project_root(cwd);
+        // YOLO mode can be turned off by the organisation's policy.
+        #[cfg(feature = "yolo")]
+        let mode = if mode == Mode::Yolo && crate::org::get().disables("yolo") {
+            Mode::Normal
+        } else {
+            mode
+        };
         let parse = |rules: &[String]| rules.iter().filter_map(|r| Rule::parse(r, &root)).collect();
         Policy {
             allow: parse(&config.allow),
@@ -924,6 +931,7 @@ impl Sandbox {
         let state = crate::state::State::load();
         let forced = cfg!(feature = "force-sandbox");
         let wanted = forced
+            || crate::org::get().require_sandbox
             || SANDBOX_OVERRIDE
                 .get()
                 .copied()

@@ -1395,3 +1395,56 @@ fn keys_can_come_from_a_password_manager() {
         "the key came from pass: {text}"
     );
 }
+
+#[test]
+fn an_organisation_policy_wins_over_the_user_and_the_project() {
+    let env = Env::new("org");
+    let policy = env.root.join("policy.toml");
+    std::fs::write(
+        &policy,
+        "[policy]\ndisable = [\"execute\", \"web\"]\nmessage = \"Ask IT.\"\n[permissions]\ndeny = [\"list\"]\n",
+    )
+    .unwrap();
+    // The user and the project both try to allow what the policy denies.
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        "[permissions]\nallow = [\"list\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(env.project.join(".crack")).unwrap();
+    std::fs::write(
+        env.project.join(".crack/config.toml"),
+        "[permissions]\nallow = [\"list\"]\n",
+    )
+    .unwrap();
+    let out = env
+        .command(
+            &steps(json!([["list", {}], ["execute", {"code": "return 1"}]])),
+            &[],
+        )
+        .env("CRACK_POLICY", &policy)
+        .output()
+        .unwrap();
+    let events: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let results: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "tool_result")
+        .collect();
+    assert_eq!(results.len(), 2, "{events:#?}");
+    assert_eq!(
+        results[0]["is_error"], true,
+        "the policy's deny rule holds: {:#}",
+        results[0]
+    );
+    let refused = results[1]["output"].as_str().unwrap();
+    assert!(
+        refused.contains("turned off by your organisation's policy") && refused.contains("Ask IT."),
+        "{refused}"
+    );
+    // Turned-off tools aren't offered at all.
+    let tools = env.requests()[0].clone();
+    assert!(!tools.contains("\"execute\"") && !tools.contains("\"webfetch\""));
+}

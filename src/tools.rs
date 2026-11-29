@@ -484,6 +484,8 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
             all.push(spec(&tool.exposed, &description, tool.schema));
         }
     }
+    // Tools the organisation's policy turns off aren't offered.
+    all.retain(|tool| !crate::org::get().disables_tool(&tool.name));
     all.retain(|tool| {
         (agent == Agent::Build || READ_ONLY.contains(&tool.name.as_str()))
             && ctx
@@ -814,6 +816,12 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
     if let Some(raw) = input.get("__invalid_json") {
         return ToolOutput::error(
             format!("INVALID_JSON: the tool input was not valid JSON: {raw}"),
+            title,
+        );
+    }
+    if crate::org::get().disables_tool(name) {
+        return ToolOutput::error(
+            crate::org::get().refusal(&format!("The {name} tool")),
             title,
         );
     }

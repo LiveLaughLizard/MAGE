@@ -1566,6 +1566,10 @@ impl CrackView {
     /// Starts or stops the web UI; when it starts, `announce` copies its link.
     #[cfg(feature = "web-ui")]
     pub(super) fn set_web_ui(&mut self, on: bool, announce: bool, cx: &mut Context<Self>) {
+        if on && crate::org::get().disables("web_ui") {
+            self.show_toast(crate::org::get().refusal("The web UI"), true, cx);
+            return;
+        }
         if !on {
             if let Some(server) = self.web.take() {
                 server.stop();
@@ -3504,6 +3508,11 @@ impl CrackView {
     }
 
     pub(super) fn set_mode(&mut self, mode: crate::policy::Mode, cx: &mut Context<Self>) {
+        #[cfg(feature = "yolo")]
+        if mode == crate::policy::Mode::Yolo && crate::org::get().disables("yolo") {
+            self.show_toast(crate::org::get().refusal("YOLO mode"), true, cx);
+            return;
+        }
         self.selection.mode = mode;
         let note = if self.running.is_some() {
             " (from the next message)"

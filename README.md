@@ -629,6 +629,46 @@ prompt, tools and history, asking for a one-word reply) every 4½ minutes, for u
 that many minutes. Each costs a cached read of the history plus a few tokens, and shows
 in `/usage`. Off by default.
 
+## Network: a proxy and an allow list
+
+In your own config (a project's config can't change these):
+
+```toml
+[network]
+proxy = "http://proxy.corp:3128"                 # send crack's traffic through a proxy
+allow = ["api.anthropic.com", "*.github.com"]    # and let it reach only these hosts
+```
+
+With `allow`, crack runs a small filtering proxy on localhost that passes only the
+listed hosts (`*.example.com` covers the domain and its subdomains) and refuses the
+rest, with a note saying which host was blocked. Crack's own requests go through it, and
+so do the commands it runs, MCP servers and git, through `HTTPS_PROXY` and
+`HTTP_PROXY`. Programs that ignore those variables aren't held back by them: for those,
+keep the sandbox's network off. Local addresses never go through a proxy.
+
+## Organisation policy
+
+An administrator can put a policy in `/etc/crack/policy.toml` (`/Library/Application
+Support/crack/policy.toml` on macOS, `%ProgramData%\crack\policy.toml` on Windows). It
+applies over every other setting: its settings win, its `[permissions] deny` rules can't
+be undone, its `[network]` section limits traffic, and `[policy]` turns things off:
+
+```toml
+[policy]
+providers = ["anthropic", "bedrock"]          # the only model providers
+disable = ["yolo", "web_ui", "browser", "plugins", "mcp", "media", "schedule", "web", "execute"]
+require_sandbox = true                        # shell commands always sandboxed
+message = "Ask #it-help to change these."     # shown when something is refused
+
+[permissions]
+deny = ["bash:curl *", "edit:/etc/**"]
+```
+
+`disable` takes tool names and the groups shown: `web` is fetching and searching the
+web, `media` image and video generation, `plugins` installing plugins and extensions.
+What's off isn't offered to the model, and is refused with the policy's message if it's
+asked for anyway. A policy that doesn't parse turns everything it could limit off.
+
 ## Keys in a password manager
 
 Anywhere crack takes a key (a provider's `api_key` or `api_keys`, a key variable, an MCP

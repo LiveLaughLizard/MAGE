@@ -39,7 +39,9 @@ mod mcp;
 #[cfg(feature = "cloud")]
 mod media;
 mod memory;
+mod network;
 mod noise;
+mod org;
 mod patch;
 mod plugins;
 mod policy;
@@ -743,6 +745,9 @@ fn main() {
             unsafe { std::env::set_var("CRACK_PROFILE", name) };
         }
     }
+    // Egress control comes next, while this is still the only thread: it may set the
+    // proxy variables every child inherits.
+    network::init();
     // Behave like other CLI tools when output is piped into `head` and the like.
     #[cfg(unix)]
     unsafe {
@@ -1316,6 +1321,9 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             port,
             tls,
         } => {
+            if org::get().disables("web_ui") {
+                anyhow::bail!(org::get().refusal("The web UI"));
+            }
             let (workspace, _) = load_workspace(&common)?;
             let addr: std::net::SocketAddr = format!("{host}:{port}")
                 .parse()

@@ -228,6 +228,9 @@ pub fn status(entry: &Entry, config: &crate::config::Config) -> Status {
 
 /// Installs (or updates) an entry. Blocking: it runs git. Returns what was done.
 pub fn install(entry: &Entry) -> anyhow::Result<String> {
+    if crate::org::get().disables("plugins") {
+        anyhow::bail!(crate::org::get().refusal("Installing extensions"));
+    }
     match &entry.source {
         Source::Mcp { url, command } => {
             crate::config::set_user_mcp(entry.id, *url, command)?;

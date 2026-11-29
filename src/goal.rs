@@ -147,7 +147,7 @@ pub async fn judge(
         "<goal>\n{objective}\n</goal>\n\n<latest_turn>\n{}\n</latest_turn>",
         latest_turn(history, 12_000)
     ))];
-    let http = reqwest::Client::new();
+    let http = crate::workspace::http_client().unwrap_or_default();
     let mut sink = |_| {};
     let completion = endpoint
         .complete(

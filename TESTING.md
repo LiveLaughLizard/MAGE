@@ -128,6 +128,13 @@ and how it feels to use.
   Bitwarden (`bw` with a session), `pass` with gpg-agent, `secret-tool`, the macOS
   keychain. Checked with a stand-in `pass` end to end.
 
+- [ ] **The egress allow list with real traffic through a corporate proxy** (`proxy`
+  plus `allow`), and with providers' streaming responses. Checked: example.com allowed
+  and example.org refused for a sandboxed curl, with the mock provider on localhost.
+- [ ] **Organisation policy on macOS and Windows paths**, and `require_sandbox` with
+  someone toggling the sandbox off in the window. Checked on Linux via `CRACK_POLICY`
+  (deny rules, disabled tools refused even when the model asks for them by name).
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

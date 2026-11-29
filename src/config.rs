@@ -274,6 +274,23 @@ impl Config {
         }
         // Enabled plugins add skills, and (once approved) hooks and MCP servers.
         crate::plugins::apply(&mut config, cwd);
+        // The organisation's policy goes over everything else.
+        let policy = policy_path();
+        if policy.is_file() {
+            let text = std::fs::read_to_string(&policy)?;
+            let mut table: toml::Table = text
+                .parse()
+                .map_err(|e| anyhow::anyhow!("{}: {e}", policy.display()))?;
+            // `[policy]` is read on its own (crate::org); the rest is settings.
+            table.remove("policy");
+            let layer: Config = toml::Value::Table(table)
+                .try_into()
+                .map_err(|e| anyhow::anyhow!("{}: {e}", policy.display()))?;
+            config.overlay(layer);
+        }
+        if crate::org::get().disables("mcp") {
+            config.mcp.clear();
+        }
         Ok(config)
     }
 
@@ -447,6 +464,24 @@ pub fn data_dir() -> PathBuf {
     match profile() {
         Some(name) if !profile_shares_data() => base.join("profiles").join(name),
         _ => base,
+    }
+}
+
+/// The organisation's policy, which no other setting overrides: `$CRACK_POLICY`, or
+/// `/etc/crack/policy.toml` (`/Library/Application Support/crack/policy.toml` on macOS,
+/// `%ProgramData%\crack\policy.toml` on Windows).
+pub fn policy_path() -> PathBuf {
+    if let Ok(path) = std::env::var("CRACK_POLICY") {
+        return PathBuf::from(path);
+    }
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/crack/policy.toml")
+    } else if cfg!(windows) {
+        PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into()))
+            .join("crack")
+            .join("policy.toml")
+    } else {
+        PathBuf::from("/etc/crack/policy.toml")
     }
 }
 

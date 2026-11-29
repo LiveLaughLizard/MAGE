@@ -963,6 +963,11 @@ pub(crate) async fn turn_loop(
                 let output = match (&config.team_link, p.name.as_str()) {
                     (Some(link), "message_main") => crate::delegate::message_main(link, &p.input),
                     (Some(link), "message_agent") => crate::delegate::message_agent(link, &p.input),
+                    // What the organisation turned off is refused, whoever would run it.
+                    (_, name) if crate::org::get().disables_tool(name) => tools::ToolOutput::error(
+                        crate::org::get().refusal(&format!("The {name} tool")),
+                        tools::title(name, &p.input),
+                    ),
                     (_, "question") => ask_user(config, &p.id, &p.input, events).await,
                     (_, "execute") => run_script(config, ctx, &p.id, &p.input, events).await,
                     _ if p.repeats >= LOOP_REFUSE => tools::ToolOutput::error(

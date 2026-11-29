@@ -172,6 +172,9 @@ fn clone(url: &str, reference: Option<&str>, into: &Path) -> anyhow::Result<Stri
 
 /// Adds (or refreshes) a marketplace. Returns its name.
 pub fn add_marketplace(source: &str) -> anyhow::Result<String> {
+    if crate::org::get().disables("plugins") {
+        anyhow::bail!(crate::org::get().refusal("Installing plugins"));
+    }
     let mut state = State::load();
     let (name, dir) = if let Some(url) = git_url(source) {
         let work = scratch("marketplace")?;
@@ -701,6 +704,9 @@ pub fn prepare(spec: &str) -> anyhow::Result<Pending> {
 /// `prepare`, with consent to run an install command (a `command` source) when the
 /// user has seen it. Without it, such a plugin fails with `NeedsCommandConsent`.
 pub fn prepare_with(spec: &str, allow_command: bool) -> anyhow::Result<Pending> {
+    if crate::org::get().disables("plugins") {
+        anyhow::bail!(crate::org::get().refusal("Installing plugins"));
+    }
     let state = State::load();
     let listing = resolve(&state, spec)?;
     let market = &state.marketplaces[&listing.marketplace];
