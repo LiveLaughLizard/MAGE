@@ -56,6 +56,7 @@ mod store;
 mod subagents;
 mod title;
 mod tools;
+mod transfer;
 mod ui;
 mod update;
 mod usage;
@@ -130,6 +131,14 @@ enum Mode {
         args: Vec<String>,
     },
     Export {
+        common: Common,
+        args: Vec<String>,
+    },
+    Import {
+        common: Common,
+        args: Vec<String>,
+    },
+    Move {
         common: Common,
         args: Vec<String>,
     },
@@ -221,6 +230,8 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
     let extensions_mode = mode.clone();
     let plugin_mode = mode.clone();
     let export_mode = mode.clone();
+    let import_mode = mode.clone();
+    let move_mode = mode.clone();
     let update_mode = mode.clone();
     let usage_mode = mode.clone();
     let doctor_mode = mode.clone();
@@ -437,7 +448,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 })
                 .build(),
             CommandBuilder::new("export")
-                .short("Export a session to share: `crack export [last|<id>] [html] [<file>]` (Markdown to stdout by default)")
+                .short("Export a session: `crack export [last|<id>] [html|json] [<file>]` (Markdown to stdout by default; json is a full, unredacted copy)")
                 .run(move |ctx| {
                     set(
                         &export_mode,
@@ -446,6 +457,20 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                             args: ctx.args().to_vec(),
                         },
                     );
+                    Ok(())
+                })
+                .build(),
+            CommandBuilder::new("import")
+                .short("Import a session into this project: `crack import <file>` (crack JSON, a Claude Code or Codex log), or `crack import claude-code|codex` for this project's newest")
+                .run(move |ctx| {
+                    set(&import_mode, Mode::Import { common: common(ctx)?, args: ctx.args().to_vec() });
+                    Ok(())
+                })
+                .build(),
+            CommandBuilder::new("move")
+                .short("Move a session to another project: `crack move <id|last> <dir>`")
+                .run(move |ctx| {
+                    set(&move_mode, Mode::Move { common: common(ctx)?, args: ctx.args().to_vec() });
                     Ok(())
                 })
                 .build(),
@@ -917,10 +942,12 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             let (workspace, _) = load_workspace(&common)?;
             let mut id = "last".to_owned();
             let mut html = false;
+            let mut as_json = false;
             let mut file = None;
             for arg in args {
                 match arg.as_str() {
                     "html" | "--html" => html = true,
+                    "json" | "--json" => as_json = true,
                     "md" | "markdown" => html = false,
                     a if a.contains('.') || a.contains('/') => file = Some(a.to_owned()),
                     a => id = a.to_owned(),
@@ -936,7 +963,9 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             } else {
                 session::Session::load(&id)?
             };
-            let (text, redacted) = if html {
+            let (text, redacted) = if as_json {
+                (transfer::to_json(&session), 0)
+            } else if html {
                 export::html(&session)
             } else {
                 export::markdown(&session)
@@ -1092,6 +1121,52 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                     "use: crack schedule add \"<when>\" \"<prompt>\" | list | remove <id> | run <id>"
                 ),
             }
+            Ok(0)
+        }
+        Mode::Import { common, args } => {
+            let (workspace, _) = load_workspace(&common)?;
+            let root = context::project_root(&workspace.cwd);
+            let [source] = args.as_slice() else {
+                anyhow::bail!("use: crack import <file> | claude-code | codex");
+            };
+            let path = transfer::resolve_source(source, &root)?;
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+            let mut session = transfer::import(&text, &root)?;
+            session.save()?;
+            store::get().flush();
+            println!(
+                "Imported {} as {} ({}); resume it with crack -s {}",
+                path.display(),
+                session.id,
+                session.title,
+                session.id
+            );
+            Ok(0)
+        }
+        Mode::Move { common, args } => {
+            let (workspace, _) = load_workspace(&common)?;
+            let [id, dir] = args.as_slice() else {
+                anyhow::bail!("use: crack move <id|last> <dir>");
+            };
+            let id = if id == "last" {
+                session::Session::list(&context::project_root(&workspace.cwd))
+                    .into_iter()
+                    .next()
+                    .map(|s| s.id)
+                    .ok_or_else(|| anyhow::anyhow!("no sessions in this project yet"))?
+            } else {
+                id.clone()
+            };
+            let dir = std::fs::canonicalize(dir).map_err(|e| anyhow::anyhow!("{dir}: {e}"))?;
+            let session = transfer::move_session(&id, &dir)?;
+            store::get().flush();
+            println!(
+                "Moved {} ({}) to {}",
+                session.id,
+                session.title,
+                dir.display()
+            );
             Ok(0)
         }
         Mode::Sessions { common } => {

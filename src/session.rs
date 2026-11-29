@@ -486,6 +486,12 @@ impl Session {
     }
 
     /// Saves what changed since the last save, in the background.
+    /// Has the next save write everything again (after the session moved).
+    pub fn force_full_save(&mut self) {
+        self.saved_messages = 0;
+        self.dirty_from = 0;
+    }
+
     pub fn save(&mut self) -> anyhow::Result<()> {
         self.save_to(store::get());
         Ok(())

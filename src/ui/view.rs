@@ -153,8 +153,18 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "export",
-        "Export this session to share: /export (Markdown, copied) or /export html",
+        "Export this session to share: /export (Markdown, copied), /export html, or /export json (a full copy)",
         &["share"],
+    ),
+    (
+        "import",
+        "Import a session: /import <file> (crack JSON, a Claude Code or Codex log), /import claude-code or /import codex",
+        &[],
+    ),
+    (
+        "move",
+        "Move this session to another project: /move <dir>",
+        &[],
     ),
     (
         "plugin",
@@ -460,6 +470,14 @@ impl CrackView {
         }
         if let Some(prompt) = prompt {
             view.submit_text(prompt, window, cx);
+        }
+        // TEMP-DEBUG
+        if let Ok(text) = std::env::var("CRACK_DEBUG_SUBMIT") {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = this.update_in(cx, |view, window, cx| view.submit_text(text, window, cx));
+            })
+            .detach();
         }
         view
     }
@@ -1028,6 +1046,8 @@ impl CrackView {
             Some("extensions") => self.open_picker(PickerKind::Extensions, window, cx),
             Some("plugin") => self.plugin_slash(args, window, cx),
             Some("export") => self.export_session(args, cx),
+            Some("import") => self.import_session(args, window, cx),
+            Some("move") => self.move_session(args, cx),
             Some("settings") => self.open_picker(PickerKind::Settings, window, cx),
             Some("usage") => {
                 let project = crate::memory::project_key(&self.ws.cwd);
@@ -2256,7 +2276,7 @@ impl CrackView {
             "models" | "effort" | "agents" | "connect" => "Agent",
             "skills" | "init" | "reload" | "cd" | "compact" | "undo" | "redo" | "diff"
             | "trust-hooks" | "commit" | "learn" | "memory" | "remember" | "export-memory"
-            | "usage" | "extensions" | "plugin" | "export" => "Session",
+            | "usage" | "extensions" | "plugin" | "export" | "import" | "move" => "Session",
             "yolo" | "accept-edits" | "review-edits" | "normal" | "sandbox" | "sandbox-network" => {
                 "Safety"
             }
@@ -3476,9 +3496,83 @@ impl CrackView {
 impl CrackView {
     /// `/export [html]`: saves the session to share. Markdown is also copied; HTML opens
     /// in the browser.
+    /// `/import <file> | claude-code | codex`: brings a session in and opens it here.
+    fn import_session(&mut self, args: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let root = crate::context::project_root(&self.ws.cwd);
+        let source = if args.trim().is_empty() {
+            "claude-code"
+        } else {
+            args.trim()
+        };
+        let imported = crate::transfer::resolve_source(source, &root).and_then(|path| {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+            let mut session = crate::transfer::import(&text, &root)?;
+            session.save()?;
+            // Saves are written in the background; opening it reads it back.
+            crate::store::get().flush();
+            Ok(session)
+        });
+        match imported {
+            Ok(session) => {
+                self.open_session(&session.id, window, cx);
+                self.show_toast(
+                    format!("Imported \u{201c}{}\u{201d}.", session.title),
+                    false,
+                    cx,
+                );
+            }
+            Err(error) => self.show_toast(format!("Couldn't import: {error:#}"), true, cx),
+        }
+    }
+
+    /// `/move <dir>`: moves this session to another project.
+    fn move_session(&mut self, args: &str, cx: &mut Context<Self>) {
+        let dir = args.trim();
+        if dir.is_empty() {
+            self.show_toast("Use /move <dir>.", true, cx);
+            return;
+        }
+        let dir = crate::tools::resolve_path(&self.ws.cwd, dir);
+        let _ = self.session.save();
+        match std::fs::canonicalize(&dir)
+            .map_err(anyhow::Error::from)
+            .and_then(|dir| crate::transfer::move_session(&self.session.id, &dir).map(|s| (dir, s)))
+        {
+            Ok((dir, moved)) => {
+                self.session.cwd = moved.cwd;
+                self.show_toast(
+                    format!("Moved to {}; it's listed there from now on.", dir.display()),
+                    false,
+                    cx,
+                );
+            }
+            Err(error) => self.show_toast(format!("Couldn't move: {error:#}"), true, cx),
+        }
+    }
+
     fn export_session(&mut self, args: &str, cx: &mut Context<Self>) {
         if self.session.entries.is_empty() {
             self.show_toast("Nothing to export yet.", false, cx);
+            return;
+        }
+        if args.trim().eq_ignore_ascii_case("json") {
+            let path = crate::config::data_dir()
+                .join("exports")
+                .join(format!("{}.json", self.session.id));
+            let written = std::fs::create_dir_all(path.parent().expect("has a parent"))
+                .and_then(|_| std::fs::write(&path, crate::transfer::to_json(&self.session)));
+            match written {
+                Ok(()) => self.show_toast(
+                    format!(
+                        "Saved {} (a full copy: nothing is redacted)",
+                        path.display()
+                    ),
+                    false,
+                    cx,
+                ),
+                Err(error) => self.show_toast(format!("Couldn't export: {error}"), true, cx),
+            }
             return;
         }
         let html = args.trim().eq_ignore_ascii_case("html");
