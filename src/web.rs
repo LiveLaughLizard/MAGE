@@ -62,6 +62,8 @@ struct Turn {
     /// Every line it has written, and the channel that carries new ones.
     lines: Mutex<(Vec<String>, Lines)>,
     stdin: tokio::sync::Mutex<Option<tokio::process::ChildStdin>>,
+    /// For stopping it with SIGINT; elsewhere stopping closes its stdin instead.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pid: Option<u32>,
 }
 
