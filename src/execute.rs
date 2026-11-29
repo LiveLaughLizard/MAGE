@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 /// How long a script may run (time spent waiting on tools and approvals counts).
 const TIME_LIMIT: Duration = Duration::from_secs(300);
 const MEMORY_LIMIT: usize = 128 << 20;
+
+/// What a script that threw something other than an error or a string gets.
+const THREW: &str = "the script threw";
 /// What the script prints, kept up to this many characters.
 const MAX_OUTPUT: usize = 30_000;
 /// Tool calls one script may make.
@@ -84,7 +87,7 @@ fn run(
     let context = Context::full(&runtime).map_err(|e| e.to_string())?;
     let output = Arc::new(Mutex::new(String::new()));
     let printed = output.clone();
-    context.with(|ctx| {
+    let ran = context.with(|ctx| {
         let fail = |ctx: &rquickjs::Ctx, error: rquickjs::Error| -> String {
             if matches!(error, rquickjs::Error::Exception) {
                 let thrown = ctx.catch();
@@ -98,7 +101,7 @@ fn run(
                         }
                     })
                     .or_else(|| thrown.as_string().and_then(|s| s.to_string().ok()))
-                    .unwrap_or_else(|| "the script threw".into());
+                    .unwrap_or_else(|| THREW.into());
                 if Instant::now() > deadline {
                     return format!("the script ran past its {}s limit", limit.as_secs().max(1));
                 }
@@ -156,7 +159,18 @@ fn run(
             out.push_str(&format!("=> {shown}\n"));
         }
         Ok::<(), String>(())
-    })?;
+    });
+    // Out of memory, QuickJS may not manage to make an error to throw.
+    if let Err(error) = &ran
+        && error == THREW
+        && runtime.memory_usage().malloc_size as usize > MEMORY_LIMIT / 10 * 8
+    {
+        return Err(format!(
+            "the script ran out of memory (its limit is {} MB)",
+            MEMORY_LIMIT >> 20
+        ));
+    }
+    ran?;
     let out = output.lock().unwrap_or_else(|e| e.into_inner()).clone();
     Ok(crate::tools::truncate_middle(&out, MAX_OUTPUT))
 }
