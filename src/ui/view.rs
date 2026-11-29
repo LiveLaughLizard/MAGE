@@ -71,6 +71,16 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
     ("copy", "Copy the last response", &[]),
     ("rename", "Rename the session: /rename <title>", &[]),
     (
+        "goal",
+        "Goal: keep working until an objective is met: /goal <objective>, /goal pause|resume|clear",
+        &[],
+    ),
+    (
+        "loop",
+        "Loop: send a prompt every so often while crack is open: /loop 10m <prompt>, /loop stop",
+        &[],
+    ),
+    (
         "btw",
         "Tell the running turn something without stopping it: /btw <note> (or ctrl-enter)",
         &[],
@@ -229,6 +239,10 @@ pub struct CrackView {
     pub(super) review_hunks: HashMap<u64, ReviewHunks>,
     /// The model's questions waiting in a tab: the options picked for each.
     pub(super) question_picks: HashMap<u64, Vec<Vec<usize>>>,
+    /// Goals being worked toward, by tab.
+    pub(super) goals: HashMap<u64, crate::goal::Goal>,
+    /// Prompts sent on a schedule, by tab: every, the prompt, when it was last sent.
+    pub(super) loops: HashMap<u64, (Duration, String, Instant)>,
     pub(super) approval_focus: gpui::FocusHandle,
     /// Move focus to the approval card on the next frame.
     pub(super) focus_approval: bool,
@@ -352,6 +366,8 @@ impl CrackView {
             approvals: HashMap::new(),
             review_hunks: HashMap::new(),
             question_picks: HashMap::new(),
+            goals: HashMap::new(),
+            loops: HashMap::new(),
             approval_focus: cx.focus_handle(),
             focus_approval: false,
             window_active: true,
@@ -810,7 +826,11 @@ impl CrackView {
             return;
         };
         self.autocomplete.clear();
-        let takes_args = item.skill || matches!(item.name.as_str(), "rename" | "cd" | "btw");
+        let takes_args = item.skill
+            || matches!(
+                item.name.as_str(),
+                "rename" | "cd" | "btw" | "goal" | "loop"
+            );
         let mention = item.label.starts_with('@');
         if run && !takes_args && !mention {
             self.input.update(cx, |input, cx| input.set_text("", cx));
@@ -928,6 +948,8 @@ impl CrackView {
                 }
             }
             Some("btw") => self.send_aside(args.to_owned(), cx),
+            Some("goal") => self.goal_command(args, cx),
+            Some("loop") => self.loop_command(args, cx),
             Some("rename") => {
                 if !args.is_empty() {
                     self.session.title = args.to_owned();
@@ -1230,6 +1252,19 @@ impl CrackView {
             if let Err(error) = self.session.save() {
                 self.show_toast(format!("Could not save the session: {error}"), true, cx);
             }
+            // A goal goes on after the turn (unless it was interrupted).
+            if let Some(goal) = self.goals.get_mut(&self.tab_id)
+                && !goal.paused
+            {
+                if interrupted {
+                    goal.paused = true;
+                    self.session.entries.push(Entry::Notice {
+                        text: "Goal paused by the interrupt: /goal resume to go on.".into(),
+                    });
+                } else if self.queued.is_empty() {
+                    self.judge_goal(cx);
+                }
+            }
             // After an interrupt the queue waits: the user may want to change course.
             if interrupted {
                 if !self.queued.is_empty() {
@@ -1243,6 +1278,188 @@ impl CrackView {
                 self.send_queued(cx);
             }
         }
+    }
+
+    /// `/goal <objective> | pause | resume | clear`.
+    fn goal_command(&mut self, args: &str, cx: &mut Context<Self>) {
+        let tab = self.tab_id;
+        match args.trim() {
+            "" => {
+                let text = match self.goals.get(&tab) {
+                    Some(goal) => format!(
+                        "Goal: {} (turn {} of {}{})",
+                        goal.objective,
+                        goal.turns,
+                        goal.max_turns,
+                        if goal.paused { ", paused" } else { "" }
+                    ),
+                    None => "No goal. Set one: /goal <objective>".into(),
+                };
+                self.show_toast(text, false, cx);
+            }
+            "pause" => {
+                if let Some(goal) = self.goals.get_mut(&tab) {
+                    goal.paused = true;
+                    self.show_toast("Goal paused: /goal resume to go on.", false, cx);
+                }
+            }
+            "resume" => {
+                if let Some(goal) = self.goals.get_mut(&tab) {
+                    goal.paused = false;
+                    if self.running.is_none() {
+                        self.judge_goal(cx);
+                    }
+                }
+            }
+            "clear" | "stop" => {
+                if self.goals.remove(&tab).is_some() {
+                    self.show_toast("Goal cleared.", false, cx);
+                }
+            }
+            objective => {
+                if self.running.is_some() {
+                    self.show_toast("Wait for the reply to finish first.", true, cx);
+                    return;
+                }
+                let mut goal = crate::goal::Goal::new(objective);
+                goal.turns = 1;
+                let prompt = goal.first_prompt();
+                self.goals.insert(tab, goal);
+                self.start_turn(prompt, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// After a turn toward a goal: asks the judge, then goes on, stops or says so.
+    fn judge_goal(&mut self, cx: &mut Context<Self>) {
+        let tab = self.tab_id;
+        let Some(goal) = self.goals.get(&tab).cloned() else {
+            return;
+        };
+        let config = match self.ws.turn_config(&self.selection) {
+            Ok(config) => config,
+            Err(error) => {
+                self.show_toast(format!("{error:#}"), true, cx);
+                return;
+            }
+        };
+        let history = self.session.messages.clone();
+        let session = self.session.id.clone();
+        let task = crate::runtime::spawn(async move {
+            crate::goal::judge(&config, &goal.objective, &history, &session).await
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(verdict) = task.await else { return };
+            let _ = this.update(cx, |view, cx| view.on_goal_verdict(tab, verdict, cx));
+        })
+        .detach();
+    }
+
+    fn on_goal_verdict(
+        &mut self,
+        tab: u64,
+        verdict: anyhow::Result<crate::goal::Verdict>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::goal::Verdict;
+        // Only for the tab in front, still idle, with the goal still set.
+        if tab != self.tab_id || self.running.is_some() {
+            return;
+        }
+        let Some(goal) = self.goals.get_mut(&tab) else {
+            return;
+        };
+        if goal.paused {
+            return;
+        }
+        let notice = match verdict {
+            Ok(Verdict::Done(reason)) => {
+                self.goals.remove(&tab);
+                format!("Goal met: {reason}")
+            }
+            Ok(Verdict::Blocked(reason)) => {
+                goal.paused = true;
+                format!("Goal paused: it needs you: {reason}")
+            }
+            Err(error) => {
+                goal.paused = true;
+                format!("Goal paused: the judge failed: {error:#}")
+            }
+            Ok(Verdict::Continue(next)) => {
+                if goal.turns >= goal.max_turns {
+                    let turns = goal.turns;
+                    self.goals.remove(&tab);
+                    format!("Goal stopped after {turns} turns without being met.")
+                } else {
+                    goal.turns += 1;
+                    let text = format!("Goal: turn {} of {}", goal.turns, goal.max_turns);
+                    self.session.entries.push(Entry::Notice { text });
+                    self.start_turn(next, cx);
+                    return;
+                }
+            }
+        };
+        self.session.entries.push(Entry::Notice { text: notice });
+        cx.notify();
+    }
+
+    /// `/loop <interval> <prompt>` and `/loop stop`.
+    fn loop_command(&mut self, args: &str, cx: &mut Context<Self>) {
+        let tab = self.tab_id;
+        let args = args.trim();
+        if args.is_empty() || args == "stop" {
+            let text = if self.loops.remove(&tab).is_some() {
+                "Loop stopped."
+            } else {
+                "Send a prompt on a schedule: /loop 10m <prompt>; /loop stop ends it."
+            };
+            self.show_toast(text, false, cx);
+            return;
+        }
+        let (every, prompt) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+        let Some(every) = parse_interval(every).filter(|_| !prompt.trim().is_empty()) else {
+            self.show_toast(
+                "Use /loop <interval> <prompt>, like /loop 10m check the build",
+                true,
+                cx,
+            );
+            return;
+        };
+        let prompt = prompt.trim().to_owned();
+        self.loops
+            .insert(tab, (every, prompt.clone(), Instant::now()));
+        self.show_toast(
+            format!("Every {}: {prompt} (/loop stop ends it)", humantime(every)),
+            false,
+            cx,
+        );
+        if self.running.is_none() {
+            self.start_turn(prompt, cx);
+        }
+        // Checks every few seconds whether the next round is due, while the loop lasts.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let keep = this.update(cx, |view, cx| {
+                    let Some((every, prompt, last)) = view.loops.get(&tab).cloned() else {
+                        return false;
+                    };
+                    if view.tab_id == tab && view.running.is_none() && last.elapsed() >= every {
+                        if let Some(entry) = view.loops.get_mut(&tab) {
+                            entry.2 = Instant::now();
+                        }
+                        view.start_turn(prompt, cx);
+                    }
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Starts the next queued message, if the tab is idle.
@@ -1766,19 +1983,19 @@ impl CrackView {
         ]
         .into_iter()
         .collect();
-        let group =
-            |name: &str| match name {
-                "new" | "sessions" | "rename" | "pin" | "branch" | "copy" | "tab" | "close"
-                | "btw" => "Session",
-                "settings" => "System",
-                "models" | "effort" | "agents" | "connect" => "Agent",
-                "skills" | "init" | "reload" | "cd" | "compact" | "undo" | "redo" | "diff"
-                | "trust-hooks" | "commit" | "learn" | "memory" | "remember" | "export-memory"
-                | "usage" | "extensions" | "plugin" | "export" => "Session",
-                "yolo" | "accept-edits" | "review-edits" | "normal" | "sandbox"
-                | "sandbox-network" => "Safety",
-                _ => "System",
-            };
+        let group = |name: &str| match name {
+            "new" | "sessions" | "rename" | "pin" | "branch" | "copy" | "tab" | "close"
+            | "goal" | "loop" | "btw" => "Session",
+            "settings" => "System",
+            "models" | "effort" | "agents" | "connect" => "Agent",
+            "skills" | "init" | "reload" | "cd" | "compact" | "undo" | "redo" | "diff"
+            | "trust-hooks" | "commit" | "learn" | "memory" | "remember" | "export-memory"
+            | "usage" | "extensions" | "plugin" | "export" => "Session",
+            "yolo" | "accept-edits" | "review-edits" | "normal" | "sandbox" | "sandbox-network" => {
+                "Safety"
+            }
+            _ => "System",
+        };
         let mut items: Vec<PickerItem> = COMMANDS
             .iter()
             .filter(|(name, _, _)| {
@@ -1867,6 +2084,43 @@ fn session_picker_items(
             }
         })
         .collect()
+}
+
+/// "30s", "10m", "2h" or "1h30m" as a duration (at least a minute).
+pub(super) fn parse_interval(text: &str) -> Option<Duration> {
+    let mut total = 0u64;
+    let mut number = String::new();
+    for c in text.trim().chars() {
+        if c.is_ascii_digit() {
+            number.push(c);
+            continue;
+        }
+        let n: u64 = number.parse().ok()?;
+        number.clear();
+        total += n * match c {
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            'd' => 86_400,
+            _ => return None,
+        };
+    }
+    if !number.is_empty() {
+        // A bare number is minutes.
+        total += number.parse::<u64>().ok()? * 60;
+    }
+    (total >= 60).then(|| Duration::from_secs(total))
+}
+
+pub(super) fn humantime(every: Duration) -> String {
+    let s = every.as_secs();
+    if s.is_multiple_of(3600) {
+        format!("{}h", s / 3600)
+    } else if s.is_multiple_of(60) {
+        format!("{}m", s / 60)
+    } else {
+        format!("{s}s")
+    }
 }
 
 /// One step through the prompt history (`delta` -1 is up, to older prompts). Returns
@@ -3093,6 +3347,23 @@ impl CrackView {
             let id = s.id.clone();
             self.open_session(&id, window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod interval_tests {
+    use std::time::Duration;
+
+    #[test]
+    fn intervals_parse() {
+        assert_eq!(super::parse_interval("10m"), Some(Duration::from_secs(600)));
+        assert_eq!(
+            super::parse_interval("1h30m"),
+            Some(Duration::from_secs(5400))
+        );
+        assert_eq!(super::parse_interval("15"), Some(Duration::from_secs(900)));
+        assert_eq!(super::parse_interval("30s"), None, "under a minute");
+        assert_eq!(super::parse_interval("soon"), None);
     }
 }
 

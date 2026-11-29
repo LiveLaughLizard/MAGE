@@ -67,6 +67,9 @@ and how it feels to use.
 - [ ] **Spreadsheets** (.xlsx, .xls, .ods) with real files; and PDFs from the wild (the
   test PDF is generated). Notebook plots arriving as images.
 
+- [ ] **`/goal` with a real judge**: the verdicts (done, next instruction, blocked) on a
+  real task, in the window. `/loop` over a real interval. Both checked with the mock.
+
 ## Learning
 
 - [ ] **Background review on Claude**: what it saves, and the share of the replay read

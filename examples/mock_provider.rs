@@ -241,7 +241,29 @@ fn words(text: &str) -> Vec<String> {
     text.split_inclusive(' ').map(str::to_owned).collect()
 }
 
+/// crack's goal judge: "continue" with "finish now" until the turn it's shown was that
+/// one, then "done"; a goal that mentions "endless" is never done.
+fn judge_reply(request: &Value) -> Option<String> {
+    let messages = request["messages"].as_array()?;
+    let system = messages.first()?["content"].as_str()?;
+    if !system.starts_with("You check whether a coding agent has reached its goal") {
+        return None;
+    }
+    let asked = messages.last()?["content"].as_str().unwrap_or_default();
+    Some(if asked.contains("endless") {
+        r#"{"done": false, "next": "keep going"}"#.to_owned()
+    } else if asked.contains("USER: finish now") {
+        r#"{"done": true, "reason": "the work is finished"}"#.to_owned()
+    } else {
+        r#"{"done": false, "next": "finish now"}"#.to_owned()
+    })
+}
+
 fn openai(request: &Value) -> Vec<String> {
+    if let Some(reply) = judge_reply(request) {
+        let chunk = json!({"choices": [{"index": 0, "delta": {"content": reply}, "finish_reason": "stop"}]});
+        return vec![format!("data: {chunk}\n\n"), "data: [DONE]\n\n".into()];
+    }
     let messages = request["messages"].as_array().cloned().unwrap_or_default();
     let last = messages.last().cloned().unwrap_or(Value::Null);
     // The script is the latest user message with a line starting "steps:" (so a continued

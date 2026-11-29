@@ -367,6 +367,7 @@ impl CrackView {
                         .pb(px(10.))
                         .gap(px(10.))
                         .children(self.render_attachments(cx))
+                        .children(self.render_goal())
                         .child(self.input.clone())
                         .child(meta),
                 ),
@@ -2050,6 +2051,37 @@ impl CrackView {
 impl CrackView {
     /// The approval card above the prompt: what the model wants to do, why it asks,
     /// and the four answers.
+    /// The goal (and loop) this tab is working on, above the prompt.
+    fn render_goal(&self) -> Option<AnyElement> {
+        let goal = self.goals.get(&self.tab_id);
+        let looping = self.loops.get(&self.tab_id);
+        if goal.is_none() && looping.is_none() {
+            return None;
+        }
+        let mut row = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .text_size(theme::SMALL_SIZE)
+            .text_color(theme::text_soft());
+        if let Some(goal) = goal {
+            row = row.child(format!(
+                "\u{25ce} Goal: {} \u{b7} turn {} of {}{} \u{b7} /goal pause, /goal clear",
+                goal.objective,
+                goal.turns,
+                goal.max_turns,
+                if goal.paused { " (paused)" } else { "" }
+            ));
+        }
+        if let Some((every, prompt, _)) = looping {
+            row = row.child(format!(
+                "\u{21bb} Every {}: {prompt} \u{b7} /loop stop",
+                super::view::humantime(*every)
+            ));
+        }
+        Some(row.into_any_element())
+    }
+
     /// The model's questions: each with its options to click, and the prompt for an
     /// answer in the user's own words.
     fn render_question(

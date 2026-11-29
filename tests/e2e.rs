@@ -756,3 +756,36 @@ fn an_image_the_model_reads_is_in_its_next_request() {
         "{user:#}"
     );
 }
+
+#[test]
+fn a_goal_runs_until_the_judge_says_done_or_the_cap() {
+    let env = Env::new("goal");
+    let events = env.run("", &["--goal", "tidy the project"]);
+    let notices: Vec<&str> = events
+        .iter()
+        .filter(|e| e["type"] == "notice")
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.starts_with("Goal: turn 2 of 10: finish now")),
+        "{notices:?}"
+    );
+    assert!(
+        notices.iter().any(|n| n.starts_with("Goal met")),
+        "{notices:?}"
+    );
+    let done = events.iter().filter(|e| e["type"] == "done").count();
+    assert_eq!(done, 2, "two turns");
+
+    let env = Env::new("goal-cap");
+    let events = env.run("", &["--goal", "an endless task"]);
+    let done = events.iter().filter(|e| e["type"] == "done").count();
+    assert_eq!(done, 10, "stopped at the cap");
+    assert!(events.iter().any(|e| {
+        e["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("Goal stopped after 10 turns"))
+    }));
+}

@@ -22,6 +22,7 @@ mod export;
 mod format;
 mod fuzzy;
 mod git;
+mod goal;
 mod guard;
 mod headless;
 mod highlight;
@@ -87,6 +88,8 @@ enum Mode {
         host_permissions: bool,
         /// Review the run for memories and skills before exiting (`--learn`).
         learn: bool,
+        /// Keep going until this objective is met (`--goal`).
+        goal: Option<String>,
     },
     Models {
         common: Common,
@@ -270,6 +273,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                         .usage("Output format")
                         .default_str("text"),
                     Flag::int("max-steps").usage("Stop after this many model requests"),
+                    Flag::string("goal").usage("Keep working until this objective is met: a judge checks after each turn (up to 10 turns)"),
                     Flag::bool("learn").usage("Before exiting, review the run for memories and skills worth keeping (as the window does)"),
                     Flag::string("image").usage("Attach image files to the prompt (comma-separated: a.png,b.jpg)"),
                     Flag::string("log").usage("Also print crack's log to stderr at this level: error, warn, info, debug or trace"),
@@ -355,6 +359,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                                 .unwrap_or_default(),
                             host_permissions,
                             learn: ctx.flag_bool_or("learn", false),
+                            goal: ctx.flag("goal").cloned().filter(|g| !g.trim().is_empty()),
                         },
                     );
                     Ok(())
@@ -670,6 +675,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             images,
             host_permissions,
             learn,
+            goal,
         } => {
             if let Some(on) = sandbox {
                 policy::override_sandbox(on);
@@ -679,8 +685,18 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             // With a permission host, stdin carries its answers, not the prompt.
             let prompt = if host_permissions {
                 prompt_args.join(" ")
+            } else if goal.is_some() {
+                // The goal can stand in for the prompt.
+                headless::gather_prompt(&prompt_args).unwrap_or_default()
             } else {
                 headless::gather_prompt(&prompt_args)?
+            };
+            // With --goal, the goal is the prompt when there's no other.
+            let prompt = match &goal {
+                Some(objective) if prompt.trim().is_empty() => {
+                    crate::goal::Goal::new(objective).first_prompt()
+                }
+                _ => prompt,
             };
             if prompt.trim().is_empty() {
                 anyhow::bail!("no prompt given");
@@ -698,6 +714,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                     images,
                     host_permissions,
                     learn,
+                    goal,
                 },
             )
         }

@@ -548,6 +548,16 @@ uncommitted changes by default, or `/review branch [base]`, `/review commit <ref
 `/review pr <number>` (needs `gh`). Findings come most serious first, with `path:line`,
 what goes wrong and how to fix it.
 
+**`/goal <objective>`** keeps crack working until the objective is met. After each turn
+a judge (the provider's small model, as for titles) reads the goal and the turn: if it's
+done, the goal ends; if not, its instruction starts the next turn; if only you can
+unblock it, the goal pauses. It stops after 10 turns, and an interrupt pauses it. The
+goal shows above the prompt; `/goal pause`, `/goal resume`, `/goal clear`. Headless:
+`crack run --goal "<objective>"`.
+
+**`/loop <interval> <prompt>`** sends a prompt now and again every interval (`10m`,
+`1h30m`) while crack is open and the tab is idle; `/loop stop` ends it.
+
 **`/commit`** asks the model to read the diff and the repository's log, then draft a
 message in the same style. The commit itself always waits for you on the approval card,
 even in YOLO mode, and it never happens in headless runs.

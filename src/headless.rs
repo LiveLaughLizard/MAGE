@@ -34,6 +34,8 @@ pub struct RunOptions {
     pub host_permissions: bool,
     /// Run the learning review after the turn, and wait for it.
     pub learn: bool,
+    /// Keep going until this objective is met (`--goal`).
+    pub goal: Option<String>,
 }
 
 /// Reads the prompt from arguments and/or piped stdin. Piped input is appended to an
@@ -190,6 +192,8 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
         let ceiling =
             std::time::Duration::from_secs(workspace.config.background_wait_secs.unwrap_or(600));
         let team = crate::delegate::main_team(&session.id);
+        let goal = options.goal.clone().map(|g| crate::goal::Goal::new(&g));
+        let goal_session = session.id.clone();
         let task = tokio::spawn(async move {
             let mut history = agent::run_turn(
                 config.clone(),
@@ -231,6 +235,56 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
                     cancel.clone(),
                 )
                 .await;
+            }
+            // --goal: a judge decides after each turn whether to go on.
+            if let Some(mut goal) = goal {
+                goal.turns = 1;
+                while !*cancel.borrow() {
+                    let notice = |text: String| {
+                        let _ = events_tx.send(AgentEvent::Notice(text));
+                    };
+                    match crate::goal::judge(&config, &goal.objective, &history, &goal_session)
+                        .await
+                    {
+                        Ok(crate::goal::Verdict::Done(reason)) => {
+                            notice(format!("Goal met: {reason}"));
+                            break;
+                        }
+                        Ok(crate::goal::Verdict::Blocked(reason)) => {
+                            notice(format!("Goal stopped: it needs you: {reason}"));
+                            break;
+                        }
+                        Ok(crate::goal::Verdict::Continue(next)) => {
+                            if goal.turns >= goal.max_turns {
+                                notice(format!(
+                                    "Goal stopped after {} turns without being met.",
+                                    goal.turns
+                                ));
+                                break;
+                            }
+                            goal.turns += 1;
+                            notice(format!(
+                                "Goal: turn {} of {}: {next}",
+                                goal.turns, goal.max_turns
+                            ));
+                            let message = crate::providers::Message::user_text(next);
+                            history.push(message.clone());
+                            let _ = events_tx.send(AgentEvent::Message(message));
+                            history = agent::run_turn(
+                                config.clone(),
+                                history,
+                                tools.clone(),
+                                events_tx.clone(),
+                                cancel.clone(),
+                            )
+                            .await;
+                        }
+                        Err(error) => {
+                            notice(format!("Goal stopped: the judge failed: {error:#}"));
+                            break;
+                        }
+                    }
+                }
             }
         });
 
