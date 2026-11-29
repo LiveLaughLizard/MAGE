@@ -76,6 +76,11 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["browser-ui", "serve"],
     ),
     (
+        "board",
+        "The project's kanban board: /board, /board add <title>",
+        &["kanban", "tasks", "cards"],
+    ),
+    (
         "stats",
         "Usage over time: spending and tokens by day, model and project (/stats 7, /stats all)",
         &["analytics", "spending", "costs"],
@@ -261,6 +266,8 @@ pub struct CrackView {
     pub(super) terminal_open: bool,
     /// The analytics view, while it's open.
     pub(super) stats: Option<super::stats::Stats>,
+    /// The board, while it's open.
+    pub(super) board: Option<Vec<crate::board::Card>>,
     /// Players for the videos in the transcript, by file.
     pub(super) players:
         std::cell::RefCell<HashMap<std::path::PathBuf, Entity<super::video::VideoPlayer>>>,
@@ -420,6 +427,7 @@ impl CrackView {
             terminal: None,
             terminal_open: false,
             stats: None,
+            board: None,
             players: Default::default(),
             #[cfg(feature = "web-ui")]
             web: None,
@@ -1024,6 +1032,7 @@ impl CrackView {
             }
             Some("btw") => self.send_aside(args.to_owned(), cx),
             Some("goal") => self.goal_command(args, cx),
+            Some("board") => self.board_command(args, cx),
             Some("stats") => {
                 let days = args
                     .split_whitespace()
@@ -1955,7 +1964,10 @@ impl CrackView {
     }
 
     pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
-        if self.stats.take().is_some() || self.diff_view.take().is_some() {
+        if self.stats.take().is_some()
+            || self.board.take().is_some()
+            || self.diff_view.take().is_some()
+        {
             cx.notify();
             return;
         }

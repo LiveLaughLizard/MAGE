@@ -1519,3 +1519,29 @@ fn the_mixture_tool_asks_several_models_and_weighs_their_answers() {
     plain.run(&steps(json!([["list", {}]])), &[]);
     assert!(!plain.requests()[0].contains("\"mixture\""));
 }
+
+#[test]
+fn the_board_keeps_cards_across_sessions() {
+    let env = Env::new("board");
+    env.run(
+        &steps(json!([
+            ["board", {"action": "add", "title": "Fix the flaky test", "notes": "CI only"}],
+            ["board", {"action": "add", "title": "Write docs"}],
+            ["board", {"action": "move", "id": 1, "column": "doing"}]
+        ])),
+        &[],
+    );
+    // A later session sees what the first one left.
+    let events = env.run(&steps(json!([["board", {"action": "list"}], ["board", {"action": "move", "id": 7, "column": "done"}]])), &[]);
+    let results: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "tool_result")
+        .collect();
+    let listed = results[0]["output"].as_str().unwrap();
+    assert!(
+        listed.contains("Todo (1)\n  #2 Write docs")
+            && listed.contains("Doing (1)\n  #1 Fix the flaky test\n      CI only"),
+        "{listed}"
+    );
+    assert_eq!(results[1]["is_error"], true, "no card #7");
+}

@@ -530,6 +530,14 @@ In the window: `/export json`, `/import <file|claude-code|codex>` (opens it) and
 `/move <dir>`. Imported tool calls show with their results; reasoning shows but isn't
 sent back, since signatures don't carry over.
 
+## The board
+
+Each project has a kanban board (Todo, Doing, Done) that you and the model both keep.
+`/board` opens it: **start** a card to open a tab working on it (the card moves to
+Doing), move cards with ◀ ▶, remove them with ✕; `/board add <title>` adds one. The
+model has a `board` tool to list, add, move and update cards, so work found in one
+session and finished in another stays tracked.
+
 ## Usage analytics
 
 `/stats` opens a dashboard of what crack has spent: totals (cost, requests, tokens,
