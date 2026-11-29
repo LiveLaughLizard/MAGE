@@ -266,3 +266,365 @@ pub async fn sign_in_browser(server: &str, open: impl FnOnce(String)) -> anyhow:
     save_token(server, &token);
     Ok(())
 }
+
+/// The `kanban` tool: the boards the window shows, for the agent to read and work
+/// through (Send To Agent names the board and its cards in the prompt).
+pub fn spec() -> crate::providers::ToolSpec {
+    crate::providers::ToolSpec {
+        name: "kanban".into(),
+        description: "The kanban boards in crack's window (autokan), shared with the user. `boards` lists them; \
+            `list` shows a board's columns and cards; `read` shows a card in full with its comments; `add` puts a \
+            new card in a column; `move` a card to another column when its work starts or is done; `comment` on a \
+            card with progress or questions; `update` its title or description."
+            .into(),
+        schema: serde_json::json!({"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["boards", "list", "read", "add", "move", "comment", "update"]},
+            "board": {"type": "integer", "description": "The board's id (for list and add)."},
+            "card": {"type": "integer", "description": "The card's id (for read, move, comment, update)."},
+            "column": {"type": "string", "description": "A column's name (for add and move)."},
+            "title": {"type": "string"},
+            "description": {"type": "string", "description": "Markdown."},
+            "body": {"type": "string", "description": "The comment (Markdown)."}
+        }, "required": ["action"]}),
+    }
+}
+
+/// Runs the `kanban` tool against the configured server, or this computer's boards.
+pub async fn tool(input: &Value, server: Option<&str>) -> anyhow::Result<String> {
+    run(&connect(server).await?, input).await
+}
+
+async fn run(client: &Client, input: &Value) -> anyhow::Result<String> {
+    use autokan::actions::boards::BoardView;
+    use autokan::actions::cards::CardDetail;
+    use autokan::actions::org::TeamSummary;
+    let id = |key: &str| {
+        input[key]
+            .as_i64()
+            .ok_or_else(|| anyhow::anyhow!("which {key}? give its id as `{key}`"))
+    };
+    let text = |key: &str| input[key].as_str().map(str::trim).filter(|t| !t.is_empty());
+    // A column of `board` by name, ignoring case.
+    let column = |board: &BoardView| -> anyhow::Result<i64> {
+        let name = text("column")
+            .ok_or_else(|| anyhow::anyhow!("which column? give its name as `column`"))?;
+        board
+            .columns
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name))
+            .map(|c| c.id)
+            .ok_or_else(|| {
+                let names: Vec<&str> = board.columns.iter().map(|c| c.name.as_str()).collect();
+                anyhow::anyhow!(
+                    "board {} has no column \"{name}\" (it has: {})",
+                    board.id,
+                    names.join(", ")
+                )
+            })
+    };
+    match input["action"].as_str().unwrap_or("boards") {
+        "boards" => {
+            let home: Value = client.get("/api/v1/home").await?;
+            let teams: Vec<TeamSummary> = serde_json::from_value(home["teams"].clone())?;
+            let mut out = String::new();
+            for team in &teams {
+                for project in &team.projects {
+                    for board in &project.boards {
+                        out.push_str(&format!(
+                            "board {}: {} / {} / {} ({} cards)\n",
+                            board.id, team.name, project.name, board.name, board.cards
+                        ));
+                    }
+                }
+            }
+            Ok(if out.is_empty() {
+                "There are no boards yet.".into()
+            } else {
+                out.trim_end().to_owned()
+            })
+        }
+        "list" => {
+            let board: BoardView = client
+                .get(&format!("/api/v1/boards/{}", id("board")?))
+                .await?;
+            Ok(render_board(&board))
+        }
+        "read" => {
+            let card: CardDetail = client
+                .get(&format!("/api/v1/cards/{}", id("card")?))
+                .await?;
+            Ok(render_card(&card))
+        }
+        "add" => {
+            let board: BoardView = client
+                .get(&format!("/api/v1/boards/{}", id("board")?))
+                .await?;
+            let column = column(&board)?;
+            let title = text("title").ok_or_else(|| anyhow::anyhow!("a card needs a `title`"))?;
+            let made: Value = client
+                .send(
+                    "POST",
+                    &format!("/api/v1/columns/{column}/cards"),
+                    serde_json::json!({"title": title, "description": text("description").unwrap_or_default()}),
+                )
+                .await?;
+            Ok(format!(
+                "Added card #{} \"{title}\" to board {}.",
+                made["id"], board.id
+            ))
+        }
+        "move" => {
+            let card: CardDetail = client
+                .get(&format!("/api/v1/cards/{}", id("card")?))
+                .await?;
+            let board: BoardView = client
+                .get(&format!("/api/v1/boards/{}", card.board_id))
+                .await?;
+            let to = column(&board)?;
+            client
+                .act(
+                    "POST",
+                    &format!("/api/v1/cards/{}/move", card.id),
+                    serde_json::json!({"column_id": to}),
+                )
+                .await?;
+            let name = board
+                .columns
+                .iter()
+                .find(|c| c.id == to)
+                .map(|c| c.name.as_str())
+                .unwrap_or_default();
+            Ok(format!(
+                "Moved #{} \"{}\" from {} to {name}.",
+                card.id, card.title, card.column_name
+            ))
+        }
+        "comment" => {
+            let card = id("card")?;
+            let body = text("body").ok_or_else(|| anyhow::anyhow!("a comment needs a `body`"))?;
+            client
+                .act(
+                    "POST",
+                    &format!("/api/v1/cards/{card}/comments"),
+                    serde_json::json!({"body": body}),
+                )
+                .await?;
+            Ok(format!("Commented on #{card}."))
+        }
+        "update" => {
+            let card = id("card")?;
+            let (title, description) = (input["title"].as_str(), input["description"].as_str());
+            anyhow::ensure!(
+                title.is_some() || description.is_some(),
+                "give a new `title` or `description`"
+            );
+            client
+                .act(
+                    "PUT",
+                    &format!("/api/v1/cards/{card}"),
+                    serde_json::json!({"title": title, "description": description}),
+                )
+                .await?;
+            Ok(format!("Updated #{card}."))
+        }
+        other => anyhow::bail!("unknown action \"{other}\""),
+    }
+}
+
+/// A board as text: each column with its cards.
+fn render_board(board: &autokan::actions::boards::BoardView) -> String {
+    let mut out = format!(
+        "{} / {} / {} (board {})\n",
+        board.team_name, board.project_name, board.name, board.id
+    );
+    for column in &board.columns {
+        let cards: Vec<_> = board
+            .cards
+            .iter()
+            .filter(|c| c.column_id == column.id)
+            .collect();
+        out.push_str(&format!("\n{} ({})\n", column.name, cards.len()));
+        for card in cards {
+            let mut line = format!("  #{} {}", card.id, card.title);
+            if !card.labels.is_empty() {
+                let labels: Vec<&str> = card.labels.iter().map(|l| l.name.as_str()).collect();
+                line.push_str(&format!(" [{}]", labels.join(", ")));
+            }
+            if !card.assignees.is_empty() {
+                let people: Vec<&str> = card
+                    .assignees
+                    .iter()
+                    .map(|p| p.display_name.as_str())
+                    .collect();
+                line.push_str(&format!(" (assigned: {})", people.join(", ")));
+            }
+            if card.comment_count > 0 {
+                line.push_str(&format!(" · {} comments", card.comment_count));
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out.trim_end().to_owned()
+}
+
+/// A card as text: where it is, its description and its comments.
+fn render_card(card: &autokan::actions::cards::CardDetail) -> String {
+    let mut out = format!(
+        "#{} {}\nColumn: {} (board {})\n",
+        card.id, card.title, card.column_name, card.board_id
+    );
+    if !card.labels.is_empty() {
+        let labels: Vec<&str> = card.labels.iter().map(|l| l.name.as_str()).collect();
+        out.push_str(&format!("Labels: {}\n", labels.join(", ")));
+    }
+    if !card.assignees.is_empty() {
+        let people: Vec<&str> = card
+            .assignees
+            .iter()
+            .map(|p| p.display_name.as_str())
+            .collect();
+        out.push_str(&format!("Assigned: {}\n", people.join(", ")));
+    }
+    out.push_str(&format!(
+        "Opened by {} on {}\n\n",
+        card.author.as_deref().unwrap_or("a former user"),
+        card.created_at
+    ));
+    out.push_str(if card.description.trim().is_empty() {
+        "(No description.)"
+    } else {
+        card.description.trim()
+    });
+    out.push('\n');
+    for comment in &card.comments {
+        out.push_str(&format!(
+            "\n--- {} on {}\n{}\n",
+            comment.author.as_deref().unwrap_or("a former user"),
+            comment.created_at,
+            comment.body.trim()
+        ));
+    }
+    out.trim_end().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A client for fresh boards in a temporary directory, signed in as break glass.
+    async fn fresh() -> (Client, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("crack-kanban-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = autokan::Config::from_env();
+        cfg.data_dir = dir.clone();
+        let state = autokan::start(cfg).await.unwrap();
+        let token = autokan::api::local_session(&state).await.unwrap();
+        let client = Client {
+            kind: Kind::Local {
+                app: autokan::router(state),
+                token,
+            },
+            base: String::new(),
+        };
+        (client, dir)
+    }
+
+    #[tokio::test]
+    async fn the_tool_reads_and_works_through_a_board() {
+        let (client, dir) = fresh().await;
+        assert_eq!(
+            run(&client, &json!({"action": "boards"})).await.unwrap(),
+            "There are no boards yet."
+        );
+        let team: Value = client
+            .send("POST", "/api/v1/teams", json!({"name": "Platform"}))
+            .await
+            .unwrap();
+        let project: Value = client
+            .send(
+                "POST",
+                &format!("/api/v1/teams/{}/projects", team["id"]),
+                json!({"name": "Crack"}),
+            )
+            .await
+            .unwrap();
+        let board: Value = client
+            .send(
+                "POST",
+                &format!("/api/v1/projects/{}/boards", project["id"]),
+                json!({"name": "Release"}),
+            )
+            .await
+            .unwrap();
+        let board = board["id"].as_i64().unwrap();
+
+        let boards = run(&client, &json!({"action": "boards"})).await.unwrap();
+        assert_eq!(
+            boards,
+            format!("board {board}: Platform / Crack / Release (0 cards)")
+        );
+
+        let added = run(&client, &json!({"action": "add", "board": board, "column": "todo", "title": "Fix the login test", "description": "Flaky on CI."}))
+            .await
+            .unwrap();
+        let card: i64 = added
+            .split('#')
+            .nth(1)
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        run(
+            &client,
+            &json!({"action": "move", "card": card, "column": "In progress"}),
+        )
+        .await
+        .unwrap();
+        run(
+            &client,
+            &json!({"action": "comment", "card": card, "body": "Started; it's a race."}),
+        )
+        .await
+        .unwrap();
+
+        let listed = run(&client, &json!({"action": "list", "board": board}))
+            .await
+            .unwrap();
+        assert!(
+            listed.contains("Todo (0)")
+                && listed.contains(&format!(
+                    "In Progress (1)\n  #{card} Fix the login test · 1 comments"
+                )),
+            "{listed}"
+        );
+        let read = run(&client, &json!({"action": "read", "card": card}))
+            .await
+            .unwrap();
+        assert!(
+            read.contains("Column: In Progress")
+                && read.contains("Flaky on CI.")
+                && read.contains("Started; it's a race."),
+            "{read}"
+        );
+
+        // Mistakes say what would have worked.
+        let wrong = run(
+            &client,
+            &json!({"action": "move", "card": card, "column": "Doing"}),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            wrong.contains("no column \"Doing\"") && wrong.contains("Human Review"),
+            "{wrong}"
+        );
+        assert!(run(&client, &json!({"action": "read"})).await.is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

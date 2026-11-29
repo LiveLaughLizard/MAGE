@@ -378,7 +378,8 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     all.push(question_spec());
     all.push(crate::execute::spec());
     all.push(crate::schedule::spec());
-    all.push(crate::board::spec());
+    #[cfg(feature = "kanban")]
+    all.push(crate::kanban::spec());
     #[cfg(feature = "cloud")]
     all.push(crate::media::spec());
     #[cfg(feature = "cloud")]
@@ -766,12 +767,14 @@ pub fn title(name: &str, input: &Value) -> String {
             }
         }
         "schedule" => format!("Schedule ({}): {}", arg("when"), arg("prompt")),
-        "board" => match arg("action").as_str() {
-            "add" => format!("Board: add \"{}\"", arg("title")),
-            "move" => format!("Board: move #{} to {}", input["id"], arg("column")),
-            "update" => format!("Board: update #{}", input["id"]),
-            "remove" => format!("Board: remove #{}", input["id"]),
-            _ => "Board".into(),
+        "kanban" => match arg("action").as_str() {
+            "add" => format!("Kanban: add \"{}\"", arg("title")),
+            "move" => format!("Kanban: move #{} to {}", input["card"], arg("column")),
+            "comment" => format!("Kanban: comment on #{}", input["card"]),
+            "update" => format!("Kanban: update #{}", input["card"]),
+            "read" => format!("Kanban: read #{}", input["card"]),
+            "list" => format!("Kanban: board {}", input["board"]),
+            _ => "Kanban".into(),
         },
         "generate_image" => format!("Generate an image: {}", arg("prompt")),
         "generate_video" => format!("Generate a video: {}", arg("prompt")),
@@ -1025,23 +1028,18 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                 })
         }
         "todowrite" => todowrite(input, ctx),
-        "board" => {
-            let root = crate::context::project_root(&ctx.cwd);
-            let input = input.clone();
-            tokio::task::spawn_blocking(move || crate::board::tool(&input, &root))
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|r| r)
-                .map(|text| {
-                    ToolOutput::ok(
-                        text,
-                        ToolMeta {
-                            title: title.clone(),
-                            ..Default::default()
-                        },
-                    )
-                })
-        }
+        #[cfg(feature = "kanban")]
+        "kanban" => crate::kanban::tool(input, ctx.config.kanban_server.as_deref())
+            .await
+            .map(|text| {
+                ToolOutput::ok(
+                    text,
+                    ToolMeta {
+                        title: title.clone(),
+                        ..Default::default()
+                    },
+                )
+            }),
         #[cfg(feature = "cloud")]
         "generate_video" => {
             async {

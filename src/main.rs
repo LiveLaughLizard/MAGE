@@ -9,7 +9,6 @@
 mod agent;
 mod background;
 mod batch;
-mod board;
 mod browser;
 mod catalog;
 mod checkpoint;

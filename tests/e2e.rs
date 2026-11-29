@@ -1521,27 +1521,21 @@ fn the_mixture_tool_asks_several_models_and_weighs_their_answers() {
 }
 
 #[test]
-fn the_board_keeps_cards_across_sessions() {
-    let env = Env::new("board");
-    env.run(
+fn the_kanban_tool_uses_this_computers_boards() {
+    let env = Env::new("kanban");
+    let events = env.run(
         &steps(json!([
-            ["board", {"action": "add", "title": "Fix the flaky test", "notes": "CI only"}],
-            ["board", {"action": "add", "title": "Write docs"}],
-            ["board", {"action": "move", "id": 1, "column": "doing"}]
+            ["kanban", {"action": "boards"}],
+            ["kanban", {"action": "list", "board": 9}]
         ])),
         &[],
     );
-    // A later session sees what the first one left.
-    let events = env.run(&steps(json!([["board", {"action": "list"}], ["board", {"action": "move", "id": 7, "column": "done"}]])), &[]);
     let results: Vec<&Value> = events
         .iter()
         .filter(|e| e["type"] == "tool_result")
         .collect();
-    let listed = results[0]["output"].as_str().unwrap();
-    assert!(
-        listed.contains("Todo (1)\n  #2 Write docs")
-            && listed.contains("Doing (1)\n  #1 Fix the flaky test\n      CI only"),
-        "{listed}"
-    );
-    assert_eq!(results[1]["is_error"], true, "no card #7");
+    assert_eq!(results[0]["output"], "There are no boards yet.");
+    assert_eq!(results[1]["is_error"], true, "no board 9");
+    // The boards live in crack's data directory.
+    assert!(env.root.join("data/kanban").exists());
 }

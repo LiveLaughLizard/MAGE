@@ -541,8 +541,9 @@ In the window, turn on **Kanban** in Settings (Appearance): a bar down the left 
 switches between crack and the kanban. Teams, projects, boards and cards are all
 there, drawn natively. Drag cards between columns, drag columns to reorder them, and
 click a card to edit its title, labels, assignees, description (Markdown) and comments.
-"Send to agent" on a column starts a crack session for each of its cards in this
-window. Admins get the Admin page (sign-in methods, roles, users, agent services and
+"Send to agent" on a column starts a crack session in a new tab with its cards and the
+column's instructions; the session works through them with the `kanban` tool, moving
+cards and commenting as it goes. `/kanban` opens the kanban too. Admins get the Admin page (sign-in methods, roles, users, agent services and
 Jira). By default the boards are this computer's own, used as the break glass account.
 To use a shared server instead, set `kanban_server` in the config (for example
 `kanban_server = "https://kanban.example.com"`) and sign in from the kanban page, with a
@@ -1568,7 +1569,8 @@ run by hand. `crack skills` lists what was found.
 ## Tools
 
 `bash`, `read`, `write`, `edit` (plus `apply_patch` for GPT-5 and Codex), `glob`, `grep`,
-`list`, `webfetch`, `todowrite`, `skill`, `skill_manage`, `search_sessions`, and the
+`list`, `webfetch`, `todowrite`, `skill`, `skill_manage`, `search_sessions`, `kanban`
+(the boards in the window: list, read, add, move, comment on and update cards), and the
 memory tools. The Plan agent gets the read-only ones.
 
 ## Evals

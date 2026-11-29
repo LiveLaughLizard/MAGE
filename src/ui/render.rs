@@ -1838,9 +1838,6 @@ impl Render for CrackView {
         if let Some(stats) = &self.stats {
             root = root.child(self.render_stats(stats, window, cx));
         }
-        if let Some(cards) = &self.board {
-            root = root.child(self.render_board(cards, window, cx));
-        }
 
         if let Some((dialog, _)) = &self.providers {
             root = root.child(

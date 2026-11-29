@@ -501,9 +501,8 @@ impl KanbanView {
                 prompt.push_str(&format!("{}\n", card.description.trim()));
             }
         }
-        let board_id = board.id;
         let _ = self.workspace.update(cx, |workspace, cx| {
-            workspace.start_from_kanban(prompt, board_id, window, cx)
+            workspace.start_from_kanban(prompt, window, cx)
         });
     }
 

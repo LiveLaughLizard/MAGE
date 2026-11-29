@@ -3,7 +3,6 @@
 //! prompt and sidebar, and keyboard-driven dialogs.
 
 mod attach;
-mod board;
 mod extensions;
 mod input;
 #[cfg(feature = "kanban")]
