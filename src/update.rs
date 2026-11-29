@@ -22,6 +22,8 @@ pub fn flavor() -> &'static str {
         "strict"
     } else if !cfg!(feature = "cloud") {
         "airgap"
+    } else if !cfg!(feature = "china") && !cfg!(feature = "intl") {
+        "us"
     } else if !cfg!(feature = "china") {
         "no-china"
     } else {

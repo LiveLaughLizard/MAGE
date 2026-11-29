@@ -184,6 +184,19 @@ fn builtins() -> Vec<(String, ProviderConfig)> {
     cloud_builtins(&mut list);
     #[cfg(feature = "china")]
     china_builtins(&mut list);
+    #[cfg(feature = "intl")]
+    list.push((
+        "mistral".to_owned(),
+        ProviderConfig {
+            kind: Some("openai".into()),
+            name: Some("Mistral".into()),
+            base_url: Some("https://api.mistral.ai/v1".into()),
+            api_key_env: vec!["MISTRAL_API_KEY".into()],
+            reasoning: Some("none".into()),
+            discover: Some(true),
+            ..Default::default()
+        },
+    ));
     local_builtins(&mut list);
     list
 }
@@ -298,13 +311,6 @@ fn cloud_builtins(list: &mut Builtins) {
             "effort",
         ),
         ("xai", "xAI", "https://api.x.ai/v1", "XAI_API_KEY", "effort"),
-        (
-            "mistral",
-            "Mistral",
-            "https://api.mistral.ai/v1",
-            "MISTRAL_API_KEY",
-            "none",
-        ),
         (
             "together",
             "Together AI",

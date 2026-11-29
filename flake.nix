@@ -12,12 +12,18 @@
     {
       # nix build              all providers (the default)
       # nix build .#no-china   without the Chinese model clouds
+      # nix build .#us         US services only
       # nix build .#airgap     local and self-hosted servers only
       # nix build .#strict     no YOLO mode, sandbox always on
       packages = forAllSystems (pkgs: {
         default = crack pkgs { };
         no-china = crack pkgs {
           flavor = "no-china";
+          noDefaultFeatures = true;
+          features = [ "cloud" "intl" "yolo" "languages" ];
+        };
+        us = crack pkgs {
+          flavor = "us";
           noDefaultFeatures = true;
           features = [ "cloud" "yolo" "languages" ];
         };
@@ -29,7 +35,7 @@
         strict = crack pkgs {
           flavor = "strict";
           noDefaultFeatures = true;
-          features = [ "cloud" "china" "force-sandbox" "languages" ];
+          features = [ "cloud" "china" "intl" "force-sandbox" "languages" ];
         };
       });
 

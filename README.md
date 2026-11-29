@@ -37,8 +37,8 @@ there, like `claude` or `opencode` do in a terminal:
   palette, and opencode-style keybindings.
 - **Headless for CI.** `crack run "<prompt>"` does one turn without a window and writes
   text or JSON lines. Exit codes are meaningful.
-- **Build types.** A full build, one without Chinese services, or an air-gapped build
-  with every cloud provider compiled out.
+- **Build types.** A full build, one without Chinese services, one with US services
+  only, or an air-gapped build with every cloud provider compiled out.
 
 ## Install
 
@@ -79,7 +79,7 @@ nix profile install github:LiveLaughLizard/crack
 ```
 
 `nix run` tries crack without installing it; `nix profile install` installs it. From a
-clone, `nix build .#airgap` (or `.#no-china`, `.#strict`) builds one of the restricted
+clone, `nix build .#airgap` (or `.#no-china`, `.#us`, `.#strict`) builds one of the restricted
 builds described under [Build types](#build-types).
 
 The package includes the desktop entry and icon. Its PATH also has git, ripgrep and
@@ -222,12 +222,14 @@ compiled out entirely: no code, endpoints or hostnames for them are in the binar
 | Build | Command | Contains |
 |---|---|---|
 | Full (default) | `cargo build --release` or `just build` | All providers |
-| No Chinese services | `cargo build --release --no-default-features --features cloud,yolo,languages` or `just build-no-china` | Everything except Qwen, Kimi, Z.ai, MiniMax and DeepSeek |
+| No Chinese services | `cargo build --release --no-default-features --features cloud,intl,yolo,languages` or `just build-no-china` | Everything except Qwen, Kimi, Z.ai (models and web search), MiniMax and DeepSeek |
+| US services only | `cargo build --release --no-default-features --features cloud,yolo,languages` or `just build-us` | As above, and without services based elsewhere (Mistral) |
 | Air-gapped | `cargo build --release --no-default-features --features yolo,languages` or `just build-airgap` | Only Ollama, LM Studio and self-hosted OpenAI- or Anthropic-compatible servers you configure; no `webfetch` tool |
 | Strict | `just build-strict` | All providers, no YOLO mode, sandbox always on |
 
 The features are `cloud` (hosted providers and `webfetch`), `china` (the Chinese
-model clouds; it requires `cloud`), `yolo` (YOLO mode), `force-sandbox` and `languages`
+model clouds and Z.ai's web search; it requires `cloud`), `intl` (services based outside
+the USA and China: Mistral; it requires `cloud`), `yolo` (YOLO mode), `force-sandbox` and `languages`
 (the tree-sitter grammars). `crack providers` and the home screen show which
 build is running. An air-gapped build still uses whatever `base_url` you configure, so
 point it only at servers inside your network.

@@ -192,6 +192,7 @@ fn cloud_entry(id: &str) -> Option<Entry> {
             "https://console.groq.com/keys",
         ),
         "xai" => simple("Grok models from xAI.", "https://console.x.ai"),
+        #[cfg(feature = "intl")]
         "mistral" => simple(
             "Mistral and Codestral models.",
             "https://console.mistral.ai/api-keys",

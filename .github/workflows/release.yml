@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        flavor: [default, no-china, airgap, strict]
+        flavor: [default, no-china, us, airgap, strict]
         arch: [x86_64, aarch64]
         include:
           - arch: x86_64

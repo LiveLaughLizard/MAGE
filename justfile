@@ -76,6 +76,7 @@ check:
     cargo clippy --all-targets --no-default-features --features cloud -- -D warnings
     cargo clippy --all-targets --no-default-features -- -D warnings
     cargo clippy --all-targets --no-default-features --features cloud,china -- -D warnings
+    cargo clippy --all-targets --no-default-features --features cloud,intl -- -D warnings
     cargo clippy --all-targets --features force-sandbox -- -D warnings
     cargo test
     cargo test --no-default-features
@@ -92,17 +93,21 @@ build:
 
 # Build without the Chinese model clouds (Qwen, Kimi, Z.ai, MiniMax, DeepSeek)
 build-no-china:
-    cargo build --release --no-default-features --features cloud,yolo,languages --target-dir target/no-china
+    cargo build --release --no-default-features --features cloud,intl,yolo,languages --target-dir target/no-china
     @echo "Binary: target/no-china/release/crack"
 
 # Build for air-gapped networks: local and self-hosted servers only, no cloud code
+# US services only: no Chinese clouds, nothing based outside the USA.
+build-us:
+    cargo build --release --no-default-features --features cloud,yolo,languages --target-dir target/us
+
 build-airgap:
     cargo build --release --no-default-features --features yolo,languages --target-dir target/airgap
     @echo "Binary: target/airgap/release/crack"
 
 # Build for companies that keep a human in the loop: no YOLO mode, sandbox always on
 build-strict:
-    cargo build --release --no-default-features --features cloud,china,force-sandbox,languages --target-dir target/strict
+    cargo build --release --no-default-features --features cloud,china,intl,force-sandbox,languages --target-dir target/strict
     @echo "Binary: target/strict/release/crack"
 
 # Write THIRD-PARTY-NOTICES: every dependency's license (needs cargo-about)

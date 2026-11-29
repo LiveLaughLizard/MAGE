@@ -131,12 +131,16 @@ lang-c = ["dep:tree-sitter-c"]
 lang-cpp = ["dep:tree-sitter-cpp"]
 lang-java = ["dep:tree-sitter-java"]
 languages = ["lang-rust", "lang-typescript", "lang-javascript", "lang-python", "lang-go", "lang-c", "lang-cpp", "lang-java"]
-default = ["cloud", "china", "yolo", "languages"]
+default = ["cloud", "china", "intl", "yolo", "languages"]
 # Hosted providers (Anthropic, OpenAI, Gemini, Bedrock, Vertex AI, Azure, OpenRouter, ...)
 # and the webfetch tool.
 cloud = ["dep:tokio-tungstenite"]
-# Chinese model clouds (Qwen, Kimi, Z.ai / GLM, MiniMax, DeepSeek).
+# Chinese model clouds (Qwen, Kimi, Z.ai / GLM, MiniMax, DeepSeek), and Z.ai's web
+# search.
 china = ["cloud"]
+# Services based outside the USA and China (Mistral). Without `china` and `intl`, a
+# build only talks to US services.
+intl = ["cloud"]
 # YOLO mode: run every tool call without asking (except deny rules), in the window
 # and as `crack run --permission-mode auto`. Leave it out for builds that must keep a
 # human approving risky actions.
