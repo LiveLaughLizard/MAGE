@@ -17,6 +17,12 @@
 //! `embed_url`, by meaning (embeddings), and merges the two rankings (reciprocal rank
 //! fusion). Section embeddings are kept in the data directory, so only new or changed
 //! sections are embedded again.
+//!
+//! Notes go stale: a changelog says retention is now 14 days while the backups note,
+//! written earlier, still says 7. Small models tend to answer from whichever they read
+//! first. So dated log lines (`- 2026-09-14: retention changed ...`) are linked to the
+//! older sections they most resemble, and a section is shown with its newer updates
+//! under it. This needs embeddings; keyword-only search shows sections as they are.
 
 use crate::providers::ToolSpec;
 use serde::Deserialize;
@@ -30,6 +36,12 @@ use std::sync::Mutex;
 const CANDIDATES: usize = 10;
 /// Reciprocal rank fusion's damping constant.
 const RRF_K: f64 = 60.0;
+/// How similar a dated update and an older section must be to link them (cosine), and
+/// how close to the update's best match other sections must come to be linked too.
+const LINK_MIN: f32 = 0.45;
+const LINK_SPREAD: f32 = 0.02;
+/// Updates shown under one section.
+const LINKS_SHOWN: usize = 2;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -178,6 +190,110 @@ fn split(text: &str) -> Vec<String> {
     out
 }
 
+// ------------------------------------------------------------------ dated updates
+
+/// A dated log line: `- 2026-09-14: what changed`, with its indented continuation lines.
+#[derive(Clone, Debug, PartialEq)]
+struct Update {
+    src: String,
+    date: String,
+    text: String,
+}
+
+static DATE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"\b(20\d\d-[01]\d-[0-3]\d)\b").unwrap());
+static LOG_LINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"^[-*] (20\d\d-[01]\d-[0-3]\d):?\s+(.+)$").unwrap()
+});
+
+fn updates_in(src: &str, text: &str) -> Vec<Update> {
+    let mut out: Vec<Update> = Vec::new();
+    let mut open = false;
+    for line in text.lines() {
+        if let Some(m) = LOG_LINE.captures(line) {
+            out.push(Update {
+                src: src.to_owned(),
+                date: m[1].to_owned(),
+                text: m[2].trim().to_owned(),
+            });
+            open = true;
+        } else if open && line.starts_with("  ") && !line.trim().is_empty() {
+            let last = out.last_mut().expect("open means there is one");
+            last.text.push(' ');
+            last.text.push_str(line.trim());
+        } else {
+            open = false;
+        }
+    }
+    out
+}
+
+fn updates(dir: &Path) -> Vec<Update> {
+    let mut files = walk(dir);
+    files.sort();
+    files
+        .iter()
+        .filter_map(|path| {
+            let text = std::fs::read_to_string(path).ok()?;
+            let name = path.strip_prefix(dir).unwrap_or(path).display().to_string();
+            Some(updates_in(&name, &text))
+        })
+        .flatten()
+        .collect()
+}
+
+/// The newest date a section mentions that isn't after `today` (future dates are
+/// appointments and renewals, not when it was written).
+fn written(text: &str, today: &str) -> Option<String> {
+    DATE.find_iter(text)
+        .map(|m| m.as_str())
+        .filter(|d| *d <= today)
+        .max()
+        .map(str::to_owned)
+}
+
+/// For each section, the updates (indices into `updates`) that are newer than it and
+/// most resemble it, best first.
+fn links(
+    updates: &[Update],
+    update_vectors: &[Vec<f32>],
+    chunks: &[(String, String)],
+    chunk_vectors: &[Vec<f32>],
+    today: &str,
+) -> HashMap<usize, Vec<(f32, usize)>> {
+    let written: Vec<Option<String>> = chunks.iter().map(|(_, t)| written(t, today)).collect();
+    let mut out: HashMap<usize, Vec<(f32, usize)>> = HashMap::new();
+    for (u, (update, uv)) in updates.iter().zip(update_vectors).enumerate() {
+        if update.date.as_str() > today {
+            continue;
+        }
+        let scored: Vec<(f32, usize)> = chunks
+            .iter()
+            .enumerate()
+            .filter(|(i, (src, _))| {
+                *src != update.src && written[*i].as_ref().is_none_or(|w| *w < update.date)
+            })
+            .map(|(i, _)| (cosine(uv, &chunk_vectors[i]), i))
+            .collect();
+        let Some(best) = scored.iter().map(|(s, _)| *s).reduce(f32::max) else {
+            continue;
+        };
+        if best < LINK_MIN {
+            continue;
+        }
+        for (score, i) in scored {
+            if score >= best - LINK_SPREAD {
+                out.entry(i).or_default().push((score, u));
+            }
+        }
+    }
+    for list in out.values_mut() {
+        list.sort_by(|a, b| b.0.total_cmp(&a.0));
+        list.truncate(LINKS_SHOWN);
+    }
+    out
+}
+
 // ------------------------------------------------------------------ keyword ranking
 
 const STOP: &[&str] = &[
@@ -294,12 +410,12 @@ async fn embed(
         .collect())
 }
 
-async fn section_vectors(
+/// Embeddings for document prompts, from the cache or the server.
+async fn vectors(
     http: &reqwest::Client,
     url: &str,
-    chunks: &[(String, String)],
+    prompts: Vec<String>,
 ) -> anyhow::Result<Vec<Vec<f32>>> {
-    let prompts: Vec<String> = chunks.iter().map(|(s, t)| doc_prompt(s, t)).collect();
     let keys: Vec<String> = prompts
         .iter()
         .map(|p| hex::encode(Sha256::digest(p.as_bytes())))
@@ -378,8 +494,25 @@ pub async fn search(
         return Ok(format!("No notes found in {}.", dir.display()));
     }
     let mut rankings = vec![keyword_ranking(query, &chunks)];
+    let mut linked = HashMap::new();
+    let mut dated = Vec::new();
     if let Some(url) = &settings.embed_url {
-        let vectors = section_vectors(http, url, &chunks).await?;
+        let vectors = vectors(
+            http,
+            url,
+            chunks.iter().map(|(s, t)| doc_prompt(s, t)).collect(),
+        )
+        .await?;
+        dated = updates(&dir);
+        if !dated.is_empty() {
+            let prompts = dated
+                .iter()
+                .map(|u| doc_prompt(&u.src, &format!("{}: {}", u.date, u.text)))
+                .collect();
+            let update_vectors = self::vectors(http, url, prompts).await?;
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            linked = links(&dated, &update_vectors, &chunks, &vectors, &today);
+        }
         let q = embed(http, url, &[query_prompt(query)])
             .await?
             .pop()
@@ -402,7 +535,17 @@ pub async fn search(
     Ok(best
         .into_iter()
         .take(k)
-        .map(|i| format!("[{}]\n{}", chunks[i].0, chunks[i].1))
+        .map(|i| {
+            let mut out = format!("[{}]\n{}", chunks[i].0, chunks[i].1);
+            for &(_, u) in linked.get(&i).into_iter().flatten() {
+                let update: &Update = &dated[u];
+                out.push_str(&format!(
+                    "\n(Newer, in {} on {}: {})",
+                    update.src, update.date, update.text
+                ));
+            }
+            out
+        })
         .collect::<Vec<_>>()
         .join("\n\n"))
 }
@@ -458,6 +601,61 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), code);
+    }
+
+    #[test]
+    fn dated_log_lines_are_updates() {
+        let note = "# Changelog\n\n- 2026-09-14: Retention changed: now 14 daily\n  and 8 weekly.\n- 2026-11-20: Grafana moved to 3001.\nNot a log line.\n";
+        let found = updates_in("changelog.md", note);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].date, "2026-09-14");
+        assert_eq!(
+            found[0].text,
+            "Retention changed: now 14 daily and 8 weekly."
+        );
+        assert_eq!(found[1].text, "Grafana moved to 3001.");
+    }
+
+    #[test]
+    fn updates_link_to_older_similar_sections_only() {
+        let chunks: Vec<(String, String)> = vec![
+            (
+                "backups.md".into(),
+                "# Backups (written 2025-04-02)\nkeep 7 daily".into(),
+            ),
+            ("services.md".into(), "# Services\nGrafana on 3000".into()),
+            (
+                "later.md".into(),
+                "# Meeting 2026-10-01\nkeep 7 daily".into(),
+            ),
+            ("bread.md".into(), "# Bread\n72%".into()),
+        ];
+        let updates = vec![Update {
+            src: "changelog.md".into(),
+            date: "2026-09-14".into(),
+            text: "now keep 14 daily".into(),
+        }];
+        // The update resembles backups.md and later.md equally; later.md was written
+        // after it, so only backups.md is linked. bread.md is too far off.
+        let chunk_vectors = vec![
+            vec![1.0, 0.0],
+            vec![0.0, 1.0],
+            vec![1.0, 0.0],
+            vec![0.3, 1.0],
+        ];
+        let found = links(
+            &updates,
+            &[vec![1.0, 0.1]],
+            &chunks,
+            &chunk_vectors,
+            "2026-11-29",
+        );
+        assert_eq!(found.keys().copied().collect::<Vec<_>>(), vec![0]);
+        // Future dates don't make a section newer.
+        assert_eq!(
+            written("renews 2027-01-15, done 2026-05-20", "2026-11-29").as_deref(),
+            Some("2026-05-20")
+        );
     }
 
     #[tokio::test]
