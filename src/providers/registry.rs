@@ -436,6 +436,10 @@ fn china_builtins(list: &mut Builtins) {
     );
 }
 
+/// The reply cap sent to self-hosted servers unless the provider sets
+/// `max_output_tokens` (the top-level `max_tokens` lowers it further).
+const LOCAL_MAX_OUTPUT_TOKENS: u32 = 16_384;
+
 fn local_builtins(list: &mut Builtins) {
     let mut add = |id: &str, config: ProviderConfig| list.push((id.to_owned(), config));
     // Self-hosted servers on their default ports. They show up when they answer.
@@ -485,6 +489,9 @@ fn local_builtins(list: &mut Builtins) {
                 api_key_env: strings(&["CRACK_API_KEY"]),
                 auth: env(&["CRACK_API_KEY"]).map_or(Some("none".into()), |_| None),
                 discover: Some(true),
+                // Usually a local server (see LOCAL_MAX_OUTPUT_TOKENS); not marked `local`,
+                // which would hide it until it answers.
+                max_output_tokens: Some(LOCAL_MAX_OUTPUT_TOKENS),
                 ..Default::default()
             },
         );
@@ -678,7 +685,11 @@ fn build_one(id: &str, config: &ProviderConfig) -> Result<Endpoint, String> {
                 reasoning,
                 replay_reasoning: config.replay_reasoning.unwrap_or(false),
                 extra_body: config.extra_body.clone().into_iter().collect(),
-                max_output_tokens: config.max_output_tokens,
+                // A local server given no max_tokens generates until its context is full
+                // when a model gets stuck repeating itself, so local ones get a cap.
+                max_output_tokens: config
+                    .max_output_tokens
+                    .or((config.local == Some(true)).then_some(LOCAL_MAX_OUTPUT_TOKENS)),
                 responses: config.responses,
             }))
         }

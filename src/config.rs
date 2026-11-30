@@ -184,7 +184,8 @@ pub struct ProviderConfig {
     pub replay_reasoning: Option<bool>,
     /// Extra top-level request fields, e.g. `extra_body = { reasoning_split = true }`.
     pub extra_body: BTreeMap<String, serde_json::Value>,
-    /// Send `max_tokens`, capped at this many output tokens.
+    /// Send `max_tokens`, capped at this many output tokens (default for local servers
+    /// and `CRACK_BASE_URL`: 16384; for hosted APIs, none is sent unless this is set).
     pub max_output_tokens: Option<u32>,
     /// A local server: shown only when it answers.
     pub local: Option<bool>,
