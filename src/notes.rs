@@ -9,7 +9,12 @@
 //! dir = "~/notes"                         # the folder to search (relative to the project)
 //! embed_url = "http://localhost:8091"     # an OpenAI-compatible embeddings server (optional)
 //! k = 5                                   # passages per search
+//! assistant = true                        # a short personal-assistant system prompt
 //! ```
+//!
+//! With `assistant = true` the system prompt is a short one for answering from notes,
+//! memory and Python, in place of crack's coding-agent prompt: a few thousand tokens of
+//! coding guidance cost a small model accuracy on questions about the user's own life.
 //!
 //! Each note is split into sections on its markdown headings; every section keeps the
 //! note's title and the paragraph before its first heading, so facts stated once at the
@@ -42,6 +47,8 @@ const LINK_MIN: f32 = 0.45;
 const LINK_SPREAD: f32 = 0.02;
 /// Updates shown under one section.
 const LINKS_SHOWN: usize = 2;
+/// How long one embeddings request may take (the first one embeds every section).
+const EMBED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -52,6 +59,8 @@ pub struct Settings {
     pub embed_url: Option<String>,
     /// Passages per search (default 5).
     pub k: Option<usize>,
+    /// Use [`assistant_prompt`] as the system prompt.
+    pub assistant: bool,
 }
 
 impl Settings {
@@ -99,6 +108,46 @@ pub fn specs() -> Vec<ToolSpec> {
             }),
         },
     ]
+}
+
+const ASSISTANT_PROMPT: &str = "\
+You are a careful personal assistant running locally. You have tools; use them.
+
+Where information lives:
+- NOTES (`search_notes`, `read`): the user's own notes: their setup, plans, documents, meetings, \
+contacts, health, home, recipes and so on. Do not edit them.
+- MEMORY (`recall`, `remember`): small facts the user told you in past chats, such as preferences \
+or names. Relevant ones are shown with the user's message.
+- These are separate. If one comes back empty, check the other before saying you don't know.
+
+Rules:
+- For anything about the user's own setup, plans or preferences, look it up first. Never guess.
+- If a search doesn't answer the question, search again with other words before answering.
+- If notes disagree, prefer the most recent dated information and say so.
+- Absence is not evidence: if the notes don't mention something, the answer is \"not recorded\", \
+never \"it doesn't exist\" or \"none\".
+- For any arithmetic, counting or date math, use `run_python`: fill in `plan` with the exact \
+numbers from the notes or the question and the formula in words. Never invent a number. Report \
+the number it prints exactly.
+- When the user tells you something about themselves worth keeping, save it with `remember`.
+- General knowledge you are sure of: answer directly without tools.
+- Answer every part of the question, including all requested details, and cite the note file name.";
+
+/// The system prompt with `assistant = true`: [`ASSISTANT_PROMPT`], today's date, and
+/// the instruction files (AGENTS.md), which still apply.
+pub fn assistant_prompt(instructions: &[crate::context::Instruction]) -> String {
+    let mut out = format!(
+        "{ASSISTANT_PROMPT}\n\nToday's date: {}\n",
+        chrono::Local::now().format("%Y-%m-%d (%A)")
+    );
+    for instruction in instructions {
+        out.push_str(&format!(
+            "\nInstructions from: {}\n{}\n",
+            instruction.path.display(),
+            instruction.content.trim()
+        ));
+    }
+    out
 }
 
 /// The shell command `run_python` runs (it goes through the same sandbox, permission
@@ -383,6 +432,7 @@ async fn embed(
     let reply: Value = http
         .post(format!("{}/v1/embeddings", url.trim_end_matches('/')))
         .json(&json!({ "input": inputs }))
+        .timeout(EMBED_TIMEOUT)
         .send()
         .await?
         .error_for_status()?
@@ -496,34 +546,20 @@ pub async fn search(
     let mut rankings = vec![keyword_ranking(query, &chunks)];
     let mut linked = HashMap::new();
     let mut dated = Vec::new();
+    let mut note = String::new();
     if let Some(url) = &settings.embed_url {
-        let vectors = vectors(
-            http,
-            url,
-            chunks.iter().map(|(s, t)| doc_prompt(s, t)).collect(),
-        )
-        .await?;
-        dated = updates(&dir);
-        if !dated.is_empty() {
-            let prompts = dated
-                .iter()
-                .map(|u| doc_prompt(&u.src, &format!("{}: {}", u.date, u.text)))
-                .collect();
-            let update_vectors = self::vectors(http, url, prompts).await?;
-            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-            linked = links(&dated, &update_vectors, &chunks, &vectors, &today);
+        // Without the embeddings server, search still works, by keyword.
+        match by_meaning(http, url, query, &dir, &chunks).await {
+            Ok((ranking, links, updates)) => {
+                rankings.push(ranking);
+                linked = links;
+                dated = updates;
+            }
+            Err(e) => {
+                tracing::warn!("notes: embeddings server {url}: {e:#}");
+                note = "\n\n(Keyword matches only: the embeddings server did not answer.)".into();
+            }
         }
-        let q = embed(http, url, &[query_prompt(query)])
-            .await?
-            .pop()
-            .unwrap_or_default();
-        let mut dense: Vec<(f32, usize)> = vectors
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (cosine(&q, v), i))
-            .collect();
-        dense.sort_by(|a, b| b.0.total_cmp(&a.0));
-        rankings.push(dense.into_iter().map(|(_, i)| i).collect());
     }
     for ranking in &mut rankings {
         ranking.truncate(CANDIDATES);
@@ -547,7 +583,46 @@ pub async fn search(
             out
         })
         .collect::<Vec<_>>()
-        .join("\n\n"))
+        .join("\n\n")
+        + &note)
+}
+
+/// Sections ranked by meaning, each section's newer updates, and the updates.
+async fn by_meaning(
+    http: &reqwest::Client,
+    url: &str,
+    query: &str,
+    dir: &Path,
+    chunks: &[(String, String)],
+) -> anyhow::Result<(Vec<usize>, HashMap<usize, Vec<(f32, usize)>>, Vec<Update>)> {
+    let vectors = vectors(
+        http,
+        url,
+        chunks.iter().map(|(s, t)| doc_prompt(s, t)).collect(),
+    )
+    .await?;
+    let dated = updates(dir);
+    let mut linked = HashMap::new();
+    if !dated.is_empty() {
+        let prompts = dated
+            .iter()
+            .map(|u| doc_prompt(&u.src, &format!("{}: {}", u.date, u.text)))
+            .collect();
+        let update_vectors = self::vectors(http, url, prompts).await?;
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        linked = links(&dated, &update_vectors, chunks, &vectors, &today);
+    }
+    let q = embed(http, url, &[query_prompt(query)])
+        .await?
+        .pop()
+        .unwrap_or_default();
+    let mut dense: Vec<(f32, usize)> = vectors
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (cosine(&q, v), i))
+        .collect();
+    dense.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Ok((dense.into_iter().map(|(_, i)| i).collect(), linked, dated))
 }
 
 #[cfg(test)]
@@ -601,6 +676,19 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), code);
+    }
+
+    #[test]
+    fn assistant_prompt_keeps_instruction_files() {
+        let instructions = [crate::context::Instruction {
+            path: PathBuf::from("/notes/AGENTS.md"),
+            content: "  Call me Sam.\n".into(),
+        }];
+        let prompt = assistant_prompt(&instructions);
+        assert!(prompt.starts_with("You are a careful personal assistant"));
+        assert!(prompt.contains("Today's date: "));
+        assert!(prompt.ends_with("Instructions from: /notes/AGENTS.md\nCall me Sam.\n"));
+        assert!(!prompt.contains("coding agent"));
     }
 
     #[test]
@@ -672,6 +760,7 @@ mod tests {
             dir: Some(dir.display().to_string()),
             embed_url: None,
             k: Some(1),
+            ..Default::default()
         };
         let out = search(
             &json!({"query": "halcyon port"}),
@@ -681,7 +770,24 @@ mod tests {
         )
         .await
         .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(out, "[services.md]\n# Services\n## Halcyon\nPort 7431.");
+
+        // An embeddings server that isn't there: keyword results, and a note saying so.
+        let down = Settings {
+            embed_url: Some("http://127.0.0.1:9".into()),
+            ..settings
+        };
+        let out = search(
+            &json!({"query": "halcyon port"}),
+            &down,
+            &dir,
+            &reqwest::Client::new(),
+        )
+        .await
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.starts_with(
+            "[services.md]\n# Services\n## Halcyon\nPort 7431.\n\n(Keyword matches only"
+        ));
     }
 }

@@ -161,9 +161,15 @@ and how it feels to use.
 Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals/run.py
 --agent crack --crack-profile core`), against Granite 4.1 8B on llama-server.
 
-- [ ] **`search_notes` with embeddings**: hybrid ranking against EmbeddingGemma on
-  llama-server `--embeddings`. Smoke-tested 2026-11-29 (6 tasks); the full run decides
-  whether `core` is proven.
+- [x] **`search_notes` with embeddings**: hybrid ranking against EmbeddingGemma on
+  llama-server `--embeddings`, with dated updates linked under older sections. 111 tasks
+  x 5 at T=0.3 (2026-11-30): 89.7 with crack's coding prompt and an AGENTS.md; **92.4 ±
+  1.2 with `[notes] assistant = true`** (`--crack-profile core-lean`), against 91.4 for
+  think's own Python harness, at 4.6 s a task.
+- [x] **Embeddings server down**: `search_notes` falls back to keywords and says so
+  (unit-tested against a closed port).
+- [ ] **`[notes] assistant = true` in the window**: the short prompt replaces the coding
+  prompt for every turn; AGENTS.md is still appended (unit-tested, not looked at in the UI).
 - [ ] **`run_python` approvals in the window**: it asks like `bash` in normal mode (the
   policy check is unit-tested through `bash`, not clicked through).
 
