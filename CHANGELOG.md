@@ -117,6 +117,7 @@ release's description, so write it before tagging.
   build (`us`).
 - **The kanban is in every release build.** The air-gapped build keeps it on the
   local network.
+- **The US-only build has downloads,** which v0.2.0 left out.
 
 ### Fixes
 

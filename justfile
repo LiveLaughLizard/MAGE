@@ -128,8 +128,8 @@ archive flavor="default": notices
     set -euo pipefail
     case "{{flavor}}" in
         default) bin=target/release/crack ;;
-        no-china|airgap|strict) bin=target/{{flavor}}/release/crack ;;
-        *) echo "unknown flavor {{flavor}} (default, no-china, airgap, strict)" >&2; exit 1 ;;
+        no-china|us|airgap|strict) bin=target/{{flavor}}/release/crack ;;
+        *) echo "unknown flavor {{flavor}} (default, no-china, us, airgap, strict)" >&2; exit 1 ;;
     esac
     name="crack-{{version}}-{{flavor}}-$(uname -m)-linux"
     rm -rf "dist/$name"
@@ -148,8 +148,8 @@ appimage flavor="default":
     set -euo pipefail
     case "{{flavor}}" in
         default) bin=target/release/crack ;;
-        no-china|airgap|strict) bin=target/{{flavor}}/release/crack ;;
-        *) echo "unknown flavor {{flavor}} (default, no-china, airgap, strict)" >&2; exit 1 ;;
+        no-china|us|airgap|strict) bin=target/{{flavor}}/release/crack ;;
+        *) echo "unknown flavor {{flavor}} (default, no-china, us, airgap, strict)" >&2; exit 1 ;;
     esac
     arch=$(uname -m)
     tool="target/linuxdeploy-$arch.AppImage"
