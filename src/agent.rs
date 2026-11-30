@@ -332,6 +332,9 @@ pub(crate) async fn turn_loop(
     // was sent back to finish.
     let mut length_continuations = 0;
     let mut stall_nudges = 0;
+    // Answers sent back once to fix numbers copied wrong from the notes or Python.
+    #[cfg(feature = "core")]
+    let mut misquote_nudges = 0;
     // The last tool call made and how many times in a row (repeats mean a loop).
     let mut last_call: Option<(String, usize)> = None;
     // Lookups (notes searches, recall) made this turn: the same one gives the same answer,
@@ -767,6 +770,16 @@ pub(crate) async fn turn_loop(
                 let _ = events.send(AgentEvent::Message(message));
                 continue;
             }
+            #[cfg(feature = "core")]
+            if misquote_nudges < 1
+                && let Some(note) = misquoted(history, &completion.message.text())
+            {
+                misquote_nudges += 1;
+                let message = Message::user_text(note);
+                history.push(message.clone());
+                let _ = events.send(AgentEvent::Message(message));
+                continue;
+            }
             // A Stop hook can send the model back to work (a few times at most).
             let outcome = config
                 .hooks
@@ -872,6 +885,24 @@ pub(crate) async fn turn_loop(
             };
             #[cfg(not(feature = "core"))]
             let this_turn = 0;
+            // A model can also fan out (searching every colour name it knows) until the
+            // context overflows: past a budget, lookups aren't run.
+            #[cfg(feature = "core")]
+            let outcome = match outcome {
+                None if crate::notes::is_lookup(&name)
+                    && lookups.values().sum::<usize>() > crate::notes::LOOKUP_BUDGET =>
+                {
+                    Some(tools::ToolOutput::error(
+                        format!(
+                            "Not run: that's more than {} lookups this turn. Answer now from what \
+                             you found; if the notes and memory don't have it, say it isn't recorded.",
+                            crate::notes::LOOKUP_BUDGET
+                        ),
+                        tools::title(&name, &input),
+                    ))
+                }
+                outcome => outcome,
+            };
             let repeats = match &mut last_call {
                 Some((last, n)) if *last == signature => {
                     *n += 1;
@@ -1858,6 +1889,51 @@ fn request_was_wrong(error: &anyhow::Error) -> bool {
     text.contains("http 400") || text.contains("http 422")
 }
 
+/// With notes or Python used this turn: a note asking the model to fix the numbers in its
+/// answer that are one digit off a number in the tool results.
+#[cfg(feature = "core")]
+fn misquoted(history: &[Message], answer: &str) -> Option<String> {
+    let turn = history
+        .iter()
+        .rposition(|m| {
+            m.role == crate::providers::Role::User
+                && m.parts.iter().any(|p| matches!(p, Part::Text { .. }))
+        })
+        .unwrap_or(0);
+    let mut evidence = String::new();
+    let mut used = false;
+    for message in &history[turn..] {
+        for part in &message.parts {
+            match part {
+                // The model's own text isn't evidence (the answer may be in the history).
+                Part::Text { text } if message.role == crate::providers::Role::User => {
+                    evidence.push_str(text)
+                }
+                // Tool inputs aren't evidence either: `plan` is the model's own sums.
+                Part::ToolUse { name, .. } => {
+                    used |= name == "search_notes" || name == "run_python";
+                }
+                Part::ToolResult { content, .. } => evidence.push_str(content),
+                _ => {}
+            }
+            evidence.push('\n');
+        }
+    }
+    let found = crate::notes::misquoted_numbers(answer, &evidence);
+    if !used || found.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = found
+        .iter()
+        .map(|(written, near)| format!("you wrote {written}, but the tool results have {near}"))
+        .collect();
+    Some(format!(
+        "Check your numbers against the tool results: {}. Give your final answer again, with \
+         every number exactly as the tools returned it.",
+        list.join("; ")
+    ))
+}
+
 /// The same call this many times in a row gets a warning with its result, and from
 /// `LOOP_REFUSE` on it isn't run.
 const LOOP_WARN: usize = 3;
@@ -2116,6 +2192,47 @@ fn inject(history: &mut Vec<Message>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "core")]
+    #[test]
+    fn notes_answers_misquoting_python_are_sent_back() {
+        let turn = |tool: &str, answer: &str| {
+            let history = vec![
+                Message::user_text("Rent after the rise, with the other costs?"),
+                Message {
+                    role: Role::Assistant,
+                    parts: vec![Part::ToolUse {
+                        id: "1".into(),
+                        name: tool.into(),
+                        input: json!({"plan": "1920 + 296 = 2116", "code": "print(1920 + 296)"}),
+                    }],
+                },
+                Message {
+                    role: Role::User,
+                    parts: vec![Part::ToolResult {
+                        id: "1".into(),
+                        content: "2216".into(),
+                        is_error: false,
+                    }],
+                },
+                Message {
+                    role: Role::Assistant,
+                    parts: vec![Part::Text {
+                        text: answer.into(),
+                    }],
+                },
+            ];
+            misquoted(&history, answer)
+        };
+        let note = turn("run_python", "It comes to $2,116 a month.").expect("sent back");
+        assert!(
+            note.contains("you wrote 2,116, but the tool results have 2216"),
+            "{note}"
+        );
+        assert_eq!(turn("run_python", "It comes to $2,216 a month."), None);
+        // Only after notes or Python: a coding turn is left alone.
+        assert_eq!(turn("bash", "It comes to $2,116 a month."), None);
+    }
 
     /// A conversation of `n` tool calls, each with `size` characters of output.
     fn calls(n: usize, size: usize) -> Vec<Message> {

@@ -569,6 +569,63 @@ fn notes_searches_alternating_in_a_loop_are_stopped() {
     assert!(results[8].starts_with("Not run"), "{}", results[8]);
 }
 
+#[cfg(feature = "core")]
+#[test]
+fn notes_lookups_past_the_budget_are_not_run() {
+    let env = Env::new("notes-budget");
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        "[notes]\ndir = \".\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.project.join("paint.md"),
+        "# Paint\nThe fence is brick red.\n",
+    )
+    .unwrap();
+    let colours: Vec<Value> = (0..14)
+        .map(|i| json!(["search_notes", {"query": format!("colour {i}")}]))
+        .collect();
+    let events = env.run(&steps(json!(colours)), &["--permission-mode", "auto"]);
+    let results: Vec<&str> = events
+        .iter()
+        .filter(|e| e["type"] == "tool_result")
+        .map(|e| e["output"].as_str().unwrap())
+        .collect();
+    assert_eq!(results.len(), 14);
+    assert!(!results[11].starts_with("Not run"), "{}", results[11]);
+    assert!(
+        results[12].starts_with("Not run: that's more than 12 lookups"),
+        "{}",
+        results[12]
+    );
+}
+
+#[test]
+fn local_servers_get_a_reply_cap() {
+    // Without max_tokens a local server generates until its context is full when a model
+    // gets stuck repeating itself.
+    let env = Env::new("local-cap");
+    env.run("hi", &[]);
+    let sent = |value: &str| {
+        env.requests()
+            .iter()
+            .any(|r| r.contains(&format!("\"max_tokens\":{value}")))
+    };
+    assert!(sent("16384"), "{:?}", env.requests());
+    // The top-level max_tokens lowers it; the provider's own setting replaces it.
+    std::fs::write(env.root.join("config/config.toml"), "max_tokens = 1536\n").unwrap();
+    env.run("hi", &[]);
+    assert!(sent("1536"));
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        "[provider.custom]\nmax_output_tokens = 900\n",
+    )
+    .unwrap();
+    env.run("hi", &[]);
+    assert!(sent("900"));
+}
+
 #[test]
 fn gpt_models_edit_with_apply_patch() {
     let env = Env::new("patch");

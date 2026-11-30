@@ -12,8 +12,8 @@
 //! assistant = true                        # a short personal-assistant system prompt
 //!
 //! [provider.custom]                       # the local server (CRACK_BASE_URL)
-//! max_output_tokens = 1536                # without it no max_tokens is sent, and a
-//!                                         # model stuck repeating itself never stops
+//! max_output_tokens = 1536                # replies stop here (default 16384); a
+//!                                         # stuck small model stops sooner
 //! ```
 //!
 //! With `assistant = true` the system prompt is a short one for answering from notes,
@@ -153,6 +153,88 @@ pub fn assistant_prompt(instructions: &[crate::context::Instruction]) -> String 
     }
     out
 }
+
+// ------------------------------------------------------------------ misquoted numbers
+
+/// A number as written: digit groups joined by thousands separators or the spaces in a
+/// phone number (groups of three after the first), and an optional decimal part.
+static NUMBER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"\d+(?:[, \x{00A0}\x{202F}]\d{3})*(?:\.\d+)?").unwrap()
+});
+
+/// `text`'s numbers: (as written, digits only).
+fn numbers(text: &str) -> Vec<(String, String)> {
+    NUMBER
+        .find_iter(text)
+        .map(|m| {
+            let digits: String = m
+                .as_str()
+                .chars()
+                .filter(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            (m.as_str().to_owned(), digits)
+        })
+        .collect()
+}
+
+/// Whether `a` becomes `b` with one character added, dropped or changed.
+fn one_edit(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let (short, long) = if a.len() <= b.len() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    match long.len() - short.len() {
+        0 => {
+            short
+                .iter()
+                .zip(long.iter())
+                .filter(|(x, y)| x != y)
+                .count()
+                == 1
+        }
+        1 => {
+            let start = short
+                .iter()
+                .zip(long.iter())
+                .take_while(|(x, y)| x == y)
+                .count();
+            short[start..] == long[start + 1..]
+        }
+        _ => false,
+    }
+}
+
+/// Small models copy numbers from tool results badly: Python prints 2216 and the answer
+/// says 2,116; 1229 becomes 12,229. The numbers of four or more digits in `answer` that
+/// appear nowhere in `evidence` but are one digit off a number that does, each with
+/// those numbers (joined with "or"). Years are left alone (2027 next to 2026 is usually right).
+pub fn misquoted_numbers(answer: &str, evidence: &str) -> Vec<(String, String)> {
+    let known: Vec<String> = numbers(evidence).into_iter().map(|(_, d)| d).collect();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (written, digits) in numbers(answer) {
+        let count = digits.chars().filter(char::is_ascii_digit).count();
+        let year = digits.len() == 4 && (digits.starts_with("19") || digits.starts_with("20"));
+        if count < 4 || year || known.contains(&digits) || out.iter().any(|(w, _)| *w == written) {
+            continue;
+        }
+        let mut near: Vec<&str> = known
+            .iter()
+            .filter(|k| k.len() >= 4 && one_edit(k, &digits))
+            .map(String::as_str)
+            .collect();
+        near.sort_unstable();
+        near.dedup();
+        if !near.is_empty() {
+            out.push((written, near.join(" or ")));
+        }
+    }
+    out
+}
+
+/// Notes lookups (`search_notes`, `recall`) run in one turn; later ones are refused.
+pub const LOOKUP_BUDGET: usize = 12;
 
 /// Lookups whose answer doesn't change within a turn (file tools can: an edit comes
 /// between two reads), so repeating one is a loop even with other calls in between
@@ -700,6 +782,33 @@ mod tests {
         assert!(prompt.contains("Today's date: "));
         assert!(prompt.ends_with("Instructions from: /notes/AGENTS.md\nCall me Sam.\n"));
         assert!(!prompt.contains("coding agent"));
+    }
+
+    #[test]
+    fn numbers_one_digit_off_the_evidence_are_misquoted() {
+        let evidence = "Current total: 2146\nNew total: 2216\n1229\n\
+            Electrician: Bright Spark Electrical, 0400 555 777. Done 2026-05-20.";
+        let found = misquoted_numbers(
+            "New total $2,116 (was $2,146). There are 12,229 primes. Call 04 000 555 777.",
+            evidence,
+        );
+        assert_eq!(
+            found,
+            vec![
+                ("2,116".to_owned(), "2146 or 2216".to_owned()),
+                ("12,229".to_owned(), "1229".to_owned()),
+                ("04 000 555 777".to_owned(), "0400555777".to_owned()),
+            ]
+        );
+        // Copied right, formatted differently, worked out, or a year: all fine.
+        assert!(
+            misquoted_numbers(
+                "$2,216, 0400 555 777, 2,146 + 70, 7,431 km, in 2027.",
+                evidence
+            )
+            .is_empty()
+        );
+        assert!(one_edit("1229", "12229") && one_edit("2216", "2116") && !one_edit("2216", "2161"));
     }
 
     #[test]
