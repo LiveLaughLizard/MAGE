@@ -334,6 +334,10 @@ pub(crate) async fn turn_loop(
     let mut stall_nudges = 0;
     // The last tool call made and how many times in a row (repeats mean a loop).
     let mut last_call: Option<(String, usize)> = None;
+    // Lookups (notes searches, recall) made this turn: the same one gives the same answer,
+    // so a model alternating between two of them is looping too.
+    #[cfg(feature = "core")]
+    let mut lookups: std::collections::HashMap<String, usize> = Default::default();
 
     // Hooks for the start of a session and for the prompt.
     let prompt = history.last().map(|m| m.text()).unwrap_or_default();
@@ -820,8 +824,11 @@ pub(crate) async fn turn_loop(
             stop: Option<String>,
             outcome: Option<tools::ToolOutput>,
             hook_permission: Option<crate::hooks::Permission>,
-            /// How many times in a row this exact call has now been made.
+            /// How many times in a row this exact call has now been made (with `core`,
+            /// for a lookup, how many times this turn, when that's more).
             repeats: usize,
+            /// `repeats` counts calls in a row (not calls this turn).
+            in_a_row: bool,
         }
         let mut prepared = Vec::new();
         for (id, name, input) in calls {
@@ -855,6 +862,16 @@ pub(crate) async fn turn_loop(
                 None => (false, None),
             };
             let signature = format!("{name}\u{0}{input}");
+            #[cfg(feature = "core")]
+            let this_turn = if crate::notes::is_lookup(&name) {
+                let n = lookups.entry(signature.clone()).or_default();
+                *n += 1;
+                *n
+            } else {
+                0
+            };
+            #[cfg(not(feature = "core"))]
+            let this_turn = 0;
             let repeats = match &mut last_call {
                 Some((last, n)) if *last == signature => {
                     *n += 1;
@@ -865,6 +882,8 @@ pub(crate) async fn turn_loop(
                     1
                 }
             };
+            let in_a_row = repeats >= this_turn;
+            let repeats = repeats.max(this_turn);
             prepared.push(Prepared {
                 id,
                 name,
@@ -874,6 +893,7 @@ pub(crate) async fn turn_loop(
                 outcome,
                 hook_permission: pre.permission,
                 repeats,
+                in_a_row,
             });
         }
         // Then permission. In review mode, file changes to different files are asked about
@@ -993,10 +1013,11 @@ pub(crate) async fn turn_loop(
                     (_, "execute") => run_script(config, ctx, &p.id, &p.input, events).await,
                     _ if p.repeats >= LOOP_REFUSE => tools::ToolOutput::error(
                         format!(
-                            "Not run: this is call {} in a row with exactly the same input, and it \
+                            "Not run: this is call {} {} with exactly the same input, and it \
                              won't turn out differently. Step back: read the error, check your \
                              assumptions, and try another approach.",
-                            p.repeats
+                            p.repeats,
+                            if p.in_a_row { "in a row" } else { "this turn" }
                         ),
                         tools::title(&p.name, &p.input),
                     ),
@@ -1024,6 +1045,7 @@ pub(crate) async fn turn_loop(
                 blocked,
                 stop,
                 repeats,
+                in_a_row,
                 ..
             } = p;
             let Some(mut output) = output else { continue };
@@ -1067,8 +1089,9 @@ pub(crate) async fn turn_loop(
             }
             if (LOOP_WARN..LOOP_REFUSE).contains(&repeats) {
                 output.content.push_str(&format!(
-                    "\n\n[crack] You've now made this exact call {repeats} times in a row. If it \
-                     isn't getting you anywhere, change approach instead of repeating it."
+                    "\n\n[crack] You've now made this exact call {repeats} times {}. If it \
+                     isn't getting you anywhere, change approach instead of repeating it.",
+                    if in_a_row { "in a row" } else { "this turn" }
                 ));
             }
             if let Some(reason) = stop.or(post.stop) {

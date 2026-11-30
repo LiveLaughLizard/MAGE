@@ -10,6 +10,10 @@
 //! embed_url = "http://localhost:8091"     # an OpenAI-compatible embeddings server (optional)
 //! k = 5                                   # passages per search
 //! assistant = true                        # a short personal-assistant system prompt
+//!
+//! [provider.custom]                       # the local server (CRACK_BASE_URL)
+//! max_output_tokens = 1536                # without it no max_tokens is sent, and a
+//!                                         # model stuck repeating itself never stops
 //! ```
 //!
 //! With `assistant = true` the system prompt is a short one for answering from notes,
@@ -148,6 +152,13 @@ pub fn assistant_prompt(instructions: &[crate::context::Instruction]) -> String 
         ));
     }
     out
+}
+
+/// Lookups whose answer doesn't change within a turn (file tools can: an edit comes
+/// between two reads), so repeating one is a loop even with other calls in between
+/// (crack's loop guard counts these per turn).
+pub fn is_lookup(tool: &str) -> bool {
+    matches!(tool, "search_notes" | "recall")
 }
 
 /// The shell command `run_python` runs (it goes through the same sandbox, permission

@@ -536,6 +536,39 @@ fn almost_right_calls_are_repaired_and_loops_are_stopped() {
     assert!(results[5]["output"].as_str().unwrap().contains("Not run"));
 }
 
+#[cfg(feature = "core")]
+#[test]
+fn notes_searches_alternating_in_a_loop_are_stopped() {
+    let env = Env::new("notes-loop");
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        "[notes]\ndir = \".\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.project.join("paint.md"),
+        "# Paint\nThe fence is brick red.\n",
+    )
+    .unwrap();
+    let (a, b) = (
+        json!(["search_notes", {"query": "brick red paint"}]),
+        json!(["search_notes", {"query": "brick red colour"}]),
+    );
+    let events = env.run(
+        &steps(json!([a, b, a, b, a, b, a, b, a])),
+        &["--permission-mode", "auto"],
+    );
+    let results: Vec<&str> = events
+        .iter()
+        .filter(|e| e["type"] == "tool_result")
+        .map(|e| e["output"].as_str().unwrap())
+        .collect();
+    // Never two in a row, but the third of each is warned about and the fifth isn't run.
+    assert!(results[0].contains("brick red") && !results[0].contains("[crack]"));
+    assert!(results[4].contains("3 times this turn"), "{}", results[4]);
+    assert!(results[8].starts_with("Not run"), "{}", results[8]);
+}
+
 #[test]
 fn gpt_models_edit_with_apply_patch() {
     let env = Env::new("patch");
