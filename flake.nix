@@ -20,22 +20,22 @@
         no-china = crack pkgs {
           flavor = "no-china";
           noDefaultFeatures = true;
-          features = [ "cloud" "intl" "yolo" "languages" ];
+          features = [ "cloud" "intl" "yolo" "languages" "kanban" ];
         };
         us = crack pkgs {
           flavor = "us";
           noDefaultFeatures = true;
-          features = [ "cloud" "yolo" "languages" ];
+          features = [ "cloud" "yolo" "languages" "kanban" ];
         };
         airgap = crack pkgs {
           flavor = "airgap";
           noDefaultFeatures = true;
-          features = [ "yolo" "languages" ];
+          features = [ "yolo" "languages" "kanban" ];
         };
         strict = crack pkgs {
           flavor = "strict";
           noDefaultFeatures = true;
-          features = [ "cloud" "china" "intl" "force-sandbox" "languages" ];
+          features = [ "cloud" "china" "intl" "force-sandbox" "languages" "kanban" ];
         };
       });
 

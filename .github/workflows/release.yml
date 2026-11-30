@@ -157,6 +157,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
+      # The release's description is its section of CHANGELOG.md, from its heading to
+      # the next one, so the release page lists what changed.
+      - name: Release notes
+        run: |
+          awk -v tag="$GITHUB_REF_NAME" -f packaging/release-notes.awk CHANGELOG.md > $RUNNER_TEMP/notes.md
+          grep -q . $RUNNER_TEMP/notes.md || { echo "CHANGELOG.md has no section for $GITHUB_REF_NAME" >&2; exit 1; }
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -187,4 +196,4 @@ jobs:
             dist/*.zip
             dist/SHA256SUMS
             dist/SHA256SUMS.minisig
-          generate_release_notes: true
+          body_path: ${{ runner.temp }}/notes.md
