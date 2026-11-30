@@ -703,6 +703,15 @@ impl Policy {
                 _ => Decision::Allow,
             };
         }
+        // Python is a shell command, with the same rules.
+        #[cfg(feature = "core")]
+        if tool == "run_python" {
+            let code = input["code"].as_str().unwrap_or_default();
+            return self.check(
+                "bash",
+                &serde_json::json!({ "command": crate::notes::python_command(code) }),
+            );
+        }
         // A patch is an edit of each file it touches; the strictest answer wins.
         if tool == "apply_patch" {
             let patch = input["patch"].as_str().unwrap_or_default();
@@ -1184,6 +1193,26 @@ mod tests {
             ),
             Decision::Deny(_)
         ));
+    }
+
+    #[cfg(feature = "core")]
+    #[test]
+    fn python_follows_the_shell_rules() {
+        let input = json!({"plan": "2 + 2", "code": "print(2 + 2)"});
+        assert!(matches!(
+            policy(Default::default()).check("run_python", &input),
+            Decision::Ask(_)
+        ));
+        let p = policy(PermissionsConfig {
+            allow: vec!["Bash(python3 *)".into()],
+            ..Default::default()
+        });
+        assert_eq!(p.check("run_python", &input), Decision::Allow);
+        let p = policy(PermissionsConfig {
+            deny: vec!["Bash(python3 *)".into()],
+            ..Default::default()
+        });
+        assert!(matches!(p.check("run_python", &input), Decision::Deny(_)));
     }
 
     #[test]

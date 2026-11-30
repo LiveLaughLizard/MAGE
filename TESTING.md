@@ -156,6 +156,17 @@ and how it feels to use.
 - [ ] **Session titles from a small model**: Claude should pick Haiku and OpenAI a
   mini model. Checked on GLM, which has no smaller model configured.
 
+## Core (small local models, `--features core`)
+
+Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals/run.py
+--agent crack --crack-profile core`), against Granite 4.1 8B on llama-server.
+
+- [ ] **`search_notes` with embeddings**: hybrid ranking against EmbeddingGemma on
+  llama-server `--embeddings`. Smoke-tested 2026-11-29 (6 tasks); the full run decides
+  whether `core` is proven.
+- [ ] **`run_python` approvals in the window**: it asks like `bash` in normal mode (the
+  policy check is unit-tested through `bash`, not clicked through).
+
 ## The window (needs a person clicking)
 
 - [ ] **Patch review, hunk by hunk**: review mode with a GPT model, untick some hunks

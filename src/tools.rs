@@ -191,6 +191,7 @@ const READ_ONLY: &[&str] = &[
     "mcp_search",
     "remember",
     "recall",
+    "search_notes",
     "forget",
     "skill_manage",
     "search_sessions",
@@ -380,6 +381,10 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     all.push(crate::schedule::spec());
     #[cfg(feature = "kanban")]
     all.push(crate::kanban::spec());
+    #[cfg(feature = "core")]
+    if ctx.config.notes.enabled() {
+        all.extend(crate::notes::specs());
+    }
     #[cfg(feature = "cloud")]
     all.push(crate::media::spec());
     #[cfg(feature = "cloud")]
@@ -731,6 +736,8 @@ pub fn title(name: &str, input: &Value) -> String {
                 .unwrap_or("general")
         ),
         "remember" => format!("Remember: {}", arg("text")),
+        "search_notes" => format!("Search notes \"{}\"", arg("query")),
+        "run_python" => format!("Python: {}", arg("plan")),
         "recall" => format!("Recall \"{}\"", arg("query")),
         "forget" => format!("Forget #{}", input["id"]),
         "skill_manage" => format!("Skill {}: {}", arg("action"), arg("name")),
@@ -1061,6 +1068,31 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                 })
         }
         "todowrite" => todowrite(input, ctx),
+        #[cfg(feature = "core")]
+        "search_notes" => crate::notes::search(input, &ctx.config.notes, &ctx.cwd, &ctx.http)
+            .await
+            .map(|text| {
+                ToolOutput::ok(
+                    text,
+                    ToolMeta {
+                        title: title.clone(),
+                        ..Default::default()
+                    },
+                )
+            }),
+        #[cfg(feature = "core")]
+        "run_python" => match (str_arg(input, "plan"), str_arg(input, "code")) {
+            (Some(plan), Some(code)) if !plan.trim().is_empty() && !code.trim().is_empty() => {
+                bash(
+                    &json!({"command": crate::notes::python_command(code), "timeout": 30}),
+                    ctx,
+                )
+                .await
+            }
+            _ => Err(anyhow::anyhow!(
+                "run_python needs `plan` (the exact numbers and the formula in words) and `code`"
+            )),
+        },
         #[cfg(feature = "kanban")]
         // Boxed: autokan's futures are deep, and inline they push the turn's past the
         // compiler's limit.

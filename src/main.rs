@@ -45,6 +45,8 @@ mod memory_service;
 mod mixture;
 mod network;
 mod noise;
+#[cfg(feature = "core")]
+mod notes;
 mod org;
 mod patch;
 mod plugins;

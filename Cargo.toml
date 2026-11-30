@@ -160,6 +160,10 @@ kanban = ["dep:autokan", "dep:tower", "dep:axum"]
 kanban-saml = ["kanban", "autokan/saml"]
 # The web UI: crack in a browser, served by crack itself (off until turned on).
 web-ui = ["dep:axum", "dep:axum-server"]
+# Core: tools for small local models: `search_notes` (keyword and embedding search over a
+# folder of markdown notes, `[notes]`) and `run_python` (arithmetic with the numbers written
+# down first). Off until it's proven on the evals in ~/workspace/think.
+core = []
 # YOLO mode: run every tool call without asking (except deny rules), in the window
 # and as `crack run --permission-mode auto`. Leave it out for builds that must keep a
 # human approving risky actions.

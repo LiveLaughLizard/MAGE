@@ -85,6 +85,8 @@ check:
     cargo clippy --all-targets --no-default-features --features cloud,china -- -D warnings
     cargo clippy --all-targets --no-default-features --features cloud,intl -- -D warnings
     cargo clippy --all-targets --features force-sandbox -- -D warnings
+    cargo clippy --all-targets --features core -- -D warnings
+    cargo test --features core notes
     cargo test
     cargo test --no-default-features
 
