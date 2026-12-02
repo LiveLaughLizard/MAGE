@@ -74,6 +74,9 @@ pub enum AgentEvent {
         text: String,
         aside: Option<String>,
     },
+    /// The model has been asked for a summary to make room (Compacted, or a notice
+    /// that it failed, follows).
+    Compacting,
     /// The history was replaced by a summary to make room.
     Compacted {
         messages: Vec<Message>,
@@ -517,6 +520,7 @@ pub(crate) async fn turn_loop(
                 .run("PreCompact", Some("auto"), json!({"trigger": "auto"}))
                 .await;
             notify(events, &outcome.notices);
+            let _ = events.send(AgentEvent::Compacting);
             match compact(config, history, &specs, &client).await {
                 Ok((summary, usage)) => {
                     record_usage(config, ctx, &usage, events);
@@ -622,6 +626,7 @@ pub(crate) async fn turn_loop(
                     "The conversation outgrew the model's context; compacting and trying again."
                         .into(),
                 ));
+                let _ = events.send(AgentEvent::Compacting);
                 let (summary, usage) = compact(config, history, &specs, &client).await?;
                 record_usage(config, ctx, &usage, events);
                 let _ = events.send(AgentEvent::Compacted {

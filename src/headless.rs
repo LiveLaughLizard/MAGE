@@ -390,6 +390,7 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
                         AgentEvent::Checkpoint { files, .. } => {
                             json!({"type": "files_changed", "files": files.iter().map(|(s, p)| json!({"status": s.to_string(), "path": p})).collect::<Vec<_>>()})
                         }
+                        AgentEvent::Compacting => json!({"type": "compacting"}),
                         AgentEvent::Compacted { before, .. } => {
                             json!({"type": "compacted", "tokens_before": before, "tokens_after": session.context_tokens})
                         }

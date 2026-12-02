@@ -376,6 +376,8 @@ impl Session {
                     meta.detail = Some(text.clone());
                 }
             }
+            // Shown on the status line while it lasts; Compacted records the result.
+            AgentEvent::Compacting => {}
             AgentEvent::SubagentUsage(usage) => self.usage.add(*usage),
             AgentEvent::Cost(cost) => self.cost += cost,
             AgentEvent::PromptBlocked(reason) => {

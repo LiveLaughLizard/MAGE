@@ -1904,6 +1904,15 @@ impl MageView {
             ));
         }
         let running = self.running.as_ref()?;
+        // The turn compacting by itself (the context filled up).
+        if let Some(since) = running.compacting {
+            return Some(self.status_row(
+                "Compacting the conversation (the model is writing a summary)".to_owned(),
+                running.started,
+                Some(since),
+                "esc interrupt",
+            ));
+        }
         let model = self
             .selection
             .model

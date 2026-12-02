@@ -30,6 +30,8 @@ pub(super) struct Running {
     pub last_event: Instant,
     /// When the current tool call (or model request) began, for the status line.
     pub step_started: Instant,
+    /// When the turn began compacting the conversation, while it does.
+    pub compacting: Option<Instant>,
     /// Notes for the running turn (`/btw`, ctrl-enter), read before its next request.
     pub asides: Arc<Mutex<Vec<String>>>,
 }
@@ -1319,6 +1321,7 @@ impl MageView {
             started: Instant::now(),
             last_event: Instant::now(),
             step_started: Instant::now(),
+            compacting: None,
         });
 
         // Events belong to the tab that started the turn, even after switching away.
@@ -1375,6 +1378,10 @@ impl MageView {
         self.session.apply(&event, agent, model);
         if let Some(running) = self.running.as_mut() {
             running.last_event = Instant::now();
+            running.compacting = match event {
+                AgentEvent::Compacting => Some(Instant::now()),
+                _ => None,
+            };
             if matches!(
                 event,
                 AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }
@@ -3127,6 +3134,10 @@ impl MageView {
         state.session.apply(&event, agent, model);
         if let Some(running) = state.running.as_mut() {
             running.last_event = Instant::now();
+            running.compacting = match event {
+                AgentEvent::Compacting => Some(Instant::now()),
+                _ => None,
+            };
             if matches!(
                 event,
                 AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }
