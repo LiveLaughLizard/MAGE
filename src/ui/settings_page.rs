@@ -721,9 +721,7 @@ impl MageView {
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| match key {
                         "sandbox" | "network" | "server_compaction" | "clear_tool_results"
-                        | "learning" => {
-                            this.toggle_setting(key, cx)
-                        }
+                        | "learning" => this.toggle_setting(key, cx),
                         "sidebar" => this.toggle_sidebar(window, cx),
                         "voice_assistant" => {
                             this.voice_command(if on { "off" } else { "on" }, window, cx)

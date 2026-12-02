@@ -98,10 +98,8 @@ fn have(program: &str) -> bool {
 
 /// The whole screen as image bytes.
 fn capture(backend: &str) -> anyhow::Result<Vec<u8>> {
-    let file = std::env::temp_dir().join(format!(
-        "mage-screen-{}.png",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let file =
+        std::env::temp_dir().join(format!("mage-screen-{}.png", uuid::Uuid::new_v4().simple()));
     let path = file.display().to_string();
     let bytes = match backend {
         "x11" if have("maim") => run("maim", &[])?,

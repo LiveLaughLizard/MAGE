@@ -241,7 +241,11 @@ impl MageView {
                     config.learning_memory_turns
                 }
                 .unwrap_or(10);
-                let unit = if key == "learning_skill_steps" { "requests" } else { "messages" };
+                let unit = if key == "learning_skill_steps" {
+                    "requests"
+                } else {
+                    "messages"
+                };
                 [5, 10, 20, 50]
                     .iter()
                     .map(|n| choice(&n.to_string(), &format!("{n} {unit}"), *n == now))
@@ -400,7 +404,9 @@ impl MageView {
                         Ok(path) => {
                             self.show_toast(format!("Saved to {}", path.display()), false, cx)
                         }
-                        Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),
+                        Err(error) => {
+                            self.show_toast(format!("Couldn't save: {error:#}"), true, cx)
+                        }
                     }
                 }
                 cx.notify();

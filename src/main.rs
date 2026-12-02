@@ -1232,9 +1232,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                 }
             }
             if !hooks.untrusted().is_empty() {
-                println!(
-                    "\nThis project's hooks won't run until you trust them: mage hooks trust"
-                );
+                println!("\nThis project's hooks won't run until you trust them: mage hooks trust");
             }
             Ok(0)
         }
@@ -1421,9 +1419,9 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                         1
                     });
                 }
-                Some(other) => anyhow::bail!(
-                    "mage kanban {other}: use serve, reset-breakglass or healthcheck"
-                ),
+                Some(other) => {
+                    anyhow::bail!("mage kanban {other}: use serve, reset-breakglass or healthcheck")
+                }
             }
             Ok(0)
         }

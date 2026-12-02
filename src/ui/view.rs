@@ -1372,7 +1372,10 @@ impl MageView {
         self.session.apply(&event, agent, model);
         if let Some(running) = self.running.as_mut() {
             running.last_event = Instant::now();
-            if matches!(event, AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }) {
+            if matches!(
+                event,
+                AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }
+            ) {
                 running.step_started = Instant::now();
             }
         }
@@ -3105,7 +3108,10 @@ impl MageView {
         state.session.apply(&event, agent, model);
         if let Some(running) = state.running.as_mut() {
             running.last_event = Instant::now();
-            if matches!(event, AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }) {
+            if matches!(
+                event,
+                AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }
+            ) {
                 running.step_started = Instant::now();
             }
         }
@@ -3167,7 +3173,10 @@ impl MageView {
         if let Some(running) = &self.running {
             let doing = match self.session.entries.last() {
                 Some(Entry::Tool { meta, .. }) => {
-                    format!("`{}` has been running", meta.title.chars().take(80).collect::<String>())
+                    format!(
+                        "`{}` has been running",
+                        meta.title.chars().take(80).collect::<String>()
+                    )
                 }
                 _ => "The reply has been running".to_owned(),
             };
