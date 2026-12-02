@@ -2,7 +2,7 @@
 Type=Application
 Name=MAGE
 GenericName=Coding agent
-Comment=Matrix AGEnt.
+Comment=Magic is just advanced engineering.
 Exec=mage
 Icon=mage
 Terminal=false

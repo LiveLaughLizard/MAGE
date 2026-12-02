@@ -59,7 +59,7 @@ fn desktop_entry(exe: &Path) -> String {
         .replace('$', "\\$");
     format!(
         "[Desktop Entry]\nType=Application\nName=MAGE\nGenericName=Coding agent\n\
-         Comment=Matrix AGEnt.\nExec=\"{path}\"\nIcon=mage\nTerminal=false\n\
+         Comment=Magic is just advanced engineering.\nExec=\"{path}\"\nIcon=mage\nTerminal=false\n\
          Categories=Development;IDE;\nStartupWMClass=mage\n{MARKER}\n"
     )
 }

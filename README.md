@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/logo.png" alt="MAGE" width="260">
+  <img src="assets/brand/mage-logo.png" alt="MAGE: Matrix AGEnt" width="420">
 </p>
 
-<h3 align="center">Matrix AGEnt.</h3>
+<h3 align="center">Magic is just advanced engineering.</h3>
 
 <p align="center">
   A fast, native coding agent with a GPU-rendered interface that works like a terminal agent.<br>
