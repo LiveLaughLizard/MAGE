@@ -1161,6 +1161,16 @@ pub(crate) async fn turn_loop(
                 )));
                 stop_after_tools = true;
             }
+            // The sandbox refused a write outside the project: only the user can do it.
+            if name == "bash" && output.content.contains(tools::SANDBOX_BLOCKED) {
+                let command = input["command"].as_str().unwrap_or_default().trim();
+                let _ = events.send(AgentEvent::Notice(format!(
+                    "The sandbox stopped `{command}`: it changes files outside the project. \
+                     Run it yourself (in a terminal, or here as `!{command}`; commands you run \
+                     with ! aren't sandboxed), then say continue."
+                )));
+                stop_after_tools = true;
+            }
             let _ = events.send(AgentEvent::ToolResult {
                 id: id.clone(),
                 is_error: output.is_error,

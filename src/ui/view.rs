@@ -1506,9 +1506,12 @@ impl MageView {
     /// `!command`: runs it now (as the user's own command: no approval, but in the
     /// sandbox), shows it, and keeps its output for the next message.
     fn run_user_shell(&mut self, command: String, cx: &mut Context<Self>) {
-        let ctx = self
+        let mut ctx = self
             .ws
             .tool_context(&self.session.id, self.todos.clone(), None);
+        // `!command` is the user's own command, as in their terminal: not sandboxed (the
+        // fix for something the sandbox stopped the model doing is to run it here).
+        ctx.sandbox = None;
         let id = format!("user-shell-{}", uuid::Uuid::new_v4().simple());
         let input = serde_json::json!({"command": command, "description": "run from the prompt"});
         self.session.entries.push(Entry::Tool {

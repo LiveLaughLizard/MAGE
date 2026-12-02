@@ -1317,6 +1317,39 @@ impl Drop for KillGroup {
     }
 }
 
+/// Marks a bash result whose command the sandbox stopped (the agent ends the turn).
+pub const SANDBOX_BLOCKED: &str = "Blocked by the sandbox:";
+
+/// The path a failed sandboxed command was refused, when it's one the sandbox guards:
+/// in the home folder, outside the project. Read-only places (`/nix/store`, `/usr`) and
+/// other users' files fail without a sandbox too, so they don't count.
+fn sandbox_blocked(output: &str, root: &Path, home: Option<&Path>) -> Option<String> {
+    static PATH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"'(/[^']+)'|"(/[^"]+)"|`(/[^`]+)`|(/[\w.@+~-]+(?:/[\w.@+~-]+)*)"#)
+            .unwrap()
+    });
+    let home = home?;
+    for line in output.lines() {
+        let lower = line.to_lowercase();
+        if !(lower.contains("permission denied")
+            || lower.contains("read-only file system")
+            || lower.contains("operation not permitted"))
+        {
+            continue;
+        }
+        for caps in PATH.captures_iter(line) {
+            let Some(found) = (1..=4).find_map(|i| caps.get(i)) else {
+                continue;
+            };
+            let path = Path::new(found.as_str());
+            if path.starts_with(home) && !path.starts_with(root) {
+                return Some(found.as_str().to_owned());
+            }
+        }
+    }
+    None
+}
+
 /// `command` without a final `&` (one that backgrounds, not `&&`), when it has one.
 fn strip_trailing_ampersand(command: &str) -> Option<&str> {
     let trimmed = command.trim_end();
@@ -1392,6 +1425,7 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     let root = crate::context::project_root(&ctx.cwd);
     // `[shell]` can send commands to a container or another machine instead.
     let remote = ctx.config.shell.argv(command, &workdir, &root)?;
+    let remote_none = remote.is_none();
     let argv: Vec<String> = match &ctx.sandbox {
         _ if remote.is_some() => remote.unwrap_or_default(),
         Some(sandbox) if sandbox.active() => crate::policy::sandboxed(command, sandbox, &root)
@@ -1532,6 +1566,20 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
         && let Some(note) = self_kill_note(command)
     {
         content.push_str(&format!("\n\n[mage] {note}"));
+    }
+    // A write the sandbox refused: the model can't fix it from here, and left alone it
+    // tries workaround after workaround. The turn stops and the user is asked to run it.
+    let sandboxed = remote_none && ctx.sandbox.as_ref().is_some_and(|s| s.active());
+    if sandboxed
+        && code != Some(0)
+        && let Some(path) = sandbox_blocked(&text, &root, dirs::home_dir().as_deref())
+    {
+        content.push_str(&format!(
+            "\n\n[mage] {SANDBOX_BLOCKED} this command tried to change {path}, outside the \
+             project, and the sandbox only lets commands write inside it. This is not a real \
+             permission problem and there is no workaround from inside: the turn stops here and \
+             the user is asked to run the command themselves."
+        ));
     }
     Ok(ToolOutput {
         is_error: false,
@@ -2355,6 +2403,36 @@ pub(crate) mod tests {
         assert!(self_kill_note("pkill -9 -f \"./target/debug/image_host\"").is_some());
         assert_eq!(self_kill_note("pkill -x image_host"), None);
         assert_eq!(self_kill_note("cargo test"), None);
+    }
+
+    #[test]
+    fn writes_the_sandbox_refused_are_told_apart_from_real_permission_errors() {
+        let (root, home) = (
+            Path::new("/home/zac/work/site"),
+            Some(Path::new("/home/zac")),
+        );
+        let rustup = "info: using existing install for stable\nerror: could not write settings file: '/home/zac/.rustup/settings.toml': Permission denied (os error 13)";
+        assert_eq!(
+            sandbox_blocked(rustup, root, home).as_deref(),
+            Some("/home/zac/.rustup/settings.toml")
+        );
+        let touch = "touch: cannot touch '/home/zac/.cargo/config.toml': Read-only file system";
+        assert!(sandbox_blocked(touch, root, home).is_some());
+        // Inside the project, read-only system places, or no error: not the sandbox.
+        let inside = "cp: cannot create '/home/zac/work/site/out': Permission denied";
+        assert_eq!(sandbox_blocked(inside, root, home), None);
+        assert_eq!(
+            sandbox_blocked(
+                "rm: cannot remove '/nix/store/x': Read-only file system",
+                root,
+                home
+            ),
+            None
+        );
+        assert_eq!(
+            sandbox_blocked("wrote /home/zac/.rustup/settings.toml", root, home),
+            None
+        );
     }
 
     #[test]
