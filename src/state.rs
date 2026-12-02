@@ -35,6 +35,9 @@ pub struct State {
     /// Chosen in Settings: read every answer aloud.
     #[serde(default)]
     pub speak_replies: Option<bool>,
+    /// The model last picked (`provider/model`): new tabs and the next start use it.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// The state as last loaded or saved by this process. Saves go through the store's

@@ -2140,7 +2140,9 @@ impl MageView {
             .iter()
             .position(|m| Some(m) == current.as_ref())
             .map_or(0, |i| (i + 1) % self.recent_models.len());
-        self.selection.model = Some(self.recent_models[index].clone());
+        let model = self.recent_models[index].clone();
+        crate::state::State::update(|s| s.model = Some(model.clone()));
+        self.selection.model = Some(model);
         cx.notify();
     }
 
@@ -2148,6 +2150,7 @@ impl MageView {
         self.recent_models.retain(|m| m != &model);
         self.recent_models.insert(0, model.clone());
         self.recent_models.truncate(8);
+        crate::state::State::update(|s| s.model = Some(model.clone()));
         self.selection.model = Some(model);
         cx.notify();
     }

@@ -1570,10 +1570,8 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     // A write the sandbox refused: the model can't fix it from here, and left alone it
     // tries workaround after workaround. The turn stops and the user is asked to run it.
     let sandboxed = remote_none && ctx.sandbox.as_ref().is_some_and(|s| s.active());
-    if sandboxed
-        && code != Some(0)
-        && let Some(path) = sandbox_blocked(&text, &root, dirs::home_dir().as_deref())
-    {
+    // Not only failed commands: `rustup default stable || echo failed` exits 0.
+    if sandboxed && let Some(path) = sandbox_blocked(&text, &root, dirs::home_dir().as_deref()) {
         content.push_str(&format!(
             "\n\n[mage] {SANDBOX_BLOCKED} this command tried to change {path}, outside the \
              project, and the sandbox only lets commands write inside it. This is not a real \
