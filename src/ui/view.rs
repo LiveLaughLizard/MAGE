@@ -735,6 +735,11 @@ impl MageView {
                 if !text.trim().is_empty() {
                     self.input.update(cx, |input, cx| input.set_text("", cx));
                     self.send_aside(text, cx);
+                } else if self.running.is_some() && !self.queued.is_empty() {
+                    // Sent with enter, so queued for the turn's end: ctrl-enter on an
+                    // empty prompt sends it to the running turn now instead.
+                    let queued = std::mem::take(&mut self.queued).join("\n\n");
+                    self.send_aside(queued, cx);
                 }
             }
             InputEvent::Submit => {

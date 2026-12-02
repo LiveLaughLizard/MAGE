@@ -322,16 +322,15 @@ impl MageView {
 
         // Messages waiting for the running turn to end.
         if !self.queued.is_empty() {
-            let mut list =
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .pb(px(6.))
-                    .text_size(theme::SMALL_SIZE)
-                    .child(div().text_color(theme::muted()).child(
-                        "Queued, sent when this turn ends (ctrl-enter tells it now instead)",
-                    ));
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .pb(px(6.))
+                .text_size(theme::SMALL_SIZE)
+                .child(div().text_color(theme::muted()).child(
+                    "Queued, sent when this turn ends (ctrl-enter on an empty prompt sends it now)",
+                ));
             for (i, text) in self.queued.iter().enumerate() {
                 list = list.child(
                     div()
