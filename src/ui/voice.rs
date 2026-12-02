@@ -4,7 +4,7 @@
 //! what it heard and reads the answer aloud, then waits again. "Speak replies" in
 //! Settings reads every answer aloud. Esc stops the speech.
 
-use super::view::CrackView;
+use super::view::MageView;
 use gpui::{Context, Window};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +32,7 @@ impl Voice {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// `ctrl-x v`: listen now, or stop listening.
     pub(super) fn listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(stop) = &self.voice.listening {
@@ -125,7 +125,7 @@ impl CrackView {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             while !stop.load(Ordering::Relaxed) {
-                // Not while a turn runs or crack is talking: it would hear itself.
+                // Not while a turn runs or mage is talking: it would hear itself.
                 let busy = this
                     .update(cx, |view, _| view.running.is_some() || view.voice.busy())
                     .unwrap_or(true);

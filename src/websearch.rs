@@ -241,7 +241,7 @@ async fn searxng(base: &str, query: &str, http: &reqwest::Client) -> anyhow::Res
 async fn duckduckgo(query: &str, http: &reqwest::Client) -> anyhow::Result<Vec<Hit>> {
     let response = http
         .post("https://lite.duckduckgo.com/lite/")
-        .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) crack")
+        .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) mage")
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(form_body(query))
         .timeout(std::time::Duration::from_secs(20))

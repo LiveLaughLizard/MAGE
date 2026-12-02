@@ -1,4 +1,4 @@
-//! Secrets kept in a password manager: anywhere crack takes a key (a provider's
+//! Secrets kept in a password manager: anywhere mage takes a key (a provider's
 //! `api_key`, a key variable, an MCP server's environment or headers), the value can
 //! name where the secret is instead of being it:
 //!
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn pass_entries_give_their_first_line() {
         // A stand-in `pass` on PATH prints an entry with more lines after the secret.
-        let dir = std::env::temp_dir().join(format!("crack-secrets-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mage-secrets-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("pass");
         std::fs::write(

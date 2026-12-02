@@ -1,6 +1,6 @@
 //! The kanban's look, after its web pages: rounded panels with a coloured stripe along
 //! the top, cards as separate tiles with a soft shadow, rounded pills for labels and
-//! counts, round avatars with initials, and small-caps section labels. In crack's
+//! counts, round avatars with initials, and small-caps section labels. In mage's
 //! colours.
 
 use crate::ui::theme;

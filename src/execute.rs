@@ -1,4 +1,4 @@
-//! `execute`: a short JavaScript program that calls crack's tools, so the model can do
+//! `execute`: a short JavaScript program that calls mage's tools, so the model can do
 //! in one step what would take many (search, read each hit, filter, count).
 //!
 //! The script runs in an embedded engine (QuickJS) on a thread of its own, with a
@@ -69,7 +69,7 @@ fn start_with(
 ) {
     let (calls_tx, calls_rx) = tokio::sync::mpsc::unbounded_channel();
     let handle = std::thread::Builder::new()
-        .name("crack-execute".into())
+        .name("mage-execute".into())
         .spawn(move || run(&code, calls_tx, limit))
         .expect("can start a thread");
     (handle, calls_rx)

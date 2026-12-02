@@ -2,7 +2,7 @@
 
 use super::picker::PickerKind;
 use super::theme;
-use super::view::CrackView;
+use super::view::MageView;
 use super::*;
 use crate::context;
 use crate::providers::Effort;
@@ -67,7 +67,7 @@ fn tool_icon(name: &str) -> &'static str {
     }
 }
 
-impl CrackView {
+impl MageView {
     fn model_label(&self) -> (String, String) {
         match self.selection.model.as_deref() {
             Some(model_ref) => {
@@ -92,7 +92,7 @@ impl CrackView {
         }
     }
 
-    /// The logo: the flexed arm and CRACK lettering. Up to 260px tall, smaller on
+    /// The logo: the M and the MAGE wordmark. Up to 260px tall, smaller on
     /// short windows so the prompt stays in view. The PNG is 2x for HiDPI screens.
     fn render_logo(&self, window: &Window) -> AnyElement {
         static LOGO: std::sync::LazyLock<std::sync::Arc<gpui::Image>> =
@@ -102,13 +102,13 @@ impl CrackView {
                     include_bytes!("../../assets/logo.png").to_vec(),
                 ))
             });
-        // The asset is 435x520.
+        // The asset is 701x520.
         // Smaller while the welcome needs the room.
         let share = if self.welcome { 0.16 } else { 0.32 };
         let height = (window.viewport_size().height * share).clamp(px(90.), px(260.));
         gpui::img(LOGO.clone())
             .h(height)
-            .w(height * (435. / 520.))
+            .w(height * (701. / 520.))
             .into_any_element()
     }
 
@@ -1689,7 +1689,7 @@ impl CrackView {
     }
 }
 
-impl Render for CrackView {
+impl Render for MageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_window_title(window);
         self.window_active = window.is_window_active();
@@ -1888,7 +1888,7 @@ impl Render for CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// The line above the prompt while a turn runs: what the model is doing, for how
     /// long, and how to stop it.
     fn render_status_line(&self) -> Option<AnyElement> {
@@ -1989,7 +1989,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// "2 MCP" with a color: green when all are up, amber while connecting, red if any failed.
     fn mcp_summary(&self) -> Option<(String, Hsla)> {
         let servers = self.ws.mcp.snapshot();
@@ -2019,7 +2019,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// One tab per open session; click to switch, × or middle-click to close.
     /// The tabs, sized like a browser's: full width while they fit in `room`, then
     /// shrinking together (the active one keeps room for its close button), dropping
@@ -2143,7 +2143,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// The approval card above the prompt: what the model wants to do, why it asks,
     /// and the four answers.
     /// The goal (and loop) this tab is working on, above the prompt.
@@ -2614,9 +2614,9 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// The `/diff` viewer: a scrollable, colored unified diff over the transcript.
-    /// The left bar: crack, and the kanban, one above the other.
+    /// The left bar: mage, and the kanban, one above the other.
     fn render_app_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let item =
             |id: &'static str, image: std::sync::Arc<gpui::Image>, on: bool, tip: &'static str| {
@@ -2653,10 +2653,10 @@ impl CrackView {
             .border_color(theme::border());
         bar = bar.child(
             item(
-                "bar-crack",
+                "bar-mage",
                 super::titlebar::icon(),
                 !self.showing_kanban,
-                "crack",
+                "mage",
             )
             .on_click(cx.listener(|this, _, window, cx| {
                 #[cfg(feature = "kanban")]
@@ -2771,7 +2771,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// The last few sessions above the prompt on the start screen; click one to resume it.
     fn render_recent(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let sessions = self.recent_sessions();

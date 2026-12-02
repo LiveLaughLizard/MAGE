@@ -1,5 +1,5 @@
 //! Image and video generation: the `generate_image` and `generate_video` tools. What
-//! they make is saved under crack's data directory and shown in the transcript (videos
+//! they make is saved under mage's data directory and shown in the transcript (videos
 //! play there); images, and a video's first frame, are sent to the model so it can see
 //! what it made.
 //!

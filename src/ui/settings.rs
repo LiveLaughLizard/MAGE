@@ -1,14 +1,14 @@
 //! Settings: theme, font, default effort, mode, permissions and the rest. What each
 //! setting can be and how a choice is applied live here, shared by the Settings page
 //! (`ui/settings_page.rs`, ctrl-, and /settings) and the keyboard list it replaced.
-//! Choices apply at once; theme and font are remembered in crack's state, the rest is
+//! Choices apply at once; theme and font are remembered in mage's state, the rest is
 //! written to the user's own config file.
 
 use gpui::*;
 
 use super::picker::{PickerItem, PickerKind};
 use super::theme;
-use super::view::CrackView;
+use super::view::MageView;
 
 fn item(id: &str, title: &str, value: String, current: bool) -> PickerItem {
     PickerItem {
@@ -22,7 +22,7 @@ fn item(id: &str, title: &str, value: String, current: bool) -> PickerItem {
     }
 }
 
-impl CrackView {
+impl MageView {
     fn permission(&self, key: &str) -> &str {
         let p = &self.ws.config.permissions;
         let value = match key {
@@ -67,7 +67,7 @@ impl CrackView {
         #[cfg(feature = "kanban")]
         items.push(item(
             "kanban",
-            "Kanban (a left bar to switch between crack and your boards)",
+            "Kanban (a left bar to switch between mage and your boards)",
             if self.kanban_bar() {
                 "on".into()
             } else {
@@ -88,7 +88,7 @@ impl CrackView {
         #[cfg(feature = "web-ui")]
         items.push(item(
             "web_ui",
-            "Web UI (crack in a browser, on this machine)",
+            "Web UI (mage in a browser, on this machine)",
             if self.web.is_some() {
                 "on".into()
             } else {
@@ -206,7 +206,7 @@ impl CrackView {
                 choice("off", "Off", !self.kanban_bar()),
                 choice(
                     "on",
-                    "On: a left bar with crack and the kanban",
+                    "On: a left bar with mage and the kanban",
                     self.kanban_bar(),
                 ),
             ],

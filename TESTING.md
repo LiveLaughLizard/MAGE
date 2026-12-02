@@ -35,8 +35,8 @@ and how it feels to use.
 - [ ] **Gemini** (OpenAI-compatible API): its schema subset including inlined `$ref`,
   `max_tokens` 65,535, temperature 1.0 / top_p 0.95. Check: an MCP server whose schema
   uses `$ref`, and high effort on a long answer. Also note whether Gemini 3 needs its
-  thought signatures sent back: crack doesn't send them yet.
-- [ ] **OpenRouter**: cache markers for Claude, Kimi and Qwen. Check that `crack
+  thought signatures sent back: MAGE doesn't send them yet.
+- [ ] **OpenRouter**: cache markers for Claude, Kimi and Qwen. Check that `mage
   usage` shows cache reads on the second request.
 - [ ] **Older Claude** (4.5 and earlier): the interleaved-thinking beta with budget
   thinking. Check: a tool-using turn at high effort.
@@ -44,7 +44,7 @@ and how it feels to use.
   sent to the other. Check: a few turns on Sonnet, switch to Opus, continue.
 - [ ] **Claude web search** (`web_search = "anthropic"`), including a long search that
   pauses (`pause_turn`).
-- [ ] **Learned refusals against real servers**: crack drops a field a server refuses
+- [ ] **Learned refusals against real servers**: MAGE drops a field a server refuses
   and retries. The error wording is matched loosely; check with a server that
   refuses `temperature` or `reasoning_content` (some vLLM and LiteLLM setups do).
 - [ ] **Quota and billing errors**: the message that retrying won't help. Check with
@@ -85,7 +85,7 @@ and how it feels to use.
   the model's `schedule` tool (the approval card). Checked: CLI add/list/run/remove,
   and a late one-off run when the window opened.
 
-- [ ] **ctrl-x o with real editors**: vim/nvim in each terminal crack knows (kitty,
+- [ ] **ctrl-x o with real editors**: vim/nvim in each terminal MAGE knows (kitty,
   alacritty, foot, konsole, gnome-terminal), and `code --wait`. Checked with a stand-in
   editor script.
 - [ ] **keybindings.toml on macOS** (cmd- keys). Checked on Linux: a rebind and an unbind.
@@ -132,7 +132,7 @@ and how it feels to use.
   plus `allow`), and with providers' streaming responses. Checked: example.com allowed
   and example.org refused for a sandboxed curl, with the mock provider on localhost.
 - [ ] **Organisation policy on macOS and Windows paths**, and `require_sandbox` with
-  someone toggling the sandbox off in the window. Checked on Linux via `CRACK_POLICY`
+  someone toggling the sandbox off in the window. Checked on Linux via `MAGE_POLICY`
   (deny rules, disabled tools refused even when the model asks for them by name).
 
 - [ ] **The SSH shell backend against a real host** (`remote_dir`, quoting, a
@@ -142,7 +142,7 @@ and how it feels to use.
   remembered fact reaches each, a later prompt gets it back in the reminder, and
   `recall` shows it. mem0 and Honcho requests are checked against mock servers built
   from their API references (Zep's only by reading its reference); none against the
-  real services. Also whether a `crack run` that ends right after `remember` still
+  real services. Also whether a `mage run` that ends right after `remember` still
   sends it (it's sent in the background).
 - [ ] **Modal shell backend**: with the `modal` CLI signed in, run a command in a fresh
   container (`image`, `gpu`, the project uploaded to /mnt) and in a running sandbox;
@@ -159,12 +159,12 @@ and how it feels to use.
 ## Notes (`[notes]` in the config; built for small local models)
 
 Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals/run.py
---agent crack --crack-profile core`), against Granite 4.1 8B on llama-server.
+--agent MAGE --mage-profile core`), against Granite 4.1 8B on llama-server.
 
 - [x] **`search_notes` with embeddings**: hybrid ranking against EmbeddingGemma on
   llama-server `--embeddings`, with dated updates linked under older sections. 111 tasks
-  x 5 at T=0.3 (2026-11-30): 89.7 with crack's coding prompt and an AGENTS.md; **92.4 ±
-  1.2 with `[notes] assistant = true`** (`--crack-profile core-lean`), against 91.4 for
+  x 5 at T=0.3 (2026-11-30): 89.7 with MAGE's coding prompt and an AGENTS.md; **92.4 ±
+  1.2 with `[notes] assistant = true`** (`--mage-profile core-lean`), against 91.4 for
   think's own Python harness, at 4.6 s a task.
 - [x] **Embeddings server down**: `search_notes` falls back to keywords and says so
   (unit-tested against a closed port).
@@ -268,7 +268,7 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 - 2026-11-28: **Prompt box grows with wrapped text** in an open session, capped at
   three rows with the scroll bar (screenshots in the isolated display).
 - 2026-11-28: **Session title from the model** (GLM): "Rename most_common to mode".
-- 2026-11-28: **`crack run --goal`** (GLM as worker and judge): one turn, judged met
+- 2026-11-28: **`mage run --goal`** (GLM as worker and judge): one turn, judged met
   with the test run as evidence.
 - 2026-11-28: **`/review`** of uncommitted changes (GLM): read-only tools only, findings
   with `path:line`, most serious first.

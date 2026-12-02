@@ -1018,7 +1018,7 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
         }
         "recall" => {
             let mut output = memory_tool(name, input, ctx);
-            // What the outside memory service has on it, after crack's own.
+            // What the outside memory service has on it, after mage's own.
             if let (Ok(out), Some(service)) = (&mut output, ctx.config.memory_service.name()) {
                 let query = str_arg(input, "query").unwrap_or_default();
                 match crate::memory_service::search(&ctx.config.memory_service, query, 10).await {
@@ -1217,7 +1217,7 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
             .map(|job| {
                 ToolOutput::ok(
                     format!(
-                        "Scheduled {}. It runs while crack is open; the user is notified each time.",
+                        "Scheduled {}. It runs while mage is open; the user is notified each time.",
                         crate::schedule::describe(&job)
                     ),
                     ToolMeta {
@@ -1293,7 +1293,7 @@ pub(crate) fn floor_char(text: &str, mut index: usize) -> usize {
 
 /// Kills a shell command's whole process group when dropped (interrupted or timed out).
 /// A shell command's process group: killed if the command is interrupted or times out
-/// (field 0, cleared when it finishes), and recorded while it runs (field 1) so a crack
+/// (field 0, cleared when it finishes), and recorded while it runs (field 1) so a mage
 /// that is killed outright leaves nothing behind after its next start.
 struct KillGroup(Option<u32>, Option<u32>);
 
@@ -1377,7 +1377,7 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .env("CRACK", "1")
+        .env("MAGE", "1")
         .env("PATH", shell_path())
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat")
@@ -1888,7 +1888,7 @@ async fn webfetch(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput
     let response = ctx
         .http
         .get(url)
-        .header("user-agent", "crack/0.1 (+https://github.com)")
+        .header("user-agent", "mage/0.1 (+https://github.com)")
         .timeout(Duration::from_secs(30))
         .send()
         .await?;
@@ -2359,7 +2359,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn edit_requires_unique_match_and_reports_diff() {
-        let dir = std::env::temp_dir().join(format!("crack-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("f.txt"), "a\nb\na\n").unwrap();
         let ctx = ctx(&dir);

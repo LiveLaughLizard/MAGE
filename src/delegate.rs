@@ -213,7 +213,7 @@ pub fn message_agent_spec() -> ToolSpec {
     }
 }
 
-/// The `message_agent` tool: delivers to a sibling's inbox, signed by crack.
+/// The `message_agent` tool: delivers to a sibling's inbox, signed by mage.
 pub fn message_agent(link: &Link, input: &Value) -> ToolOutput {
     let to = input["to"].as_str().unwrap_or_default();
     let message = input["message"].as_str().unwrap_or_default().trim();
@@ -346,7 +346,7 @@ pub struct Info {
     notes_told: usize,
     /// The main agent has been shown the final report.
     report_told: bool,
-    /// Cut off when crack closed; a message resumes it from its transcript.
+    /// Cut off when mage closed; a message resumes it from its transcript.
     pub resumable: bool,
 }
 
@@ -376,7 +376,7 @@ impl Info {
 }
 
 /// Messages from the main agent, waiting for the subagent's next step.
-/// (sender, text): the sender is set by crack, never taken from the message.
+/// (sender, text): the sender is set by mage, never taken from the message.
 pub type Inbox = Arc<Mutex<Vec<(String, String)>>>;
 
 /// The longest message one agent can send another.
@@ -422,7 +422,7 @@ fn with_team<T>(session: &str, f: impl FnOnce(&mut Vec<Member>) -> T) -> T {
     if let Some(pos) = teams.iter().position(|(s, _)| s == session) {
         return f(&mut teams[pos].1);
     }
-    // Not in memory: a team saved before crack last closed, or a new one.
+    // Not in memory: a team saved before mage last closed, or a new one.
     teams.push((session.to_owned(), load_team(session)));
     let team = &mut teams.last_mut().unwrap().1;
     f(team)
@@ -434,7 +434,7 @@ fn with_team<T>(session: &str, f: impl FnOnce(&mut Vec<Member>) -> T) -> T {
 pub enum Seed<'a> {
     /// The caller's conversation so far (a fork continues it; others start fresh).
     Conversation(&'a [Message]),
-    /// An agent cut off when crack closed, picking up its saved transcript.
+    /// An agent cut off when mage closed, picking up its saved transcript.
     Resume {
         id: String,
         transcript: Box<Session>,
@@ -512,7 +512,7 @@ fn save_team(team: &str) {
     }
 }
 
-/// A team saved before crack last closed. Agents that were still working come back
+/// A team saved before mage last closed. Agents that were still working come back
 /// stopped but resumable, with a note saying so.
 fn load_team(team: &str) -> Vec<Member> {
     let Some(saved) = crate::store::get()
@@ -534,7 +534,7 @@ fn load_team(team: &str) -> Vec<Member> {
             if interrupted {
                 notes.push(Note {
                     kind: "progress".into(),
-                    text: "Interrupted when crack closed. Send it a message (send_message) to resume it \
+                    text: "Interrupted when mage closed. Send it a message (send_message) to resume it \
                            from where it stopped."
                         .into(),
                 });
@@ -552,7 +552,7 @@ fn load_team(team: &str) -> Vec<Member> {
                 },
                 steps: s.steps,
                 activity: if interrupted {
-                    "interrupted when crack closed".into()
+                    "interrupted when mage closed".into()
                 } else {
                     "finished".into()
                 },
@@ -606,7 +606,7 @@ pub fn list(team: &str) -> Vec<Info> {
 pub fn list_all(session: &str) -> Vec<Info> {
     let prefix = format!("{session}#");
     let mut teams = TEAMS.lock().unwrap_or_else(|e| e.into_inner());
-    // Teams saved before crack last closed come back the first time they're asked for.
+    // Teams saved before mage last closed come back the first time they're asked for.
     for (key, _) in crate::store::get().kv_prefix(&kv_key(&prefix)) {
         let team = key.trim_start_matches("team:").to_owned();
         if !teams.iter().any(|(k, _)| *k == team) {
@@ -637,7 +637,7 @@ pub fn stop_session(session: &str) {
     teams.retain(|(key, _)| !key.starts_with(&prefix));
 }
 
-/// Stops every team (crack is exiting).
+/// Stops every team (mage is exiting).
 pub fn stop_all() {
     let mut teams = TEAMS.lock().unwrap_or_else(|e| e.into_inner());
     for (_, team) in teams.iter() {
@@ -1173,7 +1173,7 @@ fn start(
                     _ => {}
                 }
                 session.apply(&event, Agent::Build, &model_ref);
-                // Saved as it goes, so it can be resumed if crack closes mid-task.
+                // Saved as it goes, so it can be resumed if mage closes mid-task.
                 if matches!(event, AgentEvent::Message(_)) {
                     let _ = session.save();
                 }
@@ -1431,7 +1431,7 @@ pub struct Turn<'a> {
     pub events: &'a Events,
 }
 
-/// Restarts an agent cut off when crack closed, from its saved transcript, with `message`.
+/// Restarts an agent cut off when mage closed, from its saved transcript, with `message`.
 fn resume(turn: &Turn, info: &Arc<Mutex<Info>>, message: &str) -> Result<String, String> {
     let (id, label, name, kind, description, session_id) = {
         let i = lock(info);
@@ -1452,7 +1452,7 @@ fn resume(turn: &Turn, info: &Arc<Mutex<Info>>, message: &str) -> Result<String,
         "subagent_type": kind,
         "name": name,
         "prompt": format!(
-            "crack was restarted and cut you off mid-task. Pick up where you left off (check what's \
+            "mage was restarted and cut you off mid-task. Pick up where you left off (check what's \
              already done before redoing it). The agent that started you says:\n\n{}",
             bounded(message)
         ),

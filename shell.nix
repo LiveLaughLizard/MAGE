@@ -1,4 +1,4 @@
-# Development shell for crack (a GPUI coding agent).
+# Development shell for mage (a GPUI coding agent).
 #   nix-shell            (or `nix develop` via flake.nix)
 { pkgs ? import <nixpkgs> { } }:
 
@@ -20,7 +20,7 @@ let
   ];
 in
 pkgs.mkShell {
-  name = "crack";
+  name = "mage";
 
   packages = with pkgs; [
     # rustup reads rust-toolchain.toml.

@@ -217,7 +217,7 @@ impl KanbanView {
         None
     }
 
-    /// Fetches the file into crack's temporary folder and opens it with the system's
+    /// Fetches the file into mage's temporary folder and opens it with the system's
     /// program for it.
     fn open_attachment(&mut self, attachment: Attachment, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
@@ -226,7 +226,7 @@ impl KanbanView {
         let task = crate::runtime::spawn(async move {
             let bytes = client.file(&attachment.id).await?;
             let dir = std::env::temp_dir()
-                .join("crack-kanban")
+                .join("mage-kanban")
                 .join(attachment.id.replace('.', "-"));
             std::fs::create_dir_all(&dir)?;
             // The name the person gave it, without anything that would leave the folder.

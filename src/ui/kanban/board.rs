@@ -1,5 +1,5 @@
 //! A board: its columns side by side, cards dragged between them, and Send To Agent,
-//! which hands a column's cards to crack in a new tab. And the board's settings.
+//! which hands a column's cards to mage in a new tab. And the board's settings.
 
 use super::form::{self, Spec};
 use super::style;
@@ -66,7 +66,7 @@ const COLUMN: &[Spec] = &[
     form::multiline(
         "agent_prompt",
         "Send To Agent prompt",
-        "What crack is asked to do with this column's cards.",
+        "What mage is asked to do with this column's cards.",
     ),
 ];
 
@@ -570,7 +570,7 @@ impl KanbanView {
         );
     }
 
-    /// Send To Agent: a new crack tab works on the column's cards, with the column's prompt.
+    /// Send To Agent: a new mage tab works on the column's cards, with the column's prompt.
     fn send_column_to_agent(
         &mut self,
         column_id: i64,

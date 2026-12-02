@@ -1,4 +1,4 @@
-//! Everything a session needs from the place crack was launched: the working
+//! Everything a session needs from the place mage was launched: the working
 //! directory, configuration, providers, skills and instruction files.
 
 use crate::agent::TurnConfig;
@@ -62,7 +62,7 @@ impl Workspace {
         })
     }
 
-    /// Finds skills again when crack created, changed or archived one since.
+    /// Finds skills again when mage created, changed or archived one since.
     pub fn refresh_skills(&mut self) {
         let now = crate::learn::skills_generation();
         if now != self.skills_seen {
@@ -86,7 +86,7 @@ impl Workspace {
     /// Defaults from the environment and config, overridden by explicit choices.
     pub fn default_selection(&self) -> Selection {
         Selection {
-            model: std::env::var("CRACK_MODEL")
+            model: std::env::var("MAGE_MODEL")
                 .ok()
                 .or_else(|| self.config.model.clone())
                 .or_else(|| self.registry.default_model()),
@@ -110,7 +110,7 @@ impl Workspace {
         let model_ref = selection.model.as_deref().ok_or_else(|| {
             anyhow::anyhow!(
                 "no model available: set a provider API key (e.g. ANTHROPIC_API_KEY, OPENAI_API_KEY) \
-                 or configure one in ~/.config/crack/config.toml"
+                 or configure one in ~/.config/mage/config.toml"
             )
         })?;
         let (provider, model) = self.registry.resolve(model_ref)?;

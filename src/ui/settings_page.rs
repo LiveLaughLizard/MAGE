@@ -9,7 +9,7 @@
 use super::input::TextInput;
 use super::picker::PickerItem;
 use super::theme;
-use super::view::CrackView;
+use super::view::MageView;
 use gpui::{
     AnyElement, Context, Entity, Focusable, FontWeight, IntoElement, MouseButton, ParentElement,
     ScrollHandle, SharedString, Styled, Window, div, prelude::*, px,
@@ -40,14 +40,14 @@ struct Row {
 const SECTIONS: &[(&str, &str)] = &[
     ("Providers", "Accounts, keys and servers"),
     ("Agent", "The model and how it works"),
-    ("Appearance", "How crack looks"),
+    ("Appearance", "How mage looks"),
     ("Permissions", "What runs without asking"),
     ("Sandbox", "Where shell commands run"),
     ("Extensions", "Skills, plugins, MCP servers"),
     ("Project", "This project's files and memory"),
     ("Voice", "Talking and listening"),
     ("Access", "Other ways in"),
-    ("Usage", "What crack has spent"),
+    ("Usage", "What mage has spent"),
     ("Keyboard", "Shortcuts"),
 ];
 
@@ -88,7 +88,7 @@ fn meaning(item: &PickerItem) -> Option<String> {
         })
 }
 
-impl CrackView {
+impl MageView {
     pub(super) fn open_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_page.is_some() {
             return;
@@ -163,7 +163,7 @@ impl CrackView {
                 key: "theme",
                 section: "Appearance",
                 title: "Theme",
-                help: "Colours for the whole window. Your own themes (in the themes folder of crack's config) are listed too.",
+                help: "Colours for the whole window. Your own themes (in the themes folder of mage's config) are listed too.",
                 control: {
                     let list = choices("theme");
                     if list.len() <= 4 {
@@ -186,7 +186,7 @@ impl CrackView {
             key: "kanban",
             section: "Appearance",
             title: "Kanban",
-            help: "A bar down the left side to switch between crack and your kanban boards.",
+            help: "A bar down the left side to switch between mage and your kanban boards.",
             control: Control::Switch(self.kanban_bar()),
         });
         rows.extend([
@@ -215,7 +215,7 @@ impl CrackView {
                 key: "mode",
                 section: "Agent",
                 title: "Mode",
-                help: "How much crack does before asking you. /normal, /accept-edits, /review-edits and /yolo switch from the prompt.",
+                help: "How much mage does before asking you. /normal, /accept-edits, /review-edits and /yolo switch from the prompt.",
                 control: Control::Choices(choices("mode")),
             },
             Row {
@@ -253,7 +253,7 @@ impl CrackView {
                     key: "server_compaction",
                     section: "Agent",
                     title: "Claude: server-side compaction (beta)",
-                    help: "Lets Anthropic's servers shorten a long conversation instead of crack.",
+                    help: "Lets Anthropic's servers shorten a long conversation instead of mage.",
                     control: Control::Switch(self.ws.config.server_compaction.unwrap_or(false)),
                 },
                 Row {
@@ -277,7 +277,7 @@ impl CrackView {
                 key: "bash",
                 section: "Permissions",
                 title: "Shell commands not on the safe list",
-                help: "Commands crack doesn't know to be harmless. With the sandbox on, they can't reach outside the project.",
+                help: "Commands mage doesn't know to be harmless. With the sandbox on, they can't reach outside the project.",
                 control: Control::Choices(choices("bash")),
             },
         ]);
@@ -310,14 +310,14 @@ impl CrackView {
             key: "speak_replies",
             section: "Voice",
             title: "Speak replies",
-            help: "Reads every answer aloud. ctrl-x v talks to crack; /voice on starts the hands-free assistant. [voice] in the config picks the voices.",
+            help: "Reads every answer aloud. ctrl-x v talks to mage; /voice on starts the hands-free assistant. [voice] in the config picks the voices.",
             control: Control::Switch(state.speak_replies.unwrap_or(false)),
         });
         rows.push(Row {
             key: "voice_assistant",
             section: "Voice",
             title: "Voice assistant",
-            help: "Hands-free: say the wake word (\"hey crack\"), pause, then ask; the answer is read aloud. Listens on this machine only.",
+            help: "Hands-free: say the wake word (\"hey mage\"), pause, then ask; the answer is read aloud. Listens on this machine only.",
             control: Control::Switch(self.voice.assistant.is_some()),
         });
         rows.extend([
@@ -325,7 +325,7 @@ impl CrackView {
                 key: "mcp",
                 section: "Extensions",
                 title: "MCP servers",
-                help: "The tool servers crack is connected to: their status, their tools, and reconnecting one.",
+                help: "The tool servers mage is connected to: their status, their tools, and reconnecting one.",
                 control: Control::Button("Manage…"),
             },
             Row {
@@ -339,7 +339,7 @@ impl CrackView {
                 key: "skills",
                 section: "Extensions",
                 title: "Skills",
-                help: "The skills crack has for this project, to read or run one.",
+                help: "The skills mage has for this project, to read or run one.",
                 control: Control::Button("Browse…"),
             },
             Row {
@@ -353,7 +353,7 @@ impl CrackView {
                 key: "reload",
                 section: "Project",
                 title: "Reload",
-                help: "Rereads AGENTS.md, skills and the config after you've changed them outside crack.",
+                help: "Rereads AGENTS.md, skills and the config after you've changed them outside mage.",
                 control: Control::Button("Reload"),
             },
             Row {
@@ -367,14 +367,14 @@ impl CrackView {
                 key: "memory",
                 section: "Project",
                 title: "Memory",
-                help: "What crack remembers about this project: review, pin, edit or delete each memory.",
+                help: "What mage remembers about this project: review, pin, edit or delete each memory.",
                 control: Control::Button("Open"),
             },
             Row {
                 key: "export-memory",
                 section: "Project",
                 title: "Export memories",
-                help: "Writes them to .crack/MEMORY.md, for your team to review and commit.",
+                help: "Writes them to .mage/MEMORY.md, for your team to review and commit.",
                 control: Control::Button("Export"),
             },
             Row {
@@ -399,7 +399,7 @@ impl CrackView {
             key: "web_ui",
             section: "Access",
             title: "Web UI",
-            help: "Serves crack in a browser on this machine while the window is open. /web copies its link.",
+            help: "Serves mage in a browser on this machine while the window is open. /web copies its link.",
             control: Control::Switch(self.web.is_some()),
         });
         rows

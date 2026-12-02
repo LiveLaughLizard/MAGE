@@ -4,7 +4,7 @@
 //! the console and network log.
 //!
 //! One browser serves the whole run, started on first use with a profile of its own
-//! (in crack's data folder), or one the user already started with remote debugging
+//! (in mage's data folder), or one the user already started with remote debugging
 //! (`browser_attach = "http://127.0.0.1:9222"`). Opening a page goes through the same
 //! permission rules as `webfetch`.
 
@@ -32,7 +32,7 @@ struct Cdp {
     session: String,
     console: Arc<std::sync::Mutex<VecDeque<String>>>,
     network: Arc<std::sync::Mutex<VecDeque<String>>>,
-    /// The browser crack started (killed when it's closed or crack exits).
+    /// The browser mage started (killed when it's closed or mage exits).
     child: Option<tokio::process::Child>,
 }
 
@@ -145,7 +145,7 @@ fn find_browser(configured: Option<&str>) -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
-/// Where the browser lives: started headless by crack, or one to attach to.
+/// Where the browser lives: started headless by mage, or one to attach to.
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
     pub path: Option<String>,
@@ -361,7 +361,7 @@ async fn connect(settings: &Settings) -> anyhow::Result<Cdp> {
     Ok(cdp)
 }
 
-/// Labels the page's visible interactive elements (`data-crack-ref`) and returns the
+/// Labels the page's visible interactive elements (`data-mage-ref`) and returns the
 /// page as text: title, URL, an outline of its text, and the elements by label.
 const SNAPSHOT: &str = r##"(() => {
   const visible = (el) => {
@@ -369,14 +369,14 @@ const SNAPSHOT: &str = r##"(() => {
     return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none";
   };
   const text = (el) => (el.innerText || el.value || el.getAttribute("aria-label") || el.title || el.placeholder || el.alt || "").replace(/\s+/g, " ").trim().slice(0, 80);
-  document.querySelectorAll("[data-crack-ref]").forEach((el) => el.removeAttribute("data-crack-ref"));
+  document.querySelectorAll("[data-mage-ref]").forEach((el) => el.removeAttribute("data-mage-ref"));
   const interactive = "a[href], button, input, select, textarea, summary, [role=button], [role=link], [role=checkbox], [role=tab], [role=menuitem], [contenteditable=true], [onclick]";
   const out = [];
   let n = 0;
   for (const el of document.querySelectorAll(interactive)) {
     if (!visible(el) || n >= 300) continue;
     const ref = "e" + (++n);
-    el.setAttribute("data-crack-ref", ref);
+    el.setAttribute("data-mage-ref", ref);
     const tag = el.tagName.toLowerCase();
     let desc = tag;
     if (tag === "input") desc += `[type=${el.type}]` + (el.name ? `[name=${el.name}]` : "");
@@ -404,7 +404,7 @@ fn by_ref(reference: &str) -> String {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
-    format!("document.querySelector('[data-crack-ref=\"{clean}\"]')")
+    format!("document.querySelector('[data-mage-ref=\"{clean}\"]')")
 }
 
 pub fn spec() -> crate::providers::ToolSpec {
@@ -654,7 +654,7 @@ async fn snapshot(cdp: &Cdp) -> anyhow::Result<String> {
     Ok(value.as_str().unwrap_or_default().to_owned())
 }
 
-/// Closes the browser crack started, if any (when crack exits).
+/// Closes the browser mage started, if any (when mage exits).
 pub fn shut_down() {
     if let Ok(mut guard) = browser().try_lock()
         && let Some(mut cdp) = guard.take()

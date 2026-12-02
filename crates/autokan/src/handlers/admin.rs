@@ -830,7 +830,7 @@ fn account_tab() -> Markup {
         html! {
             p class="text-sm opacity-70" {
                 "The break glass account is a local full administrator that works even when single sign-on is down. Keep its password in a vault and use it only for setup and emergencies. If it is ever lost, run "
-                code { "crack kanban reset-breakglass" } " on the server."
+                code { "mage kanban reset-breakglass" } " on the server."
             }
             form method="post" action="/admin/password" class="flex flex-col gap-3 max-w-sm" {
                 input class="input w-full" type="password" name="current" placeholder="Current password" autocomplete="current-password" required;

@@ -25,7 +25,7 @@ pub struct ProviderInfo {
     pub local: bool,
     /// Why the provider is unavailable, or what discovery reported.
     pub note: Option<String>,
-    /// Where its credentials come from, for display ("saved in crack", "$OPENAI_API_KEY").
+    /// Where its credentials come from, for display ("saved in mage", "$OPENAI_API_KEY").
     pub source: Option<String>,
 }
 
@@ -44,7 +44,7 @@ fn missing_key(config: &ProviderConfig) -> String {
 fn key_source(id: &str, config: &ProviderConfig) -> Option<String> {
     if config.api_key.as_ref().is_some_and(|k| !k.is_empty()) {
         return Some(if crate::config::has_saved_key(id) {
-            "key saved in crack".into()
+            "key saved in mage".into()
         } else {
             "key in config.toml".into()
         });
@@ -175,7 +175,7 @@ const CLAUDE_MODELS: [&str; 5] = [
     "claude-opus-5",
 ];
 
-/// The providers crack knows without configuration, in default-selection order.
+/// The providers mage knows without configuration, in default-selection order.
 /// Which exist depends on the build: `cloud` adds hosted providers, `china` adds
 /// the Chinese model clouds; an air-gapped build (no features) has only local ones.
 fn builtins() -> Vec<(String, ProviderConfig)> {
@@ -479,15 +479,15 @@ fn local_builtins(list: &mut Builtins) {
         },
     );
     // Any OpenAI-compatible server (vLLM, llama.cpp, LiteLLM, TGI...) from the environment.
-    if let Some(url) = env(&["CRACK_BASE_URL"]) {
+    if let Some(url) = env(&["MAGE_BASE_URL"]) {
         add(
             "custom",
             ProviderConfig {
                 kind: Some("openai".into()),
                 name: Some("OpenAI-compatible".into()),
                 base_url: Some(url),
-                api_key_env: strings(&["CRACK_API_KEY"]),
-                auth: env(&["CRACK_API_KEY"]).map_or(Some("none".into()), |_| None),
+                api_key_env: strings(&["MAGE_API_KEY"]),
+                auth: env(&["MAGE_API_KEY"]).map_or(Some("none".into()), |_| None),
                 discover: Some(true),
                 // Usually a local server (see LOCAL_MAX_OUTPUT_TOKENS); not marked `local`,
                 // which would hide it until it answers.
@@ -591,7 +591,7 @@ fn build_one(id: &str, config: &ProviderConfig) -> Result<Endpoint, String> {
                 .sigv4_service
                 .clone()
                 .unwrap_or_else(|| "bedrock-mantle".into());
-            // A profile chosen in crack wins over keys that happen to be in the environment.
+            // A profile chosen in mage wins over keys that happen to be in the environment.
             let profile = config.profile.clone().filter(|p| !p.is_empty());
             let auth = if let Some(token) = key.or_else(|| env(&["AWS_BEARER_TOKEN_BEDROCK"])) {
                 anthropic::Auth::Bearer(token)

@@ -3,11 +3,27 @@
 Each release's notes. The release workflow publishes the section for a tag as that
 release's description, so write it before tagging.
 
+## Unreleased
+
+### crack is now MAGE (Matrix AGEnt)
+
+- **New name, new logo.** The binary is `mage`, the app is MAGE, and the icons are the
+  new M. Full-size originals of the logo are kept in `assets/brand/`.
+- **Folders:** `~/.config/mage`, `~/.local/share/mage` (the database is `mage.db`),
+  `~/.local/state/mage` for logs, and `.mage/` in projects. MAGE doesn't read the old
+  `crack` folders: copy them over to keep your settings, keys, sessions and memories
+  (`cp -a ~/.config/crack ~/.config/mage`, and the same for the data folder, renaming
+  `crack.db*` to `mage.db*`).
+- **Environment variables** are `MAGE_*` (`MAGE_BASE_URL`, `MAGE_CONFIG_DIR`,
+  `MAGE_API_KEY`, …); the `CRACK_*` names are no longer read.
+- **Voice:** the wake word is "hey mage".
+- Earlier entries below say MAGE where they were written for crack.
+
 ## v0.3.0
 
 ### Kanban, built in
 
-- **Autokan is part of crack.** Boards, cards, teams, projects and an admin page are
+- **Autokan is part of MAGE.** Boards, cards, teams, projects and an admin page are
   drawn natively in the window (`/kanban`, or the icon bar, which you can turn on in
   Settings). They're styled like autokan's web pages: striped column panels, card
   tiles, label pills and avatars.
@@ -17,7 +33,7 @@ release's description, so write it before tagging.
   column's cards using the column's prompt.
 - **The `kanban` tool** lets the model list, read, add, move, comment on and update
   cards. It replaces `/board` and the board tool (`/board` now opens the kanban).
-- **`crack kanban serve`** shares boards with other people. It has a JSON API, an
+- **`mage kanban serve`** shares boards with other people. It has a JSON API, an
   admin API, SSO (OIDC, LDAP, SAML with the `kanban-saml` feature), roles,
   GitHub/GitLab sync, Jira issues per card, and a server image. Locally, the window
   signs in with the break-glass account.
@@ -38,13 +54,13 @@ release's description, so write it before tagging.
 
 - **Goal mode and loops:** `/goal <objective>` keeps working until a judge says it's
   done or only you can unblock it. `/loop <interval> <prompt>` repeats a prompt.
-  `crack run --goal` does the same without a window.
+  `mage run --goal` does the same without a window.
 - **Questions:** the model can ask you multiple-choice questions, which show as a
   card.
 - **`/review`:** a read-only code review of uncommitted changes, a branch, a commit
   or a pull request. The old review mode for edits is now `/review-edits`.
 - **`execute`:** short JavaScript programs, run in an embedded sandboxed engine, that
-  call crack's tools under the usual permission rules.
+  call MAGE's tools under the usual permission rules.
 - **A browser tool** that drives Chrome, Chromium, Brave or Edge. It reads pages as
   text, clicks and types, and takes screenshots. Air-gapped builds keep it local.
 - **`read`** shows images and reads PDFs, notebooks and Office files.
@@ -66,7 +82,7 @@ release's description, so write it before tagging.
 - **The shell backend** runs commands in Docker or Podman, over SSH, or on Modal
   (with GPUs and volumes). Only your own config can set it, never a project's.
   Container and SSH paths use `/` on every host.
-- **Egress allow list:** `[network] allow` passes only the listed hosts, for crack and
+- **Egress allow list:** `[network] allow` passes only the listed hosts, for MAGE and
   everything it starts.
 - **Organisation policy:** a machine-wide `policy.toml` limits providers, turns off
   tools and features, and can require the sandbox.
@@ -74,9 +90,9 @@ release's description, so write it before tagging.
 ### The window
 
 - **A terminal pane** (ctrl-`).
-- **A web UI** that runs crack in a browser (`crack serve`, or Settings).
+- **A web UI** that runs MAGE in a browser (`mage serve`, or Settings).
 - **`/stats`:** a usage dashboard by day, model and project.
-- **User themes** in `~/.config/crack/themes/`.
+- **User themes** in `~/.config/mage/themes/`.
 - **Prompt conveniences:**
   - `!command` runs a shell command and sends its output with your next message.
   - `@agent` hands a task to that subagent.
@@ -104,10 +120,10 @@ release's description, so write it before tagging.
 ### Projects and sessions
 
 - **Profiles:** `--profile <name>`.
-- **Batch runs:** `crack batch`, optionally in git worktrees.
-- **Scheduled jobs:** `crack schedule` and a schedule tool.
+- **Batch runs:** `mage batch`, optionally in git worktrees.
+- **Scheduled jobs:** `mage schedule` and a schedule tool.
 - **Moving sessions:** JSON export and import (also from Claude Code and Codex), and
-  `crack move`.
+  `mage move`.
 - **Mercurial repositories** get hg tools, a sidebar section and project roots.
 - **Formatting:** files are formatted after edits with the project's own formatter.
 

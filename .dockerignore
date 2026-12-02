@@ -3,7 +3,7 @@ target
 result
 .git
 .github
-.crack
+.mage
 .claude
 PLAN.md
 **/node_modules

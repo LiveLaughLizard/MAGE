@@ -110,7 +110,7 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "loop",
-        "Loop: send a prompt every so often while crack is open: /loop 10m <prompt>, /loop stop",
+        "Loop: send a prompt every so often while mage is open: /loop 10m <prompt>, /loop stop",
         &[],
     ),
     (
@@ -166,7 +166,7 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "memory",
-        "Memory: what crack remembers about this project",
+        "Memory: what mage remembers about this project",
         &["memories"],
     ),
     (
@@ -181,7 +181,7 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "import",
-        "Import a session: /import <file> (crack JSON, a Claude Code or Codex log), /import claude-code or /import codex",
+        "Import a session: /import <file> (mage JSON, a Claude Code or Codex log), /import claude-code or /import codex",
         &[],
     ),
     (
@@ -209,7 +209,7 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
         "Remember something for future sessions: /remember <text>",
         &[],
     ),
-    ("export-memory", "Export memories to .crack/MEMORY.md", &[]),
+    ("export-memory", "Export memories to .mage/MEMORY.md", &[]),
     (
         "commit",
         "Commit: the model drafts a message from the diff, you approve",
@@ -249,7 +249,7 @@ const PLACEHOLDERS: [&str; 3] = [
     "Fix broken tests",
 ];
 
-pub struct CrackView {
+pub struct MageView {
     pub(super) ws: Workspace,
     pub(super) selection: Selection,
     pub(super) session: Session,
@@ -343,7 +343,7 @@ pub struct CrackView {
     pub(super) skill_target: Option<std::path::PathBuf>,
     pub(super) extension_target: Option<String>,
     pub(super) plugin_approval: Option<super::extensions::PluginApproval>,
-    /// Sessions whose last turn crack didn't finish: (id, title).
+    /// Sessions whose last turn mage didn't finish: (id, title).
     pub(super) interrupted: Vec<(String, String)>,
     /// Project files for `@` suggestions, and when they were listed.
     file_cache: Option<(Instant, std::sync::Arc<Vec<String>>)>,
@@ -368,7 +368,7 @@ pub struct CrackView {
     _subscription: Subscription,
 }
 
-impl CrackView {
+impl MageView {
     pub fn new(
         ws: Workspace,
         selection: Selection,
@@ -506,7 +506,7 @@ impl CrackView {
             .await;
         });
         view.connect_mcp(None, cx);
-        // Turns that were running when crack last stopped: repair them before any tab
+        // Turns that were running when mage last stopped: repair them before any tab
         // loads them, then offer to continue.
         let interrupted = crate::recovery::interrupted(&crate::memory::project_key(&view.ws.cwd));
         let mut repaired = Vec::new();
@@ -1053,7 +1053,7 @@ impl CrackView {
                 #[cfg(feature = "kanban")]
                 self.show_kanban(true, window, cx);
                 #[cfg(not(feature = "kanban"))]
-                self.show_toast("This build of crack has no kanban.", true, cx);
+                self.show_toast("This build of mage has no kanban.", true, cx);
             }
             Some("voice") => self.voice_command(args, window, cx),
             Some("stats") => {
@@ -1231,7 +1231,7 @@ impl CrackView {
             self.show_toast("This is a subagent's transcript, so it's read-only. Open a new tab (ctrl-x t) to keep working.", true, cx);
             return;
         }
-        // Skills crack learned since the last turn are on offer from this one.
+        // Skills mage learned since the last turn are on offer from this one.
         self.ws.refresh_skills();
         // A code review only reads: it runs as the Plan agent whatever is selected.
         let mut selection = self.selection.clone();
@@ -1467,7 +1467,7 @@ impl CrackView {
                             if ok { "finished" } else { "failed" }
                         );
                         let _ = std::process::Command::new("notify-send")
-                            .args(["--app-name=crack", &heading, &summary])
+                            .args(["--app-name=mage", &heading, &summary])
                             .stdin(std::process::Stdio::null())
                             .stdout(std::process::Stdio::null())
                             .stderr(std::process::Stdio::null())
@@ -1665,12 +1665,12 @@ impl CrackView {
         }
     }
 
-    /// Whether the left bar (crack / kanban) shows.
+    /// Whether the left bar (mage / kanban) shows.
     pub(super) fn kanban_bar(&self) -> bool {
         cfg!(feature = "kanban") && crate::state::State::load().kanban == Some(true)
     }
 
-    /// Switches between crack and the kanban (from the left bar).
+    /// Switches between mage and the kanban (from the left bar).
     #[cfg(feature = "kanban")]
     pub(super) fn show_kanban(&mut self, show: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.showing_kanban = show;
@@ -1690,7 +1690,7 @@ impl CrackView {
         cx.notify();
     }
 
-    /// Send To Agent from the kanban: crack takes the column's cards in a new tab.
+    /// Send To Agent from the kanban: mage takes the column's cards in a new tab.
     #[cfg(feature = "kanban")]
     pub(crate) fn start_from_kanban(
         &mut self,
@@ -1708,7 +1708,7 @@ impl CrackView {
     /// ctrl-x o: opens the prompt in the user's editor and takes back what they save.
     pub(super) fn open_editor(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().to_owned();
-        let path = std::env::temp_dir().join(format!("crack-prompt-{}.md", self.session.id));
+        let path = std::env::temp_dir().join(format!("mage-prompt-{}.md", self.session.id));
         if let Err(error) = std::fs::write(&path, &text) {
             self.show_toast(
                 format!("Couldn't write {}: {error}", path.display()),
@@ -2182,7 +2182,7 @@ impl CrackView {
                 false,
             ),
             PickerKind::Recover => (
-                "crack closed before these finished",
+                "mage closed before these finished",
                 self.recover_items(),
                 true,
             ),
@@ -2559,10 +2559,10 @@ pub(super) fn humantime(every: Duration) -> String {
     }
 }
 
-/// The command that edits `path` and returns when the editor closes: $CRACK_EDITOR,
+/// The command that edits `path` and returns when the editor closes: $MAGE_EDITOR,
 /// $VISUAL or $EDITOR, in a terminal window when it's a terminal editor.
 fn editor_command(path: &std::path::Path) -> Option<Vec<String>> {
-    let editor = ["CRACK_EDITOR", "VISUAL", "EDITOR"]
+    let editor = ["MAGE_EDITOR", "VISUAL", "EDITOR"]
         .iter()
         .find_map(|v| std::env::var(v).ok().filter(|e| !e.trim().is_empty()))?;
     let on_path = |name: &str| {
@@ -2688,18 +2688,18 @@ fn save_history(history: &[String]) {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Keeps the window title in step with the session and directory. GPUI's Wayland
     /// backend ignores the title given when the window opens, so it is set here.
     pub(super) fn sync_window_title(&mut self, window: &mut Window) {
-        let crack = match crate::config::profile() {
-            Some(profile) => format!("crack ({profile})"),
-            None => "crack".to_owned(),
+        let mage = match crate::config::profile() {
+            Some(profile) => format!("mage ({profile})"),
+            None => "mage".to_owned(),
         };
         let title = if self.session.is_empty() {
-            format!("{crack} — {}", self.ws.short_cwd())
+            format!("{mage} — {}", self.ws.short_cwd())
         } else {
-            format!("{} — {crack} — {}", self.session.title, self.ws.short_cwd())
+            format!("{} — {mage} — {}", self.session.title, self.ws.short_cwd())
         };
         if title != self.window_title {
             window.set_window_title(&title);
@@ -2708,7 +2708,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Remembers the window's size for the next launch, once resizing settles.
     fn on_window_resized(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (bounds, maximized) = match window.window_bounds() {
@@ -2740,7 +2740,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Connects the MCP servers (or one of them) in the background.
     pub(super) fn connect_mcp(&mut self, server: Option<String>, cx: &mut Context<Self>) {
         let hub = self.ws.mcp.clone();
@@ -2842,7 +2842,7 @@ impl CrackView {
             items.push(PickerItem {
                 title: "No MCP servers configured".into(),
                 description: Some(
-                    "Add [mcp.<name>] to ~/.config/crack/config.toml or a .mcp.json to the project"
+                    "Add [mcp.<name>] to ~/.config/mage/config.toml or a .mcp.json to the project"
                         .into(),
                 ),
                 disabled: true,
@@ -2869,7 +2869,7 @@ pub(super) struct TabState {
     pub queued: Vec<String>,
 }
 
-impl CrackView {
+impl MageView {
     /// Takes the active tab's state out of the view, leaving a blank one in place.
     fn stash_active(&mut self, cx: &mut Context<Self>) -> TabState {
         let draft = self.input.read(cx).text().to_owned();
@@ -3160,7 +3160,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Saves a tab's session (whatever changed since its last save).
     /// Summarizes the active tab's conversation now (`/compact`).
     fn compact_now(&mut self, cx: &mut Context<Self>) {
@@ -3253,14 +3253,14 @@ impl CrackView {
     }
 }
 
-/// The sessions open in tabs for one project, saved when crack quits.
+/// The sessions open in tabs for one project, saved when mage quits.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct OpenTabs {
     sessions: Vec<String>,
     active: Option<String>,
 }
 
-impl CrackView {
+impl MageView {
     fn tabs_key(&self) -> String {
         format!("tabs:{}", context::project_root(&self.ws.cwd).display())
     }
@@ -3336,7 +3336,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Deletes a saved session from the Sessions picker. A session open in a tab is
     /// closed first; one with a running turn is left alone.
     fn delete_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -3383,7 +3383,7 @@ pub(super) fn command_available(name: &str) -> bool {
     }
 }
 
-impl CrackView {
+impl MageView {
     fn on_approval_request(
         &mut self,
         tab: u64,
@@ -3394,15 +3394,15 @@ impl CrackView {
             self.focus_approval = true;
         }
         if !self.window_active {
-            // Best effort: a desktop notification when crack isn't in front.
+            // Best effort: a desktop notification when mage isn't in front.
             let summary = crate::tools::title(&request.tool, &request.input);
             let _ = std::process::Command::new("notify-send")
                 .args([
-                    "--app-name=crack",
+                    "--app-name=mage",
                     if request.tool == "question" {
-                        "crack has a question"
+                        "mage has a question"
                     } else {
-                        "crack needs your approval"
+                        "mage needs your approval"
                     },
                     &summary,
                 ])
@@ -3632,7 +3632,7 @@ fn file_score(query: &str, path: &str) -> Option<i32> {
     Some(score)
 }
 
-impl CrackView {
+impl MageView {
     /// The project's files (respecting .gitignore), cached for a few seconds.
     fn project_files(&mut self) -> std::sync::Arc<Vec<String>> {
         if let Some((at, files)) = &self.file_cache
@@ -3659,7 +3659,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Ticks or unticks one hunk of the file change waiting on approval.
     /// Picks (or unpicks) option `option` of question `question`; a single-choice
     /// question keeps only the newest pick.
@@ -3695,7 +3695,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// `/export [html]`: saves the session to share. Markdown is also copied; HTML opens
     /// in the browser.
     /// `/import <file> | claude-code | codex`: brings a session in and opens it here.
@@ -3809,8 +3809,8 @@ pub(super) fn new_transcript() -> ListState {
     ListState::new(0, ListAlignment::Top, px(1200.))
 }
 
-impl CrackView {
-    /// With `update_check = true`: once a day, a notice when a newer crack is out.
+impl MageView {
+    /// With `update_check = true`: once a day, a notice when a newer mage is out.
     fn check_for_update(&mut self, cx: &mut Context<Self>) {
         if !cfg!(feature = "cloud") || self.ws.config.update_check != Some(true) {
             return;
@@ -3829,7 +3829,7 @@ impl CrackView {
 /// A file change waiting on approval: each hunk with its file, and which are ticked.
 pub(super) type ReviewHunks = (Vec<(String, crate::review::Hunk)>, Vec<bool>);
 
-impl CrackView {
+impl MageView {
     /// Opens a saved session in this tab (or switches to the tab that has it open).
     pub(super) fn open_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tab_with_session(id) {
@@ -3869,7 +3869,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// ctrl-d: the first press arms, a second within 2 seconds closes this tab.
     pub(super) fn close_tab_armed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
@@ -3888,7 +3888,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// Pins a session, or unpins it if it's pinned.
     pub(super) fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
         // Save first, so a session that hasn't been written yet has a row to pin.
@@ -3951,7 +3951,7 @@ impl CrackView {
     }
 }
 
-impl CrackView {
+impl MageView {
     /// alt-1..5 on the start screen: open that recent session.
     pub(super) fn open_recent(
         &mut self,

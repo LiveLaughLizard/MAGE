@@ -14,7 +14,7 @@ pub struct Fixed {
     pub note: Option<String>,
 }
 
-/// Names other agents use for crack's tools.
+/// Names other agents use for mage's tools.
 const ALIASES: &[(&str, &str)] = &[
     ("shell", "bash"),
     ("run_shell", "bash"),

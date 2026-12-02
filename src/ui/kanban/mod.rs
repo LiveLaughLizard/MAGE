@@ -1,6 +1,6 @@
-//! The kanban in crack's window: autokan's teams, projects, boards and cards, drawn
+//! The kanban in mage's window: autokan's teams, projects, boards and cards, drawn
 //! natively and driven through its JSON API (crate::kanban), on this machine's own
-//! boards or a shared server's. The left bar switches between it and crack.
+//! boards or a shared server's. The left bar switches between it and mage.
 
 mod admin;
 mod board;
@@ -50,7 +50,7 @@ pub struct KanbanView {
     /// The one-line inputs pages use ("New team", "New card" per column, ...), by key.
     pub(crate) inputs: std::collections::HashMap<String, Entity<TextInput>>,
     /// The workspace, for Send To Agent (it opens tabs).
-    pub(crate) workspace: WeakEntity<super::view::CrackView>,
+    pub(crate) workspace: WeakEntity<super::view::MageView>,
     /// The configured shared server (`kanban_server`), if any.
     pub(crate) server: Option<String>,
     /// Settings forms, by name (see `form`).
@@ -69,7 +69,7 @@ pub struct KanbanView {
 
 impl KanbanView {
     pub fn new(
-        workspace: WeakEntity<super::view::CrackView>,
+        workspace: WeakEntity<super::view::MageView>,
         server: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {

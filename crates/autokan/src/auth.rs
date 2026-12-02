@@ -115,7 +115,7 @@ pub async fn ensure_breakglass(db: &Db) -> anyhow::Result<()> {
         eprintln!("  username: {username}");
         eprintln!("  password: {password}");
         eprintln!("  This password is shown once. Store it somewhere safe.");
-        eprintln!("  Reset it later with: crack kanban reset-breakglass");
+        eprintln!("  Reset it later with: mage kanban reset-breakglass");
         eprintln!("=============================================================\n");
     } else {
         tracing::info!("break glass account '{username}' created from AUTOKAN_BREAKGLASS_PASSWORD");
@@ -346,7 +346,7 @@ impl FromRequestParts<AppState> for User {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
-        // Native clients (crack's window) send their session as a bearer token.
+        // Native clients (mage's window) send their session as a bearer token.
         if let Some(token) = bearer(&parts.headers) {
             return match load_user(&state.db, &token).await {
                 Ok(Some(u)) => Ok(u),

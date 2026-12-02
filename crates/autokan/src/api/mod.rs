@@ -1,4 +1,4 @@
-//! The JSON API, for native clients: crack's window talks to a shared server through
+//! The JSON API, for native clients: mage's window talks to a shared server through
 //! it, and to its own local boards the same way (in process, signed in as the break glass
 //! account). Requests carry a session token as `Authorization: Bearer`; the same
 //! permission checks and operations as the web pages apply.
@@ -38,7 +38,7 @@ pub fn router() -> Router<AppState> {
         .merge(cards::router())
 }
 
-/// A session for the break glass account, for crack's own window on this machine.
+/// A session for the break glass account, for mage's own window on this machine.
 pub async fn local_session(state: &AppState) -> anyhow::Result<String> {
     let (id,): (i64,) = crate::db::query_as("SELECT id FROM users WHERE kind = 'breakglass'")
         .fetch_optional(&state.db)
@@ -126,8 +126,8 @@ impl NativeQuery {
     }
 }
 
-/// Single sign-on for crack's window: crack opens this in a browser, the person signs in
-/// the usual way (OIDC, SAML, LDAP or password), confirms, and crack gets a session on
+/// Single sign-on for mage's window: mage opens this in a browser, the person signs in
+/// the usual way (OIDC, SAML, LDAP or password), confirms, and mage gets a session on
 /// its localhost callback.
 async fn native_page(
     State(state): State<AppState>,
@@ -144,16 +144,16 @@ async fn native_page(
     let body = html! {
         div class="max-w-md mx-auto mt-16 card bg-base-200 shadow" {
             div class="card-body gap-4" {
-                h1 class="card-title" { "Sign in crack on this computer?" }
-                p { "crack is asking to use your boards as " b { (user.display_name) } ". Only continue if you just started signing in from crack." }
+                h1 class="card-title" { "Sign in mage on this computer?" }
+                p { "mage is asking to use your boards as " b { (user.display_name) } ". Only continue if you just started signing in from mage." }
                 form method="post" action={ "/api/v1/auth/native?port=" (q.port) "&state=" (q.state) } class="flex gap-2" {
-                    button class="btn btn-primary" { "Sign in crack" }
+                    button class="btn btn-primary" { "Sign in mage" }
                     a class="btn" href="/" { "Cancel" }
                 }
             }
         }
     };
-    Ok(crate::views::page(Some(&user), "Sign in crack", false, body).into_response())
+    Ok(crate::views::page(Some(&user), "Sign in mage", false, body).into_response())
 }
 
 async fn native_confirm(
@@ -170,7 +170,7 @@ async fn native_confirm(
     .into_response())
 }
 
-/// After signing in on the web: back to a pending crack sign-in, if one was started.
+/// After signing in on the web: back to a pending mage sign-in, if one was started.
 pub fn resume_native(jar: &CookieJar) -> Option<(CookieJar, Redirect)> {
     let pending = jar.get(NATIVE_COOKIE)?.value().to_owned();
     let (port, state) = pending.split_once(':')?;

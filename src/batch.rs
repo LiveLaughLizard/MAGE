@@ -1,10 +1,10 @@
-//! `crack batch`: many prompts, run headless side by side, each kept as a transcript.
+//! `mage batch`: many prompts, run headless side by side, each kept as a transcript.
 //!
 //! The input is a text file (one prompt a line) or JSON lines (`{"id": …, "prompt": …}`).
-//! Each prompt runs as `crack run --format json` in the project, or in a git worktree
+//! Each prompt runs as `mage run --format json` in the project, or in a git worktree
 //! of its own with `--worktrees` (so parallel edits don't collide; each one's changes are
-//! saved as a patch). For every prompt the output folder gets the session as crack JSON
-//! (`crack import` reads it back) and as a ShareGPT conversation (`from`/`value`
+//! saved as a patch). For every prompt the output folder gets the session as mage JSON
+//! (`mage import` reads it back) and as a ShareGPT conversation (`from`/`value`
 //! turns, the shape fine-tuning tools read), and `results.jsonl` sums them up.
 
 use crate::providers::{Part, Role};
@@ -19,7 +19,7 @@ pub struct Options {
     pub out: PathBuf,
     pub parallel: usize,
     pub worktrees: bool,
-    /// Passed through to each `crack run` (`-m`, `--permission-mode`, `--max-steps`, …).
+    /// Passed through to each `mage run` (`-m`, `--permission-mode`, `--max-steps`, …).
     pub run_args: Vec<String>,
 }
 
@@ -155,7 +155,7 @@ fn run_one(job: &Job, options: &Options) -> anyhow::Result<Value> {
     let dir = worktree
         .as_ref()
         .map_or(options.project.as_path(), |w| w.dir());
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("crack"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mage"));
     let mut child = std::process::Command::new(exe)
         .arg("-C")
         .arg(dir)
@@ -220,10 +220,10 @@ fn run_one(job: &Job, options: &Options) -> anyhow::Result<Value> {
         );
     }
     if let Some(id) = done["session"].as_str() {
-        // A separate `crack export` reads the session as the run left it.
+        // A separate `mage export` reads the session as the run left it.
         let file = options.out.join(format!("{}.json", job.id));
         let exported = std::process::Command::new(
-            std::env::current_exe().unwrap_or_else(|_| PathBuf::from("crack")),
+            std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mage")),
         )
         .arg("-C")
         .arg(dir)
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn prompts_come_as_lines_or_json() {
-        let dir = std::env::temp_dir().join(format!("crack-batch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mage-batch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("in.jsonl");
         std::fs::write(&file, "# a comment\nfix the build\n{\"id\": \"two/b\", \"prompt\": \"add tests\"}\n\n{\"prompt\": \"x\"}\n").unwrap();

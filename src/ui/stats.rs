@@ -2,7 +2,7 @@
 //! as bars by day and breakdowns by model and by project.
 
 use super::theme;
-use super::view::CrackView;
+use super::view::MageView;
 use crate::usage::Total;
 use gpui::{
     Context, FontWeight, IntoElement, MouseButton, ParentElement, SharedString, Styled, Window,
@@ -100,7 +100,7 @@ fn tokens(n: u64) -> String {
     }
 }
 
-impl CrackView {
+impl MageView {
     pub(super) fn open_stats(&mut self, days: i64, everywhere: bool, cx: &mut Context<Self>) {
         let project = crate::memory::project_key(&self.ws.cwd);
         self.stats = Some(Stats::load(days, everywhere, &project));

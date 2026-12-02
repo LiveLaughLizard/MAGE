@@ -25,7 +25,7 @@ pub async fn home(
     user: User,
     jar: axum_extra::extract::cookie::CookieJar,
 ) -> Res<Response> {
-    // Signed in to finish signing crack in: back to that.
+    // Signed in to finish signing mage in: back to that.
     if let Some(back) = crate::api::resume_native(&jar) {
         return Ok(axum::response::IntoResponse::into_response(back));
     }

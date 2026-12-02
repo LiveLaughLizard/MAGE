@@ -1,7 +1,7 @@
-//! crack: a coding agent with a GPUI interface that behaves like a terminal agent.
+//! mage: a coding agent with a GPUI interface that behaves like a terminal agent.
 //!
-//! `crack` opens the interface on the directory it was launched from (or `--dir`).
-//! `crack run "..."` does one turn headless for scripts and CI.
+//! `mage` opens the interface on the directory it was launched from (or `--dir`).
+//! `mage run "..."` does one turn headless for scripts and CI.
 // A refused tool call is returned as `Err(ToolOutput)`; it carries images now and
 // is bigger than clippy likes, but it is made once per call, so the size is no cost.
 #![allow(clippy::result_large_err)]
@@ -279,23 +279,23 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
     let doctor_mode = mode.clone();
     let completion_mode = mode.clone();
 
-    CommandBuilder::new("crack")
+    CommandBuilder::new("mage")
         .short("A coding agent with a GPUI interface")
         .long(
-            "crack opens a window on the directory it was launched from and works there like a \
+            "mage opens a window on the directory it was launched from and works there like a \
              terminal coding agent: it reads AGENTS.md, loads skills, runs shell commands and edits files.\n\n\
-             Run `crack run \"<prompt>\"` for one headless turn in scripts and CI.",
+             Run `mage run \"<prompt>\"` for one headless turn in scripts and CI.",
         )
-        .example("crack")
-        .example("crack -C ~/src/app -m anthropic/claude-opus-5-5 -e high")
-        .example("crack run \"fix the failing tests\" --format json")
-        .example("git diff | crack run \"review this change\" -a plan")
+        .example("mage")
+        .example("mage -C ~/src/app -m anthropic/claude-opus-5-5 -e high")
+        .example("mage run \"fix the failing tests\" --format json")
+        .example("git diff | mage run \"review this change\" -a plan")
         .flags(vec![
             Flag::string("dir")
                 .short('C')
                 .usage("Working directory (default: the current directory)"),
             Flag::string("profile").usage(
-                "A profile: ~/.config/crack/profiles/<name>.toml over your config, with its own sessions and memory",
+                "A profile: ~/.config/mage/profiles/<name>.toml over your config, with its own sessions and memory",
             ),
             Flag::string("model")
                 .short('m')
@@ -331,9 +331,9 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                      to stdout and tool activity to stderr; --format json writes JSON lines.\n\n\
                      Exit codes: 0 success, 1 error, 130 interrupted.",
                 )
-                .example("crack run \"update the changelog for this release\"")
-                .example("crack run --format json --max-steps 30 \"fix lint errors\"")
-                .example("crack run -a plan --tools read,grep,glob \"where is auth handled?\"")
+                .example("mage run \"update the changelog for this release\"")
+                .example("mage run --format json --max-steps 30 \"fix lint errors\"")
+                .example("mage run -a plan --tools read,grep,glob \"where is auth handled?\"")
                 .flags(vec![
                     Flag::choice("format", &["text", "json"])
                         .short('f')
@@ -344,7 +344,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                     Flag::bool("learn").usage("Before exiting, review the run for memories and skills worth keeping (as the window does)"),
                     Flag::string("image").usage("Attach image files to the prompt (comma-separated: a.png,b.jpg)"),
                     Flag::string("title").usage("Title the session (instead of the start of the prompt)"),
-                    Flag::string("log").usage("Also print crack's log to stderr at this level: error, warn, info, debug or trace"),
+                    Flag::string("log").usage("Also print mage's log to stderr at this level: error, warn, info, debug or trace"),
                     Flag::string("max-cost").usage("Stop the run once it has cost this many dollars (e.g. 0.50)"),
                     Flag::string("tools").usage(
                         "Comma-separated tools to allow (bash,read,write,edit,glob,grep,list,webfetch,todowrite,skill)",
@@ -355,7 +355,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                         "normal (default: refuse what would need approval) or accept-edits"
                     }),
                     Flag::choice("permission-prompt", &["stdio"]).usage(
-                        "Ask the program running crack about approvals: JSON requests on stdout, answers on stdin (needs --format json)",
+                        "Ask the program running mage about approvals: JSON requests on stdout, answers on stdin (needs --format json)",
                     ),
                     Flag::choice("sandbox", &["on", "off"]).usage(if cfg!(feature = "force-sandbox") {
                         "This build always sandboxes shell commands"
@@ -472,7 +472,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 })
                 .build(),
             CommandBuilder::new("mcp")
-                .short("List MCP servers and what they offer; `crack mcp login|logout <server>` for OAuth")
+                .short("List MCP servers and what they offer; `mage mcp login|logout <server>` for OAuth")
                 .run(move |ctx| {
                     set(
                         &mcp_mode,
@@ -485,7 +485,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 })
                 .build(),
             CommandBuilder::new("update")
-                .short("Update crack from GitHub Releases (signed); `crack update check` only looks")
+                .short("Update mage from GitHub Releases (signed); `mage update check` only looks")
                 .run(move |ctx| {
                     let check = matches!(ctx.args().first().map(String::as_str), Some("check" | "--check"));
                     set(&update_mode, Mode::Update { check });
@@ -493,7 +493,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 })
                 .build(),
             CommandBuilder::new("export")
-                .short("Export a session: `crack export [last|<id>] [html|json] [<file>]` (Markdown to stdout by default; json is a full, unredacted copy)")
+                .short("Export a session: `mage export [last|<id>] [html|json] [<file>]` (Markdown to stdout by default; json is a full, unredacted copy)")
                 .run(move |ctx| {
                     set(
                         &export_mode,
@@ -506,10 +506,10 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 })
                 .build(),
             CommandBuilder::new("batch")
-                .short("Run many prompts headless and keep each as a transcript: `crack batch prompts.txt --parallel 4 --out results`")
+                .short("Run many prompts headless and keep each as a transcript: `mage batch prompts.txt --parallel 4 --out results`")
                 .long(
-                    "Prompts come one a line, or as JSON lines ({\"id\": …, \"prompt\": …}). Each runs as `crack run` \
-                     would; the output folder gets each session as crack JSON (crack import reads it) and as a \
+                    "Prompts come one a line, or as JSON lines ({\"id\": …, \"prompt\": …}). Each runs as `mage run` \
+                     would; the output folder gets each session as mage JSON (mage import reads it) and as a \
                      ShareGPT conversation, each one's changes as a patch with --worktrees, and results.jsonl. \
                      Exits 1 if any prompt failed.",
                 )
@@ -522,7 +522,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 ])
                 .run(move |ctx| {
                     let Some(input) = ctx.args().first() else {
-                        return Err(flag_rs::Error::Validation("use: crack batch <prompts file>".into()));
+                        return Err(flag_rs::Error::Validation("use: mage batch <prompts file>".into()));
                     };
                     let common = common(ctx)?;
                     let mut run_args = Vec::new();
@@ -553,21 +553,21 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 })
                 .build(),
             CommandBuilder::new("import")
-                .short("Import a session into this project: `crack import <file>` (crack JSON, a Claude Code or Codex log), or `crack import claude-code|codex` for this project's newest")
+                .short("Import a session into this project: `mage import <file>` (mage JSON, a Claude Code or Codex log), or `mage import claude-code|codex` for this project's newest")
                 .run(move |ctx| {
                     set(&import_mode, Mode::Import { common: common(ctx)?, args: ctx.args().to_vec() });
                     Ok(())
                 })
                 .build(),
             CommandBuilder::new("move")
-                .short("Move a session to another project: `crack move <id|last> <dir>`")
+                .short("Move a session to another project: `mage move <id|last> <dir>`")
                 .run(move |ctx| {
                     set(&move_mode, Mode::Move { common: common(ctx)?, args: ctx.args().to_vec() });
                     Ok(())
                 })
                 .build(),
             CommandBuilder::new("plugin")
-                .short("Claude Code plugins: `crack plugin marketplace add <repo>`, `install <name>`, `list`")
+                .short("Claude Code plugins: `mage plugin marketplace add <repo>`, `install <name>`, `list`")
                 .run(move |ctx| {
                     set(
                         &plugin_mode,
@@ -579,7 +579,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 })
                 .build(),
             CommandBuilder::new("extensions")
-                .short("Popular skill packs and MCP servers: `crack extensions install|update|remove <id>`")
+                .short("Popular skill packs and MCP servers: `mage extensions install|update|remove <id>`")
                 .run(move |ctx| {
                     set(
                         &extensions_mode,
@@ -599,7 +599,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 })
                 .build(),
             CommandBuilder::new("usage")
-                .short("Show tokens and cost by model and day (`crack usage 7`, `crack usage all`)")
+                .short("Show tokens and cost by model and day (`mage usage 7`, `mage usage all`)")
                 .run(move |ctx| {
                     let mut days = 30;
                     let mut all = false;
@@ -625,14 +625,14 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 })
                 .build(),
             CommandBuilder::new("hooks")
-                .short("List the configured hooks; `crack hooks trust` allows this project's")
+                .short("List the configured hooks; `mage hooks trust` allows this project's")
                 .run(move |ctx| {
                     let trust = match ctx.args().first().map(String::as_str) {
                         None => false,
                         Some("trust") => true,
                         Some(other) => {
                             return Err(flag_rs::Error::Validation(format!(
-                                "unknown hooks command '{other}' (try `crack hooks trust`)"
+                                "unknown hooks command '{other}' (try `mage hooks trust`)"
                             )));
                         }
                     };
@@ -647,7 +647,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 })
                 .build(),
             CommandBuilder::new("schedule")
-                .short("Scheduled prompts (run while crack is open): `crack schedule add \"daily at 09:00\" \"<prompt>\"`, `list`, `remove <id>`, `run <id>`")
+                .short("Scheduled prompts (run while mage is open): `mage schedule add \"daily at 09:00\" \"<prompt>\"`, `list`, `remove <id>`, `run <id>`")
                 .run(move |ctx| {
                     set(
                         &schedule_mode,
@@ -661,7 +661,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 .build(),
             #[cfg(feature = "web-ui")]
             CommandBuilder::new("serve")
-                .short("Open crack in a browser: serves the web UI for this project and prints its link")
+                .short("Open mage in a browser: serves the web UI for this project and prints its link")
                 .flag(Flag::string("host").usage("Address to listen on (default 127.0.0.1; others need --tls-cert and --tls-key)"))
                 .flag(Flag::string("port").usage("Port (default 7420)"))
                 .flag(Flag::string("tls-cert").usage("PEM certificate, for HTTPS"))
@@ -690,7 +690,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 .build(),
             #[cfg(feature = "kanban")]
             CommandBuilder::new("kanban")
-                .short("Autokan, the kanban: `crack kanban serve` shares the boards (web and crack clients), `reset-breakglass`, `healthcheck`")
+                .short("Autokan, the kanban: `mage kanban serve` shares the boards (web and mage clients), `reset-breakglass`, `healthcheck`")
                 .flags(vec![
                     Flag::string("bind").usage("Address to listen on (default 127.0.0.1:3000, or AUTOKAN_BIND)"),
                     Flag::string("public-url").usage("The address people use (default http://localhost:3000, or AUTOKAN_PUBLIC_URL)"),
@@ -721,7 +721,7 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 .build(),
             CommandBuilder::new("completion")
                 .short("Print a shell completion script (bash, zsh, fish)")
-                .example("source <(crack completion bash)")
+                .example("source <(mage completion bash)")
                 .run(move |ctx| {
                     let shell = match ctx.args().first().map(String::as_str) {
                         Some("bash") => Shell::Bash,
@@ -758,13 +758,13 @@ fn load_workspace(common: &Common) -> anyhow::Result<(Workspace, Selection)> {
 }
 
 fn main() {
-    // The sandbox helper (crack runs itself to lock a command down) skips everything else.
+    // The sandbox helper (mage runs itself to lock a command down) skips everything else.
     let raw: Vec<String> = std::env::args().collect();
     if raw.get(1).map(String::as_str) == Some(sandbox::HELPER) {
         sandbox::run_helper(&raw[2..]);
     }
     if matches!(raw.get(1).map(String::as_str), Some("--version" | "-V")) {
-        println!("crack {}", env!("CARGO_PKG_VERSION"));
+        println!("mage {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     // `--profile <name>` is settled first: it picks the config and data directory that
@@ -780,7 +780,7 @@ fn main() {
         if let Some(name) = name {
             // SAFETY: nothing else runs yet; this is the first thing main does after
             // the sandbox helper check.
-            unsafe { std::env::set_var("CRACK_PROFILE", name) };
+            unsafe { std::env::set_var("MAGE_PROFILE", name) };
         }
     }
     // Egress control comes next, while this is still the only thread: it may set the
@@ -792,7 +792,7 @@ fn main() {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     // Run as the built-in ripgrep when called as `rg` (the link shell commands see)
-    // or as `crack rg ...`.
+    // or as `mage rg ...`.
     let invoked_as = raw
         .first()
         .and_then(|a| Path::new(a).file_name())
@@ -830,12 +830,12 @@ fn main() {
         _ => None,
     };
     let guard = logging::init(stderr_log.as_deref());
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "crack starting");
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "mage starting");
     if matches!(mode, Mode::Gui { .. } | Mode::Run { .. }) {
         crate::recovery::reap_orphans();
     }
     let result = dispatch(mode, &cli);
-    // Background shell commands end with crack (headless runs and the window alike).
+    // Background shell commands end with mage (headless runs and the window alike).
     background::kill_all();
     delegate::stop_all();
     // Exiting skips destructors: flush the log first.
@@ -857,10 +857,10 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
         }
         Mode::Gui { common, prompt } => {
             // Ctrl+C in the terminal that launched the window shouldn't close it (quit from the
-            // window). A handler, not SIG_IGN, so commands crack runs still get Ctrl+C normally.
+            // window). A handler, not SIG_IGN, so commands mage runs still get Ctrl+C normally.
             crate::runtime::spawn(async {
                 while tokio::signal::ctrl_c().await.is_ok() {
-                    eprintln!("crack: Ctrl+C ignored; quit from the window (ctrl-x q)");
+                    eprintln!("mage: Ctrl+C ignored; quit from the window (ctrl-x q)");
                 }
             });
             let (workspace, mut selection) = load_workspace(&common)?;
@@ -975,7 +975,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             let (workspace, _) = load_workspace(&common)?;
             if workspace.skills.is_empty() {
                 println!(
-                    "No skills found. Add folders with a SKILL.md under .crack/skills, .claude/skills or ~/.config/crack/skills."
+                    "No skills found. Add folders with a SKILL.md under .mage/skills, .claude/skills or ~/.config/mage/skills."
                 );
             }
             for skill in workspace.skills.iter() {
@@ -1014,13 +1014,13 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                     return Ok(0);
                 }
                 (Some(other), _) => anyhow::bail!(
-                    "unknown: crack mcp {other} (try `crack mcp`, `crack mcp login <server>` or `crack mcp logout <server>`)"
+                    "unknown: mage mcp {other} (try `mage mcp`, `mage mcp login <server>` or `mage mcp logout <server>`)"
                 ),
                 (None, _) => {}
             }
             if workspace.mcp.is_empty() {
                 println!(
-                    "No MCP servers configured. Add [mcp.<name>] to ~/.config/crack/config.toml or a .mcp.json to the project."
+                    "No MCP servers configured. Add [mcp.<name>] to ~/.config/mage/config.toml or a .mcp.json to the project."
                 );
                 return Ok(0);
             }
@@ -1035,7 +1035,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                     ),
                     mcp::Status::NeedsAuth => {
                         failed = true;
-                        format!("needs sign-in: crack mcp login {}", server.name)
+                        format!("needs sign-in: mage mcp login {}", server.name)
                     }
                     mcp::Status::Failed(why) => {
                         failed = true;
@@ -1158,7 +1158,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                 }
                 (Some(action @ ("install" | "update" | "remove")), Some(id)) => {
                     let Some(entry) = catalog::find(id) else {
-                        eprintln!("No extension '{id}'; `crack extensions` lists them.");
+                        eprintln!("No extension '{id}'; `mage extensions` lists them.");
                         return Ok(1);
                     };
                     if action != "remove" && matches!(entry.source, catalog::Source::Plugin { .. })
@@ -1193,7 +1193,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                     }
                 }
                 _ => {
-                    eprintln!("Usage: crack extensions [install|update|remove <id>]");
+                    eprintln!("Usage: mage extensions [install|update|remove <id>]");
                     Ok(2)
                 }
             }
@@ -1202,7 +1202,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             let (workspace, _) = load_workspace(&common)?;
             let config = &workspace.config.hooks;
             if config.values().all(Vec::is_empty) {
-                println!("No hooks configured. Add them as [[hooks.EVENT]] in crack's config.");
+                println!("No hooks configured. Add them as [[hooks.EVENT]] in mage's config.");
                 return Ok(0);
             }
             if trust {
@@ -1233,7 +1233,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             }
             if !hooks.untrusted().is_empty() {
                 println!(
-                    "\nThis project's hooks won't run until you trust them: crack hooks trust"
+                    "\nThis project's hooks won't run until you trust them: mage hooks trust"
                 );
             }
             Ok(0)
@@ -1251,7 +1251,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                     let jobs = schedule::load();
                     if jobs.is_empty() {
                         println!(
-                            "No scheduled jobs. Add one: crack schedule add \"daily at 09:00\" \"<prompt>\""
+                            "No scheduled jobs. Add one: mage schedule add \"daily at 09:00\" \"<prompt>\""
                         );
                     }
                     for job in jobs {
@@ -1262,7 +1262,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                     let model = common.model.clone();
                     let job = schedule::add(when, &prompt.join(" "), root, model, false)?;
                     println!("Scheduled {}", schedule::describe(&job));
-                    println!("Jobs run while crack is open.");
+                    println!("Jobs run while mage is open.");
                 }
                 ["remove", id] => {
                     if !schedule::remove(id) {
@@ -1281,7 +1281,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                     return Ok(status.code().unwrap_or(1));
                 }
                 _ => anyhow::bail!(
-                    "use: crack schedule add \"<when>\" \"<prompt>\" | list | remove <id> | run <id>"
+                    "use: mage schedule add \"<when>\" \"<prompt>\" | list | remove <id> | run <id>"
                 ),
             }
             Ok(0)
@@ -1310,7 +1310,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             let (workspace, _) = load_workspace(&common)?;
             let root = context::project_root(&workspace.cwd);
             let [source] = args.as_slice() else {
-                anyhow::bail!("use: crack import <file> | claude-code | codex");
+                anyhow::bail!("use: mage import <file> | claude-code | codex");
             };
             let path = transfer::resolve_source(source, &root)?;
             let text = std::fs::read_to_string(&path)
@@ -1319,7 +1319,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             session.save()?;
             store::get().flush();
             println!(
-                "Imported {} as {} ({}); resume it with crack -s {}",
+                "Imported {} as {} ({}); resume it with mage -s {}",
                 path.display(),
                 session.id,
                 session.title,
@@ -1330,7 +1330,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
         Mode::Move { common, args } => {
             let (workspace, _) = load_workspace(&common)?;
             let [id, dir] = args.as_slice() else {
-                anyhow::bail!("use: crack move <id|last> <dir>");
+                anyhow::bail!("use: mage move <id|last> <dir>");
             };
             let id = if id == "last" {
                 session::Session::list(&context::project_root(&workspace.cwd))
@@ -1376,7 +1376,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             runtime::block_on(async move {
                 let server = web::start(options).await?;
                 println!(
-                    "crack's web UI for {}:\n{}",
+                    "mage's web UI for {}:\n{}",
                     workspace.cwd.display(),
                     server.url
                 );
@@ -1422,7 +1422,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                     });
                 }
                 Some(other) => anyhow::bail!(
-                    "crack kanban {other}: use serve, reset-breakglass or healthcheck"
+                    "mage kanban {other}: use serve, reset-breakglass or healthcheck"
                 ),
             }
             Ok(0)
@@ -1444,7 +1444,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
     }
 }
 
-/// `crack plugin ...`. Returns the exit code.
+/// `mage plugin ...`. Returns the exit code.
 fn plugin_command(args: &[String]) -> i32 {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let yes = args.contains(&"--yes") || args.contains(&"-y");
@@ -1516,7 +1516,7 @@ fn plugin_command(args: &[String]) -> i32 {
             let mut message = plugins::commit_install(pending, approved)?;
             if runs_code && !approved {
                 message.push_str(&format!(
-                    " Its hooks and MCP servers stay off until you run `crack plugin trust {key}`."
+                    " Its hooks and MCP servers stay off until you run `mage plugin trust {key}`."
                 ));
             }
             Ok(message)
@@ -1533,7 +1533,7 @@ fn plugin_command(args: &[String]) -> i32 {
             }
         }),
         _ => Err(anyhow::anyhow!(
-            "usage: crack plugin [list | marketplace add|update|remove <source> | install|update|remove|enable|disable|trust <name>[@marketplace] | config <name> [key=value ...]] [--yes]"
+            "usage: mage plugin [list | marketplace add|update|remove <source> | install|update|remove|enable|disable|trust <name>[@marketplace] | config <name> [key=value ...]] [--yes]"
         )),
     };
     match result {

@@ -8,7 +8,7 @@
 //!
 //! Output goes to a log file in the data folder. Each command runs in its own process
 //! group, recorded for crash cleanup like foreground commands, and is stopped when its
-//! session's tab closes, when a headless run ends and when crack exits.
+//! session's tab closes, when a headless run ends and when mage exits.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -68,7 +68,7 @@ pub fn start(
         .stdin(std::process::Stdio::null())
         .stdout(file)
         .stderr(err)
-        .env("CRACK", "1")
+        .env("MAGE", "1")
         .env("PATH", path_env)
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat");
@@ -284,7 +284,7 @@ pub fn kill_session(session: &str) {
     }
 }
 
-/// Stops every background shell (crack is exiting). Immediate SIGKILL: there's no
+/// Stops every background shell (mage is exiting). Immediate SIGKILL: there's no
 /// later moment to wait for.
 pub fn kill_all() {
     for shell in shells().values_mut() {

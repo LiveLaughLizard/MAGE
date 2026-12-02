@@ -29,7 +29,7 @@ pub struct State {
     /// Chosen in Settings: serve the web UI while the window is open.
     #[serde(default)]
     pub web_ui: Option<bool>,
-    /// Chosen in Settings: the left bar that switches between crack and the kanban.
+    /// Chosen in Settings: the left bar that switches between mage and the kanban.
     #[serde(default)]
     pub kanban: Option<bool>,
     /// Chosen in Settings: read every answer aloud.

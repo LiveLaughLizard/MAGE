@@ -1,4 +1,4 @@
-//! Egress control: where crack's traffic, and its shell commands', may go.
+//! Egress control: where mage's traffic, and its shell commands', may go.
 //!
 //! In the user's own config (never a project's, which could loosen it):
 //!
@@ -8,9 +8,9 @@
 //! allow = ["api.anthropic.com", "*.github.com"] # and only to these hosts
 //! ```
 //!
-//! With `allow`, crack runs a small filtering proxy on localhost that lets through only
+//! With `allow`, mage runs a small filtering proxy on localhost that lets through only
 //! the hosts listed (passing them on to `proxy` when there is one) and refuses the rest.
-//! Crack's own requests go through it, and so do commands it runs, MCP servers and git,
+//! MAGE's own requests go through it, and so do commands it runs, MCP servers and git,
 //! by way of `HTTPS_PROXY`/`HTTP_PROXY`, which are set before anything starts. Programs
 //! that ignore those variables aren't held back by them; keep the sandbox's network off
 //! for those. Local addresses never go through a proxy.
@@ -25,7 +25,7 @@ pub struct Settings {
     pub allow: Vec<String>,
 }
 
-/// The proxy crack's own requests use, once settled.
+/// The proxy mage's own requests use, once settled.
 static PROXY: OnceLock<Option<String>> = OnceLock::new();
 
 const LOCAL: &str = "localhost,127.0.0.1,::1";
@@ -39,7 +39,7 @@ pub fn init() {
         match start_filter(settings.clone()) {
             Ok(port) => Some(format!("http://127.0.0.1:{port}")),
             Err(error) => {
-                // Without its filter crack mustn't run unfiltered: everything is refused.
+                // Without its filter mage mustn't run unfiltered: everything is refused.
                 eprintln!(
                     "error: couldn't start the [network] allow filter ({error}); network access is off"
                 );
@@ -136,7 +136,7 @@ fn start_filter(settings: Settings) -> std::io::Result<u16> {
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
     std::thread::Builder::new()
-        .name("crack-egress".into())
+        .name("mage-egress".into())
         .spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -193,10 +193,10 @@ async fn relay(mut client: tokio::net::TcpStream, settings: &Settings) -> anyhow
         )
     };
     if !allowed(&host, &settings.allow) {
-        eprintln!("crack: blocked a connection to {host} (not in [network] allow)");
+        eprintln!("mage: blocked a connection to {host} (not in [network] allow)");
         tracing::warn!(host, "egress filter refused a host");
         client
-            .write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\nThis host isn't in crack's [network] allow list.\n")
+            .write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\nThis host isn't in mage's [network] allow list.\n")
             .await?;
         return Ok(());
     }

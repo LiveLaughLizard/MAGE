@@ -497,7 +497,7 @@ impl KanbanView {
         }
         if access.manage {
             page = page.child(heading("Agent")).child(div().text_color(theme::muted()).child(
-                "The model the board agent (on the web) uses for this project. In crack, Send To Agent runs crack's own model.",
+                "The model the board agent (on the web) uses for this project. In mage, Send To Agent runs mage's own model.",
             ));
             let mut targets = div().flex().flex_row().flex_wrap().gap(px(6.));
             for (n, (target, label)) in self.agent_targets().into_iter().enumerate() {

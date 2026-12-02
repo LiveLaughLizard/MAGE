@@ -99,7 +99,7 @@ fn have(program: &str) -> bool {
 /// The whole screen as image bytes.
 fn capture(backend: &str) -> anyhow::Result<Vec<u8>> {
     let file = std::env::temp_dir().join(format!(
-        "crack-screen-{}.png",
+        "mage-screen-{}.png",
         uuid::Uuid::new_v4().simple()
     ));
     let path = file.display().to_string();
@@ -616,7 +616,7 @@ mod tests {
     }
 
     /// The real thing on an X server of its own (never the user's desktop):
-    /// `CRACK_DESKTOP_TEST=<file the xterm writes> DISPLAY=:97 cargo test desktop_control -- --ignored`
+    /// `MAGE_DESKTOP_TEST=<file the xterm writes> DISPLAY=:97 cargo test desktop_control -- --ignored`
     /// with Xvfb :97 running an xterm at the top left that runs `cat > <file>`.
     #[test]
     #[ignore]
@@ -626,7 +626,7 @@ mod tests {
             Ok(":97"),
             "only on the test display"
         );
-        let out = std::env::var("CRACK_DESKTOP_TEST").expect("CRACK_DESKTOP_TEST");
+        let out = std::env::var("MAGE_DESKTOP_TEST").expect("MAGE_DESKTOP_TEST");
         let settings = Settings {
             enabled: true,
             backend: Some("x11".into()),
@@ -637,13 +637,13 @@ mod tests {
         tool(&settings, &json!({"action": "click", "x": 100, "y": 60})).unwrap();
         tool(
             &settings,
-            &json!({"action": "type", "text": "hello from crack"}),
+            &json!({"action": "type", "text": "hello from mage"}),
         )
         .unwrap();
         tool(&settings, &json!({"action": "key", "keys": "Return"})).unwrap();
         tool(&settings, &json!({"action": "key", "keys": "ctrl+d"})).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(500));
-        assert_eq!(std::fs::read_to_string(out).unwrap(), "hello from crack\n");
+        assert_eq!(std::fs::read_to_string(out).unwrap(), "hello from mage\n");
     }
 
     #[test]

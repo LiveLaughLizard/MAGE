@@ -117,7 +117,7 @@ impl ShellConfig {
                     argv.extend(
                         [
                             "run", "--rm", "-i", "--init", "-v", &mount, "-w", &workdir, "-e",
-                            "CRACK=1",
+                            "MAGE=1",
                         ]
                         .map(str::to_owned),
                     );

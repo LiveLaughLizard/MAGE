@@ -2,7 +2,7 @@
 //! instruction files (AGENTS.md).
 //!
 //! Instruction files, in order:
-//! 1. global: `~/.config/crack/AGENTS.md`, or `~/.claude/CLAUDE.md` when it is absent;
+//! 1. global: `~/.config/mage/AGENTS.md`, or `~/.claude/CLAUDE.md` when it is absent;
 //! 2. project: from the project root (the nearest `.git` above the working directory,
 //!    or the working directory itself) down to the working directory, `AGENTS.md` in
 //!    each directory, or `CLAUDE.md` where a directory has no AGENTS.md;
@@ -14,7 +14,7 @@ use crate::tools::Agent;
 use std::path::{Path, PathBuf};
 
 const BASE_PROMPT: &str = "\
-You are crack, an interactive coding agent. You work in the user's project directory \
+You are MAGE, an interactive coding agent. You work in the user's project directory \
 and help with software engineering: fixing bugs, adding features, refactoring, explaining \
 code, running builds and tests.
 
@@ -250,7 +250,7 @@ fn family_prompts(model: &str, agent: Agent) -> Vec<&'static str> {
     out
 }
 
-/// How crack gets better at a project over time.
+/// How mage gets better at a project over time.
 const LEARNING_PROMPT: &str = "\n# Learning\n\
 You keep what you learn for later sessions. Facts (the user's preferences and corrections, how the \
 project works, decisions, gotchas) go in memories with `remember`. Procedures go in skills: when you \

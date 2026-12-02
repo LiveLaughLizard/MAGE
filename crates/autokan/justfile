@@ -1,9 +1,9 @@
-# Autokan's recipes, as `just kanban <recipe>` from crack's root (they run in this folder).
-# Run inside crack's `nix-shell`.
+# Autokan's recipes, as `just kanban <recipe>` from mage's root (they run in this folder).
+# Run inside mage's `nix-shell`.
 
 set dotenv-load := true
 
-image := "crack-kanban:dev"
+image := "mage-kanban:dev"
 pg_url := "postgres://postgres:autokan@localhost:55432/autokan"
 mysql_url := "mysql://root:autokan@localhost:53306/autokan"
 mssql_url := "mssql://sa:Autokan-Dev-1@localhost:51433/autokan?encrypt=true&trust_cert=true"
@@ -15,21 +15,21 @@ default:
 
 # ---- run ------------------------------------------------------------------------------------
 
-# Serve the kanban on http://localhost:3000 (extra arguments go to `crack kanban serve`)
+# Serve the kanban on http://localhost:3000 (extra arguments go to `mage kanban serve`)
 run *args:
-    cargo run -p crack -- kanban serve {{ args }}
+    cargo run -p mage -- kanban serve {{ args }}
 
 # The same with verbose logging (requests, SQL errors with context) and backtraces
 debug *args:
-    RUST_LOG="autokan=debug,tower_http=debug" RUST_BACKTRACE=1 cargo run -p crack -- kanban serve {{ args }}
+    RUST_LOG="autokan=debug,tower_http=debug" RUST_BACKTRACE=1 cargo run -p mage -- kanban serve {{ args }}
 
 # Against a throwaway data directory (break glass password `breakglass-dev`)
 run-scratch:
-    AUTOKAN_DATA_DIR="$(mktemp -d)" AUTOKAN_BREAKGLASS_PASSWORD=breakglass-dev cargo run -p crack -- kanban serve
+    AUTOKAN_DATA_DIR="$(mktemp -d)" AUTOKAN_BREAKGLASS_PASSWORD=breakglass-dev cargo run -p mage -- kanban serve
 
 # Print a new break glass password (signs the account out everywhere)
 reset-breakglass:
-    cargo run -p crack -- kanban reset-breakglass
+    cargo run -p mage -- kanban reset-breakglass
 
 # Type-check autokan with and without SAML, lint it, and lint the Helm chart
 verify:
@@ -89,15 +89,15 @@ db-stop:
 
 # Run against the database started by `just db-postgres`
 run-postgres:
-    AUTOKAN_DATABASE_URL="{{ pg_url }}" cargo run -p crack -- kanban serve
+    AUTOKAN_DATABASE_URL="{{ pg_url }}" cargo run -p mage -- kanban serve
 
 # Run against the database started by `just db-mysql`
 run-mysql:
-    AUTOKAN_DATABASE_URL="{{ mysql_url }}" cargo run -p crack -- kanban serve
+    AUTOKAN_DATABASE_URL="{{ mysql_url }}" cargo run -p mage -- kanban serve
 
 # Run against the database started by `just db-mssql`
 run-mssql:
-    AUTOKAN_DATABASE_URL="{{ mssql_url }}" cargo run -p crack -- kanban serve
+    AUTOKAN_DATABASE_URL="{{ mssql_url }}" cargo run -p mage -- kanban serve
 
 # ---- containers and Kubernetes --------------------------------------------------------------
 

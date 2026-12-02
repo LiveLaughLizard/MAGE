@@ -467,7 +467,7 @@ fn is_secret(path: &Path) -> bool {
         || name == ".netrc"
         || name == ".npmrc"
         || name == ".pypirc"
-        || text.ends_with("crack/credentials.toml")
+        || text.ends_with("mage/credentials.toml")
         || secret_dirs.iter().any(|d| path.starts_with(home.join(d)))
 }
 
@@ -939,7 +939,7 @@ pub struct Sandbox {
 
 static SANDBOX_OVERRIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-/// `crack run --sandbox on|off`: wins over the saved toggle and config (not over a
+/// `mage run --sandbox on|off`: wins over the saved toggle and config (not over a
 /// forced build).
 pub fn override_sandbox(on: bool) {
     let _ = SANDBOX_OVERRIDE.set(on);
@@ -1038,7 +1038,7 @@ pub fn hidden_paths() -> Vec<PathBuf> {
         ".docker",
         ".config/gcloud",
         ".password-store",
-        ".config/crack",
+        ".config/mage",
     ]
     .iter()
     .map(|p| home.join(p))
@@ -1154,7 +1154,7 @@ mod tests {
     use serde_json::json;
 
     fn policy(config: PermissionsConfig) -> Policy {
-        let root = std::env::temp_dir().join("crack-policy-project");
+        let root = std::env::temp_dir().join("mage-policy-project");
         std::fs::create_dir_all(root.join(".git")).unwrap();
         Policy::new(&config, &root, Mode::Normal, false)
     }

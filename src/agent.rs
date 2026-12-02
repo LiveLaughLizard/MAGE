@@ -281,7 +281,7 @@ pub(crate) fn turn_specs(
     } else {
         specs.retain(|s| s.name != "apply_patch");
     }
-    // Claude searches with Anthropic's own tool instead of crack's.
+    // Claude searches with Anthropic's own tool instead of mage's.
     if config.server_web_search && config.endpoint.is_first_party_claude() {
         specs.retain(|s| s.name != "websearch");
     }
@@ -878,7 +878,7 @@ pub(crate) async fn turn_loop(
                 .await;
             notify(events, &pre.notices);
             if let Some(updated) = &pre.updated_input {
-                input = crate::hooks::crack_input(updated);
+                input = crate::hooks::mage_input(updated);
             }
             let (blocked, outcome) = match pre.block {
                 Some(reason) => {
@@ -1116,7 +1116,7 @@ pub(crate) async fn turn_loop(
                     .await
             };
             notify(events, &post.notices);
-            // A hook may rewrite an MCP tool's output (third-party data); crack's own tools'
+            // A hook may rewrite an MCP tool's output (third-party data); mage's own tools'
             // output stays as it is.
             if let Some(replacement) = post.updated_output.clone()
                 && name.starts_with("mcp__")
@@ -1127,13 +1127,13 @@ pub(crate) async fn turn_loop(
             for note in post.block.iter().chain(&post.context) {
                 output.content.push_str(&format!("\n\n[hook] {note}"));
             }
-            // A call crack had to fix, and a call going round in circles.
+            // A call mage had to fix, and a call going round in circles.
             if let Some(note) = repair_notes.get(&id) {
-                output.content.push_str(&format!("\n\n[crack] {note}"));
+                output.content.push_str(&format!("\n\n[mage] {note}"));
             }
             if (LOOP_WARN..LOOP_REFUSE).contains(&repeats) {
                 output.content.push_str(&format!(
-                    "\n\n[crack] You've now made this exact call {repeats} times {}. If it \
+                    "\n\n[mage] You've now made this exact call {repeats} times {}. If it \
                      isn't getting you anywhere, change approach instead of repeating it.",
                     if in_a_row { "in a row" } else { "this turn" }
                 ));
@@ -1226,7 +1226,7 @@ async fn permit(
                 Some(crate::hooks::Permission::Allow) => {
                     return Ok(request
                         .updated_input
-                        .map(|changed| (name.to_owned(), crate::hooks::crack_input(&changed))));
+                        .map(|changed| (name.to_owned(), crate::hooks::mage_input(&changed))));
                 }
                 Some(crate::hooks::Permission::Deny) => {
                     let why = request.block.unwrap_or_else(|| "a hook denied it".into());
@@ -1244,7 +1244,7 @@ async fn permit(
                 return Err(refuse(format!(
                     "This needs a person's approval ({reason}), and this headless run can't ask. \
                      Work without it, or tell the user which permission rule to add \
-                     (`[permissions] allow` in crack's config) or which --permission-mode to use."
+                     (`[permissions] allow` in mage's config) or which --permission-mode to use."
                 )));
             };
             // Review mode: a patch is shown file by file, hunk by hunk, like edits.
@@ -1255,7 +1255,7 @@ async fn permit(
                 crate::policy::suggest_rule(name, input, &config.policy.root, &config.policy.cwd);
             // Notification hooks run alongside, without holding up the question.
             let hooks = config.hooks.clone();
-            let message = format!("crack needs your permission: {}", tools::title(name, input));
+            let message = format!("mage needs your permission: {}", tools::title(name, input));
             tokio::spawn(async move {
                 hooks
                     .run("Notification", None, json!({"message": message}))
@@ -2402,7 +2402,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_patch_accepted_in_part_writes_only_the_kept_hunks() {
-        let dir = std::env::temp_dir().join(format!("crack-review-patch-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-review-patch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let old: String = (1..=20).map(|i| format!("line {i}\n")).collect();
         std::fs::write(dir.join("a.txt"), &old).unwrap();

@@ -1,6 +1,6 @@
-# Working on crack
+# Working on MAGE
 
-crack is a desktop coding agent written in Rust with GPUI. One crate: the agent loop
+MAGE is a desktop coding agent written in Rust with GPUI. One crate: the agent loop
 (`src/agent.rs`), providers (`src/providers/`), tools (`src/tools.rs` and the modules
 it calls), and the window (`src/ui/`).
 
@@ -15,7 +15,7 @@ Run everything inside the dev shell (`nix-shell`, or `nix develop`).
 - `just dev`: run the window from a debug build.
 
 `just check` finishes with a build without default features, so rebuild
-(`cargo build`) before running `target/debug/crack` with a cloud provider.
+(`cargo build`) before running `target/debug/mage` with a cloud provider.
 
 ## Testing
 

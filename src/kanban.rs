@@ -1,13 +1,13 @@
-//! Crack's side of autokan (crates/autokan): where its data lives, and the client the
+//! MAGE's side of autokan (crates/autokan): where its data lives, and the client the
 //! window's kanban views use. The client speaks autokan's JSON API either to a shared
 //! server (`kanban_server` in the config, signed in with a token) or, by default, to
-//! this machine's own boards: autokan running inside crack, signed in as the break
+//! this machine's own boards: autokan running inside mage, signed in as the break
 //! glass account, with requests handed to its router in process.
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-/// Autokan's settings: its `AUTOKAN_*` variables, with the data in crack's data
+/// Autokan's settings: its `AUTOKAN_*` variables, with the data in mage's data
 /// directory (`kanban/`) unless `AUTOKAN_DATA_DIR` says otherwise.
 pub fn config() -> autokan::Config {
     let mut cfg = autokan::Config::from_env();
@@ -149,7 +149,7 @@ impl Client {
         filename: &str,
         bytes: Vec<u8>,
     ) -> anyhow::Result<String> {
-        let boundary = format!("crack-{}", uuid::Uuid::new_v4().simple());
+        let boundary = format!("mage-{}", uuid::Uuid::new_v4().simple());
         let name = filename.replace(['"', '\r', '\n'], "_");
         let mut body = format!(
             "--{boundary}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"{name}\"\r\ncontent-type: application/octet-stream\r\n\r\n"
@@ -289,7 +289,7 @@ pub async fn sign_in_browser(server: &str, open: impl FnOnce(String)) -> anyhow:
             let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
             let answer = |text: &str| {
                 format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\nconnection: close\r\n\r\n<!doctype html><title>crack</title><p style=\"font-family:sans-serif\">{text}</p>"
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\nconnection: close\r\n\r\n<!doctype html><title>mage</title><p style=\"font-family:sans-serif\">{text}</p>"
                 )
             };
             if url.path() == "/callback"
@@ -297,12 +297,12 @@ pub async fn sign_in_browser(server: &str, open: impl FnOnce(String)) -> anyhow:
                 && let Some(token) = query.get("token").filter(|t| !t.is_empty())
             {
                 socket
-                    .write_all(answer("crack is signed in. You can close this tab.").as_bytes())
+                    .write_all(answer("mage is signed in. You can close this tab.").as_bytes())
                     .await?;
                 return anyhow::Ok(token.clone());
             }
             socket
-                .write_all(answer("This isn't the sign-in crack is waiting for.").as_bytes())
+                .write_all(answer("This isn't the sign-in mage is waiting for.").as_bytes())
                 .await?;
         }
     };
@@ -318,7 +318,7 @@ pub async fn sign_in_browser(server: &str, open: impl FnOnce(String)) -> anyhow:
 pub fn spec() -> crate::providers::ToolSpec {
     crate::providers::ToolSpec {
         name: "kanban".into(),
-        description: "The kanban boards in crack's window (autokan), shared with the user. `boards` lists them; \
+        description: "The kanban boards in mage's window (autokan), shared with the user. `boards` lists them; \
             `list` shows a board's columns and cards; `read` shows a card in full with its comments; `add` puts a \
             new card in a column; `move` a card to another column when its work starts or is done; `comment` on a \
             card with progress or questions; `update` its title or description."
@@ -562,7 +562,7 @@ mod tests {
     /// A client for fresh boards in a temporary directory, signed in as break glass.
     async fn fresh() -> (Client, std::path::PathBuf) {
         let dir =
-            std::env::temp_dir().join(format!("crack-kanban-{}", uuid::Uuid::new_v4().simple()));
+            std::env::temp_dir().join(format!("mage-kanban-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut cfg = autokan::Config::from_env();
         cfg.data_dir = dir.clone();
@@ -648,7 +648,7 @@ mod tests {
             .send(
                 "POST",
                 &format!("/api/v1/teams/{}/projects", team["id"]),
-                json!({"name": "Crack"}),
+                json!({"name": "MAGE"}),
             )
             .await
             .unwrap();
@@ -665,7 +665,7 @@ mod tests {
         let boards = run(&client, &json!({"action": "boards"})).await.unwrap();
         assert_eq!(
             boards,
-            format!("board {board}: Platform / Crack / Release (0 cards)")
+            format!("board {board}: Platform / MAGE / Release (0 cards)")
         );
 
         let added = run(&client, &json!({"action": "add", "board": board, "column": "todo", "title": "Fix the login test", "description": "Flaky on CI."}))

@@ -1,4 +1,4 @@
-//! An outside memory service alongside crack's own memory: mem0, Zep or Honcho. Crack's
+//! An outside memory service alongside mage's own memory: mem0, Zep or Honcho. MAGE's
 //! memory stays the record (the Memory panel, review, pins); a service gets a copy of
 //! what `remember` saves, and what it finds for a prompt joins the reminder and
 //! `recall`, marked as coming from it. From the user's own config only, since a
@@ -10,7 +10,7 @@
 //! api_key = "op://Private/mem0/key"   # a key, or a password-manager reference
 //! api_key_env = "MEM0_API_KEY"        # or the variable holding it
 //! user = "me"                 # whose memory (mem0 user, Honcho peer; Zep: made once)
-//! workspace = "crack"         # honcho: the workspace
+//! workspace = "mage"         # honcho: the workspace
 //! base_url = "https://..."    # a self-hosted server (default: the service's own)
 //! ```
 //!
@@ -107,12 +107,12 @@ mod online {
                     .user
                     .clone()
                     .filter(|u| !u.trim().is_empty())
-                    .unwrap_or_else(|| "crack".into()),
+                    .unwrap_or_else(|| "mage".into()),
                 workspace: settings
                     .workspace
                     .clone()
                     .filter(|w| !w.trim().is_empty())
-                    .unwrap_or_else(|| "crack".into()),
+                    .unwrap_or_else(|| "mage".into()),
                 http: crate::workspace::http_client()?,
             }))
         }
@@ -157,10 +157,10 @@ mod online {
             Ok(uuid)
         }
 
-        /// Honcho's peer and the session crack's memories go into, made if missing.
+        /// Honcho's peer and the session mage's memories go into, made if missing.
         async fn honcho_session(&self) -> anyhow::Result<String> {
             let ws = &self.workspace;
-            let session = "crack-memory";
+            let session = "mage-memory";
             self.post("/v3/workspaces", json!({"id": ws})).await?;
             self.post(
                 &format!("/v3/workspaces/{ws}/peers"),
@@ -183,7 +183,7 @@ mod online {
                         json!({
                             "messages": [{"role": "user", "content": text}],
                             "user_id": self.user,
-                            "metadata": {"project": project, "source": "crack"},
+                            "metadata": {"project": project, "source": "mage"},
                             "infer": false,
                         }),
                     )
@@ -196,7 +196,7 @@ mod online {
                         json!({
                             "data": text,
                             "type": "text",
-                            "source_description": "crack memory",
+                            "source_description": "mage memory",
                             "metadata": {"project": project},
                         }),
                     )
@@ -212,7 +212,7 @@ mod online {
                         json!({"messages": [{
                             "content": text,
                             "peer_id": self.user,
-                            "metadata": {"project": project, "source": "crack"},
+                            "metadata": {"project": project, "source": "mage"},
                         }]}),
                     )
                     .await?;
@@ -418,10 +418,10 @@ mod online {
                 paths,
                 [
                     "/v3/workspaces",
-                    "/v3/workspaces/crack/peers",
-                    "/v3/workspaces/crack/sessions",
-                    "/v3/workspaces/crack/sessions/crack-memory/messages",
-                    "/v3/workspaces/crack/peers/me/search",
+                    "/v3/workspaces/mage/peers",
+                    "/v3/workspaces/mage/sessions",
+                    "/v3/workspaces/mage/sessions/mage-memory/messages",
+                    "/v3/workspaces/mage/peers/me/search",
                 ]
             );
             assert_eq!(seen[0].1, "Bearer k");

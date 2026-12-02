@@ -1,4 +1,4 @@
-//! Voice: talking to crack and hearing it answer, and a wake word that starts it
+//! Voice: talking to mage and hearing it answer, and a wake word that starts it
 //! hands-free. Sound goes in and out through ffmpeg and ffplay, like video. Speech
 //! becomes text with OpenAI's transcription (builds with `cloud`, the OpenAI key) or
 //! whisper.cpp's `whisper-cli` on this machine; answers are spoken by OpenAI's speech,
@@ -11,7 +11,7 @@
 //! whisper_model = "~/models/ggml-base.en.bin"
 //! speak = "piper"               # or "openai", "espeak", "say", "off"
 //! voice = "~/voices/en_US-amy-medium.onnx"   # piper model, OpenAI or espeak voice
-//! wake_word = "hey crack"
+//! wake_word = "hey mage"
 //! wake_model = "~/models/ggml-tiny.en.bin"   # small and quick (default: whisper_model)
 //! input = "pulse:default"       # ffmpeg's input format:device (Windows: "dshow:audio=Mic")
 //! language = "en"
@@ -70,7 +70,7 @@ impl Settings {
         self.wake_word
             .clone()
             .filter(|w| !w.trim().is_empty())
-            .unwrap_or_else(|| "hey crack".into())
+            .unwrap_or_else(|| "hey mage".into())
     }
 
     /// ffmpeg's arguments for the microphone.
@@ -94,7 +94,7 @@ impl Settings {
 
 /// Where recordings go while they're used.
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join("crack-voice");
+    let dir = std::env::temp_dir().join("mage-voice");
     let _ = std::fs::create_dir_all(&dir);
     dir.join(format!("{name}-{}.wav", uuid::Uuid::new_v4().simple()))
 }
@@ -304,7 +304,7 @@ fn clean_transcript(text: &str) -> String {
 }
 
 /// Whether `heard` contains the wake word, ignoring case and punctuation, and close
-/// enough: speech recognition often gets a word a letter or two wrong ("crack" heard
+/// enough: speech recognition often gets a word a letter or two wrong ("mage" heard
 /// as "crock" or "crap"), and a false start only means one recording.
 fn has_wake_word(heard: &str, word: &str) -> bool {
     let words = |s: &str| -> Vec<String> {
@@ -701,18 +701,18 @@ mod tests {
 
     #[test]
     fn the_wake_word_is_heard_in_what_whisper_writes() {
-        assert!(has_wake_word("Hey, Crack! What's failing?", "hey crack"));
+        assert!(has_wake_word("Hey, MAGE! What's failing?", "hey mage"));
         assert!(has_wake_word(
-            &clean_transcript("[MUSIC] hey crack (coughs)"),
-            "Hey Crack"
+            &clean_transcript("[MUSIC] hey mage (coughs)"),
+            "Hey MAGE"
         ));
         // Misheard by a letter or two still counts; other words don't.
-        assert!(has_wake_word("Hey, crap, what the hell", "hey crack"));
-        assert!(has_wake_word("Hey Crock what files", "hey crack"));
-        assert!(!has_wake_word("hey there, a track", "hey crack"));
-        assert!(!has_wake_word("hey crackers", "hey crack"));
-        assert!(!has_wake_word("hello world", "hey crack"));
-        assert!(!has_wake_word("[BLANK_AUDIO]", "hey crack"));
+        assert!(has_wake_word("Hey, Madge, what the hell", "hey mage"));
+        assert!(has_wake_word("Hey Made what files", "hey mage"));
+        assert!(!has_wake_word("hey there, a track", "hey mage"));
+        assert!(!has_wake_word("hey magenta", "hey mage"));
+        assert!(!has_wake_word("hello world", "hey mage"));
+        assert!(!has_wake_word("[BLANK_AUDIO]", "hey mage"));
         assert_eq!(clean_transcript(" [BLANK_AUDIO]\n"), "");
     }
 
@@ -732,13 +732,13 @@ mod tests {
     }
 
     /// The real thing on a recording standing in for the microphone:
-    /// `CRACK_VOICE_TEST=<dir with said.wav (someone saying "hey crack" and a request)
+    /// `MAGE_VOICE_TEST=<dir with said.wav (someone saying "hey mage" and a request)
     /// and ggml-tiny.en.bin> cargo test voice -- --ignored` (needs ffmpeg and
     /// whisper-cli).
     #[test]
     #[ignore]
     fn records_hears_the_wake_word_and_transcribes() {
-        let dir = PathBuf::from(std::env::var("CRACK_VOICE_TEST").expect("CRACK_VOICE_TEST"));
+        let dir = PathBuf::from(std::env::var("MAGE_VOICE_TEST").expect("MAGE_VOICE_TEST"));
         let settings = Settings {
             listen: Some("whisper".into()),
             whisper_model: Some(dir.join("ggml-tiny.en.bin").display().to_string()),

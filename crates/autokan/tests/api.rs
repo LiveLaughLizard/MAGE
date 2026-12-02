@@ -1,4 +1,4 @@
-//! The JSON API, driven the way crack's window drives it: requests sent to the router in
+//! The JSON API, driven the way mage's window drives it: requests sent to the router in
 //! process with a bearer token, against a fresh SQLite database.
 
 use axum::body::Body;
@@ -131,7 +131,7 @@ async fn the_break_glass_account_builds_a_board_and_works_its_cards() {
             &root,
             Method::POST,
             &format!("/api/v1/teams/{team}/projects"),
-            json!({"name": "Crack"}),
+            json!({"name": "MAGE"}),
         )
         .await["id"]
         .as_i64()
@@ -170,7 +170,7 @@ async fn the_break_glass_account_builds_a_board_and_works_its_cards() {
             &root,
             Method::POST,
             &format!("/api/v1/columns/{todo}/cards"),
-            json!({"title": "Ship autokan in crack"}),
+            json!({"title": "Ship autokan in mage"}),
         )
         .await["id"]
         .as_i64()
@@ -389,7 +389,7 @@ async fn signing_in_gives_a_token_and_signing_out_ends_it() {
         )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    // A known password, as crack's tests set it.
+    // A known password, as mage's tests set it.
     let (id,): (i64,) = autokan::db::query_as("SELECT id FROM users WHERE kind = 'breakglass'")
         .fetch_one(&s.state.db)
         .await
@@ -486,7 +486,7 @@ async fn admins_see_settings_without_secrets_and_save_them() {
 
     // OIDC that can't be reached is saved but left off, with why.
     let oidc = s
-        .send(&root, Method::PUT, "/api/v1/admin/oidc", json!({"issuer": "http://127.0.0.1:9/", "client_id": "crack", "client_secret": "shh", "enabled": "on"}))
+        .send(&root, Method::PUT, "/api/v1/admin/oidc", json!({"issuer": "http://127.0.0.1:9/", "client_id": "mage", "client_secret": "shh", "enabled": "on"}))
         .await;
     assert_eq!(oidc["ok"], false, "{oidc}");
     let overview = s.get(&root, "/api/v1/admin").await;

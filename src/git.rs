@@ -10,7 +10,7 @@ use crate::tools::{DisplayKind, ToolContext, ToolMeta, ToolOutput};
 
 const MAX_OUTPUT: usize = 30_000;
 
-/// Settings that would let a repository run commands when crack reads it.
+/// Settings that would let a repository run commands when mage reads it.
 const SAFE: &[&str] = &[
     "-c",
     "core.fsmonitor=false",

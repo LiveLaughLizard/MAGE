@@ -1,6 +1,6 @@
 //! Autokan: a self-hosted kanban with single sign-on, group-based RBAC and board
-//! agents. Crack uses it as a library: its boards show natively in crack's window, and
-//! `crack kanban serve` runs this server for browsers and other crack clients.
+//! agents. MAGE uses it as a library: its boards show natively in mage's window, and
+//! `mage kanban serve` runs this server for browsers and other mage clients.
 
 pub mod actions;
 pub mod agent;
@@ -85,7 +85,7 @@ pub async fn open_db(cfg: &Config) -> anyhow::Result<db::Db> {
 }
 
 /// Opens the database (creating the schema and the break glass account when they're
-/// new) and starts the background sync worker: everything the server and crack's
+/// new) and starts the background sync worker: everything the server and mage's
 /// window share.
 pub async fn start(cfg: Config) -> anyhow::Result<AppState> {
     let db = open_db(&cfg).await?;
@@ -109,7 +109,7 @@ pub async fn start(cfg: Config) -> anyhow::Result<AppState> {
     Ok(state)
 }
 
-/// Everything autokan serves: the web pages and the JSON API. Crack's window sends its
+/// Everything autokan serves: the web pages and the JSON API. MAGE's window sends its
 /// requests to this in process for local boards.
 pub fn router(state: AppState) -> axum::Router {
     handlers::router(state.clone()).layer(axum::middleware::from_fn_with_state(

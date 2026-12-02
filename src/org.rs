@@ -1,5 +1,5 @@
 //! Organisation policy: a file the machine's administrator controls
-//! (`config::policy_path()`, normally `/etc/crack/policy.toml`), applied over every other
+//! (`config::policy_path()`, normally `/etc/mage/policy.toml`), applied over every other
 //! setting. Its settings win (and its `[permissions] deny` rules can't be undone, since
 //! deny rules are checked first), `[network]` limits where traffic goes, and `[policy]`
 //! says what's off:

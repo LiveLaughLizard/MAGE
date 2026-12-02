@@ -1,6 +1,6 @@
 image:
   # Where you pushed the image built from deploy/kanban/Dockerfile.
-  repository: ghcr.io/livelaughlizard/crack-kanban
+  repository: ghcr.io/livelaughlizard/mage-kanban
   # Defaults to the chart's appVersion.
   tag: ""
   pullPolicy: IfNotPresent

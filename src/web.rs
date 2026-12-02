@@ -1,7 +1,7 @@
-//! The web UI: crack in a browser, served by crack itself. Off until it's started with
-//! `crack serve` or turned on in Settings.
+//! The web UI: mage in a browser, served by mage itself. Off until it's started with
+//! `mage serve` or turned on in Settings.
 //!
-//! Each turn runs as `crack run --format json --permission-prompt stdio` in the
+//! Each turn runs as `mage run --format json --permission-prompt stdio` in the
 //! project, so it works exactly like a headless run: sessions are the same ones the
 //! window lists, and approvals and questions go to the browser. The page is opened
 //! with a link that carries a random token; the token becomes a cookie, and every API
@@ -151,7 +151,7 @@ fn authorized(headers: &HeaderMap, shared: &Shared) -> bool {
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .find_map(|c| c.trim().strip_prefix("crack_token="));
+        .find_map(|c| c.trim().strip_prefix("mage_token="));
     [bearer, cookie]
         .into_iter()
         .flatten()
@@ -166,7 +166,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 fn refuse() -> Response {
     (
         StatusCode::UNAUTHORIZED,
-        "Open the link crack printed (it carries the token).",
+        "Open the link mage printed (it carries the token).",
     )
         .into_response()
 }
@@ -187,7 +187,7 @@ async fn page(
         }
         // The token moves into a cookie, and out of the address bar and history.
         let secure = if shared.https { "; Secure" } else { "" };
-        let cookie = format!("crack_token={token}; HttpOnly; SameSite=Strict; Path=/{secure}");
+        let cookie = format!("mage_token={token}; HttpOnly; SameSite=Strict; Path=/{secure}");
         return ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response();
     }
     if !authorized(&headers, &shared) {
@@ -238,7 +238,7 @@ async fn session(
     }
 }
 
-/// A generated image, from crack's own folder of them (nothing else is served).
+/// A generated image, from mage's own folder of them (nothing else is served).
 async fn generated(
     State(shared): State<Arc<Shared>>,
     UrlPath((session, name)): UrlPath<(String, String)>,
@@ -291,7 +291,7 @@ async fn start_turn(
     if body.prompt.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, "empty prompt").into_response();
     }
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("crack"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mage"));
     let mut command = tokio::process::Command::new(exe);
     command.arg("-C").arg(&shared.project).args([
         "run",

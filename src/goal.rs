@@ -1,4 +1,4 @@
-//! Goal mode: `/goal <objective>` (or `crack run --goal`) keeps the agent working until
+//! Goal mode: `/goal <objective>` (or `mage run --goal`) keeps the agent working until
 //! the objective is met. After each turn a judge (the provider's small model, as for
 //! titles) reads the objective and the latest turn and says whether it's done; if not,
 //! its instruction starts the next turn. A turn cap keeps it from running forever.

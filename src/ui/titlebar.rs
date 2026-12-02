@@ -1,4 +1,4 @@
-//! crack draws its own title bar: the icon, the tabs, an empty drag area, and
+//! mage draws its own title bar: the icon, the tabs, an empty drag area, and
 //! the window buttons. On Linux it asks for client-side decorations and adds resize
 //! edges; on Windows the system title bar is hidden and the buttons map to the system's
 //! own areas (so snap layouts still work); macOS keeps its traffic lights.
@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::theme;
-use super::view::CrackView;
+use super::view::MageView;
 
 pub const HEIGHT: f32 = 38.;
 /// How far from the edge a press starts a resize (client-side decorations only).
@@ -28,12 +28,12 @@ pub(super) fn icon() -> std::sync::Arc<gpui::Image> {
     ICON.clone()
 }
 
-/// Whether crack draws the window buttons itself.
+/// Whether mage draws the window buttons itself.
 fn draws_controls(window: &Window) -> bool {
     cfg!(target_os = "windows") || matches!(window.window_decorations(), Decorations::Client { .. })
 }
 
-impl CrackView {
+impl MageView {
     pub(super) fn render_title_bar(
         &self,
         window: &mut Window,
@@ -159,7 +159,7 @@ fn controls(window: &Window) -> AnyElement {
         .into_any_element()
 }
 
-/// Invisible strips along the window's edges and corners that resize it, when crack
+/// Invisible strips along the window's edges and corners that resize it, when mage
 /// draws its own decorations and the window isn't maximized or tiled.
 pub fn resize_handles(window: &Window) -> Vec<AnyElement> {
     let Decorations::Client { tiling } = window.window_decorations() else {

@@ -314,7 +314,7 @@ impl KanbanView {
                 "One Jira connection for the whole organisation: team admins can then switch Jira on for a project without handling credentials.",
             )).child(self.render_form("admin-jira", "Save", "PUT", "/api/v1/admin/jira".into(), cx)),
             Tab::Account => div().flex().flex_col().gap(px(6.)).child(div().text_color(theme::muted()).child(
-                "The break glass account works even when single sign-on is down. Keep its password in a vault. Lost it? Run `crack kanban reset-breakglass` on the server.",
+                "The break glass account works even when single sign-on is down. Keep its password in a vault. Lost it? Run `mage kanban reset-breakglass` on the server.",
             )).child(self.render_form("admin-password", "Change password", "PUT", "/api/v1/admin/password".into(), cx)),
         };
         div().size_full().flex().flex_col().child(tabs).child(
@@ -385,7 +385,7 @@ impl KanbanView {
             _ => {
                 if data["saml"]["available"] == false {
                     body = body.child(div().text_color(theme::warning()).child(
-                        "This build of crack has no SAML (it's built without `kanban-saml`).",
+                        "This build of mage has no SAML (it's built without `kanban-saml`).",
                     ));
                 }
                 body = body
@@ -684,7 +684,7 @@ impl KanbanView {
 
     fn render_services(&mut self, agent: &Value, cx: &mut Context<Self>) -> gpui::Div {
         let mut body = div().flex().flex_col().gap(px(8.)).child(div().text_color(theme::muted()).child(
-            "The model services board agents on the web can use. In crack, Send To Agent uses crack's own models.",
+            "The model services board agents on the web can use. In mage, Send To Agent uses mage's own models.",
         ));
         for service in agent["services"].as_array().cloned().unwrap_or_default() {
             let id = service["id"].as_i64().unwrap_or(0);

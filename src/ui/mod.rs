@@ -31,7 +31,7 @@ use gpui::{
 };
 
 actions!(
-    crack,
+    mage,
     [
         ModelPicker,
         EffortPicker,
@@ -188,7 +188,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("n", DenyApproval, Some("Approval")),
         KeyBinding::new("escape", DenyApproval, Some("Approval")),
     ]);
-    // In the terminal these keys are the shell's, not crack's.
+    // In the terminal these keys are the shell's, not mage's.
     let terminal = Some("Terminal");
     cx.bind_keys(
         [
@@ -217,7 +217,7 @@ fn bind_keys(cx: &mut App) {
     load_user_keybindings(cx);
 }
 
-/// `~/.config/crack/keybindings.toml` overrides any binding:
+/// `~/.config/mage/keybindings.toml` overrides any binding:
 ///
 /// ```toml
 /// "ctrl-y" = "CopyLast"                                # an action by name
@@ -257,7 +257,7 @@ fn load_user_keybindings(cx: &mut App) {
             let full = if name.contains("::") {
                 name.clone()
             } else {
-                format!("crack::{name}")
+                format!("mage::{name}")
             };
             match cx.build_action(&full, None) {
                 Ok(action) => action,
@@ -305,7 +305,7 @@ pub fn run(
         bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
 
-        let title = format!("crack — {}", workspace.short_cwd());
+        let title = format!("mage — {}", workspace.short_cwd());
         // Wide and not too tall, like a terminal: a share of the screen, within limits.
         let screen = cx
             .primary_display()
@@ -335,26 +335,26 @@ pub fn run(
                 WindowOptions {
                     window_bounds: Some(window_bounds),
                     window_min_size: Some(size(MIN_WIDTH, MIN_HEIGHT)),
-                    // crack draws its own title bar (ui/titlebar.rs).
+                    // mage draws its own title bar (ui/titlebar.rs).
                     titlebar: Some(TitlebarOptions {
                         title: Some(title.into()),
                         appears_transparent: true,
                         traffic_light_position: Some(gpui::point(px(12.), px(12.))),
                     }),
                     window_decorations: Some(gpui::WindowDecorations::Client),
-                    app_id: Some("crack".into()),
+                    app_id: Some("mage".into()),
                     ..Default::default()
                 },
                 move |window, cx| {
                     cx.new(|cx| {
-                        view::CrackView::new(workspace, selection, prompt, session, window, cx)
+                        view::MageView::new(workspace, selection, prompt, session, window, cx)
                     })
                 },
             )
             .expect("could not open the window");
         let _ = window.update(cx, |view, window, cx| view.focus_prompt(window, cx));
         cx.on_window_closed(|cx| cx.quit()).detach();
-        // However crack quits: save every tab, remember which were open, and wait
+        // However mage quits: save every tab, remember which were open, and wait
         // for the database writes to land.
         cx.on_app_quit(move |cx| {
             let _ = window.update(cx, |view, _, cx| view.before_quit(cx));

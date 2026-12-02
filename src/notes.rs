@@ -11,13 +11,13 @@
 //! k = 5                                   # passages per search
 //! assistant = true                        # a short personal-assistant system prompt
 //!
-//! [provider.custom]                       # the local server (CRACK_BASE_URL)
+//! [provider.custom]                       # the local server (MAGE_BASE_URL)
 //! max_output_tokens = 1536                # replies stop here (default 64000); a
 //!                                         # stuck small model stops sooner
 //! ```
 //!
 //! With `assistant = true` the system prompt is a short one for answering from notes,
-//! memory and Python, in place of crack's coding-agent prompt: a few thousand tokens of
+//! memory and Python, in place of mage's coding-agent prompt: a few thousand tokens of
 //! coding guidance cost a small model accuracy on questions about the user's own life.
 //!
 //! Each note is split into sections on its markdown headings; every section keeps the
@@ -238,7 +238,7 @@ pub const LOOKUP_BUDGET: usize = 12;
 
 /// Lookups whose answer doesn't change within a turn (file tools can: an edit comes
 /// between two reads), so repeating one is a loop even with other calls in between
-/// (crack's loop guard counts these per turn).
+/// (mage's loop guard counts these per turn).
 pub fn is_lookup(tool: &str) -> bool {
     matches!(tool, "search_notes" | "recall")
 }
@@ -868,7 +868,7 @@ mod tests {
 
     #[tokio::test]
     async fn search_without_embeddings_uses_keywords() {
-        let dir = std::env::temp_dir().join(format!("crack-notes-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("mage-notes-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("services.md"),
