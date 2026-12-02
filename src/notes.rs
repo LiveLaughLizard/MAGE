@@ -12,7 +12,7 @@
 //! assistant = true                        # a short personal-assistant system prompt
 //!
 //! [provider.custom]                       # the local server (CRACK_BASE_URL)
-//! max_output_tokens = 1536                # replies stop here (default 16384); a
+//! max_output_tokens = 1536                # replies stop here (default 64000); a
 //!                                         # stuck small model stops sooner
 //! ```
 //!

@@ -437,8 +437,8 @@ fn china_builtins(list: &mut Builtins) {
 }
 
 /// The reply cap sent to self-hosted servers unless the provider sets
-/// `max_output_tokens` (the top-level `max_tokens` lowers it further).
-const LOCAL_MAX_OUTPUT_TOKENS: u32 = 16_384;
+/// `max_output_tokens` (the top-level `max_tokens` lowers it further), as for Claude.
+const LOCAL_MAX_OUTPUT_TOKENS: u32 = 64_000;
 
 fn local_builtins(list: &mut Builtins) {
     let mut add = |id: &str, config: ProviderConfig| list.push((id.to_owned(), config));

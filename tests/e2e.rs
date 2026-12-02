@@ -612,7 +612,7 @@ fn local_servers_get_a_reply_cap() {
             .iter()
             .any(|r| r.contains(&format!("\"max_tokens\":{value}")))
     };
-    assert!(sent("16384"), "{:?}", env.requests());
+    assert!(sent("64000"), "{:?}", env.requests());
     // The top-level max_tokens lowers it; the provider's own setting replaces it.
     std::fs::write(env.root.join("config/config.toml"), "max_tokens = 1536\n").unwrap();
     env.run("hi", &[]);
