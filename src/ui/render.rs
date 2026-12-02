@@ -1892,6 +1892,17 @@ impl MageView {
     /// The line above the prompt while a turn runs: what the model is doing, for how
     /// long, and how to stop it.
     fn render_status_line(&self) -> Option<AnyElement> {
+        // /compact: the model writes a summary, a minute or more on a local model.
+        if self.running.is_none()
+            && let Some((started, _)) = &self.compacting
+        {
+            return Some(self.status_row(
+                "Compacting the conversation (the model is writing a summary)".to_owned(),
+                *started,
+                None,
+                "esc cancel",
+            ));
+        }
         let running = self.running.as_ref()?;
         let model = self
             .selection
@@ -1925,9 +1936,26 @@ impl MageView {
             _ => format!("Waiting for {model}"),
         };
         let started = running.started;
+        Some(self.status_row(
+            label,
+            started,
+            tool_running.then_some(step),
+            "esc interrupt",
+        ))
+    }
+
+    /// The status line: a spinner, `label` with the seconds since `started` (and since
+    /// `step`, the current tool, when given), and the Esc hint.
+    fn status_row(
+        &self,
+        label: String,
+        started: std::time::Instant,
+        step: Option<std::time::Instant>,
+        hint: &'static str,
+    ) -> AnyElement {
         let color = theme::agent_color(self.selection.agent);
         let armed = self.esc_armed.is_some();
-        Some(
+        {
             div()
                 .flex()
                 .flex_row()
@@ -1957,14 +1985,15 @@ impl MageView {
                                     move |el, _| {
                                         // A tool shows its own time: a command that never
                                         // returns is plain to see, not a quiet turn.
-                                        el.child(if tool_running {
-                                            format!(
+                                        el.child(match step {
+                                            Some(step) => format!(
                                                 "{label}… {}s (turn {}s)",
                                                 step.elapsed().as_secs(),
                                                 started.elapsed().as_secs()
-                                            )
-                                        } else {
-                                            format!("{label}… {}s", started.elapsed().as_secs())
+                                            ),
+                                            None => {
+                                                format!("{label}… {}s", started.elapsed().as_secs())
+                                            }
                                         })
                                     },
                                 ),
@@ -1978,14 +2007,10 @@ impl MageView {
                         } else {
                             theme::muted()
                         })
-                        .child(if armed {
-                            "esc again to interrupt"
-                        } else {
-                            "esc interrupt"
-                        }),
+                        .child(if armed { "esc again to stop" } else { hint }),
                 )
-                .into_any_element(),
-        )
+                .into_any_element()
+        }
     }
 }
 

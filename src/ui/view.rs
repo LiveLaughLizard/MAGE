@@ -286,6 +286,8 @@ pub struct MageView {
     #[cfg(feature = "web-ui")]
     pub(super) web: Option<crate::web::Server>,
     pub(super) esc_armed: Option<Instant>,
+    /// A /compact in progress: when it began, and how to stop it.
+    pub(super) compacting: Option<(Instant, tokio::task::AbortHandle)>,
     /// ctrl-d was pressed once; a second press within 2s closes the tab.
     pub(super) close_armed: Option<Instant>,
     /// Showing the first-run welcome on the start screen.
@@ -426,6 +428,7 @@ impl MageView {
             follow: true,
             running: None,
             esc_armed: None,
+            compacting: None,
             close_armed: None,
             queued: Vec::new(),
             welcome: !crate::state::State::load().welcomed,
@@ -2050,6 +2053,22 @@ impl MageView {
             cx.notify();
             return;
         }
+        // A /compact in progress: the first press arms, the second cancels it.
+        if self.running.is_none()
+            && let Some((_, abort)) = &self.compacting
+        {
+            if self
+                .esc_armed
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+            {
+                abort.abort();
+                self.esc_armed = None;
+            } else {
+                self.esc_armed = Some(Instant::now());
+            }
+            cx.notify();
+            return;
+        }
         let Some(running) = &self.running else {
             return;
         };
@@ -3191,6 +3210,14 @@ impl MageView {
             cx.notify();
             return;
         }
+        if self.compacting.is_some() {
+            self.show_toast(
+                "Already compacting: see the line above the prompt.",
+                false,
+                cx,
+            );
+            return;
+        }
         if self.session.messages.len() < 2 {
             self.show_toast("Nothing to compact yet.", false, cx);
             return;
@@ -3209,7 +3236,6 @@ impl MageView {
             .context_tokens
             .max(crate::agent::estimate_tokens(&history));
         let client = self.ws.http.clone();
-        self.show_toast("Compacting the conversation…", false, cx);
         let session_id = self.session.id.clone();
         let cwd = self.ws.cwd.clone();
         let task = crate::runtime::spawn(async move {
@@ -3217,9 +3243,24 @@ impl MageView {
             let cost = crate::agent::log_usage(&config, &session_id, &cwd, &usage);
             anyhow::Ok((messages, cost))
         });
+        self.compacting = Some((Instant::now(), task.abort_handle()));
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let Ok(result) = task.await else { return };
+            let Ok(result) = task.await else {
+                // Cancelled with Esc (or the task failed to run).
+                let _ = this.update(cx, |view, cx| {
+                    view.compacting = None;
+                    view.show_toast(
+                        "Compaction cancelled; the conversation is unchanged.",
+                        false,
+                        cx,
+                    );
+                    cx.notify();
+                });
+                return;
+            };
             let _ = this.update(cx, |view, cx| {
+                view.compacting = None;
                 let mut cost = None;
                 let event = match result {
                     Ok((messages, spent)) => {
