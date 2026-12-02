@@ -299,6 +299,8 @@ pub struct MageView {
     pub(super) session_rules: Arc<Mutex<Vec<String>>>,
     /// Messages sent while a turn runs, sent in order when it ends.
     pub(super) queued: Vec<String>,
+    /// Text selected in the transcript.
+    pub(super) text_selection: super::select::TextSelection,
     /// Tool calls waiting for approval, by tab.
     pub(super) approvals: HashMap<u64, agent::ApprovalRequest>,
     /// For a file change waiting on approval: its hunks and which are ticked.
@@ -432,6 +434,7 @@ impl MageView {
             esc_armed: None,
             compacting: None,
             close_armed: None,
+            text_selection: Default::default(),
             queued: Vec::new(),
             welcome: !crate::state::State::load().welcomed,
             todos,
@@ -741,6 +744,13 @@ impl MageView {
                     let queued = std::mem::take(&mut self.queued).join("\n\n");
                     self.send_aside(queued, cx);
                 }
+            }
+            InputEvent::PressedInside => {
+                self.text_selection.clear();
+                cx.notify();
+            }
+            InputEvent::CopyOutside => {
+                self.copy_selection(cx);
             }
             InputEvent::Submit => {
                 if !self.autocomplete.is_empty() {
@@ -2044,6 +2054,16 @@ impl MageView {
             None => self.start_turn(text, cx),
         }
         cx.notify();
+    }
+
+    /// Copies the transcript's selected text. Returns false when none is selected.
+    pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.text_selection.text() else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show_toast("Copied the selected text", false, cx);
+        true
     }
 
     /// Takes a queued message back out.

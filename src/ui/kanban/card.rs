@@ -361,6 +361,8 @@ impl KanbanView {
             body = body.child(crate::ui::markdown::render(
                 &crate::ui::markdown::parse(&super::files::without_media(&d.description)),
                 theme::text(),
+                &Default::default(),
+                0,
             ));
             if let Some(files) = self.render_attachments("description", &d.description, cx) {
                 body = body.child(files);
@@ -463,6 +465,8 @@ impl KanbanView {
                     block = block.child(crate::ui::markdown::render(
                         &crate::ui::markdown::parse(&super::files::without_media(&comment.body)),
                         theme::text(),
+                        &Default::default(),
+                        0,
                     ));
                     if let Some(files) =
                         self.render_attachments(&format!("comment-{cid}"), &comment.body, cx)
