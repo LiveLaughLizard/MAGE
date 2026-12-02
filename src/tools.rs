@@ -1574,9 +1574,15 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     if sandboxed && let Some(path) = sandbox_blocked(&text, &root, dirs::home_dir().as_deref()) {
         content.push_str(&format!(
             "\n\n[mage] {SANDBOX_BLOCKED} this command tried to change {path}, outside the \
-             project, and the sandbox only lets commands write inside it. This is not a real \
-             permission problem and there is no workaround from inside: the turn stops here and \
-             the user is asked to run the command themselves."
+             project, and the sandbox only lets commands write inside it. It is not a real \
+             permission problem, and there is no workaround from inside: don't try again. Your \
+             tools are off for your next reply, which ends the turn. In it, tell the user \
+             briefly: what you were trying to achieve and why it needs {path}; then the exact \
+             command or commands they should run themselves, in a ```bash code block. Give the \
+             proper way to do it (the tool's own command, e.g. `rustup default stable`), not a \
+             hand-edited file or the command that just failed. Say they can run it in a \
+             terminal or in this prompt with `!` in front (those commands aren't sandboxed), \
+             and to say \"continue\" afterwards."
         ));
     }
     Ok(ToolOutput {

@@ -337,6 +337,9 @@ pub(crate) async fn turn_loop(
     let mut stall_nudges = 0;
     // Replies with only thinking (no answer, no call) sent back to act.
     let mut silent_nudges = 0;
+    // The sandbox stopped a command: one more reply, without tools, telling the user
+    // what to run themselves; then the turn ends.
+    let mut final_reply = false;
     // Answers sent back once to fix numbers copied wrong from the notes or Python.
     let mut misquote_nudges = 0;
     // The last tool call made and how many times in a row (repeats mean a loop).
@@ -580,7 +583,7 @@ pub(crate) async fn turn_loop(
                 model,
                 system: &config.system,
                 messages: history,
-                tools: &specs,
+                tools: if final_reply { &[] } else { &specs },
                 effort: config.effort,
                 max_tokens: fit_output(
                     config.max_tokens,
@@ -712,6 +715,9 @@ pub(crate) async fn turn_loop(
         }
         history.push(completion.message.clone());
         let _ = events.send(AgentEvent::Message(completion.message.clone()));
+        if final_reply {
+            return Ok(());
+        }
         if config.team_link.is_none() {
             crate::learn::note_step(&ctx.session_id);
         }
@@ -1162,14 +1168,14 @@ pub(crate) async fn turn_loop(
                 stop_after_tools = true;
             }
             // The sandbox refused a write outside the project: only the user can do it.
+            // The model gets one reply, without tools, to tell them what to run.
             if name == "bash" && output.content.contains(tools::SANDBOX_BLOCKED) {
-                let command = input["command"].as_str().unwrap_or_default().trim();
-                let _ = events.send(AgentEvent::Notice(format!(
-                    "The sandbox stopped `{command}`: it changes files outside the project. \
-                     Run it yourself (in a terminal, or here as `!{command}`; commands you run \
-                     with ! aren't sandboxed), then say continue."
-                )));
-                stop_after_tools = true;
+                let _ = events.send(AgentEvent::Notice(
+                    "The sandbox stopped a command that changes files outside the project; \
+                     the model will say what you need to run."
+                        .into(),
+                ));
+                final_reply = true;
             }
             let _ = events.send(AgentEvent::ToolResult {
                 id: id.clone(),
