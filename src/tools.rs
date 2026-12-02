@@ -1317,6 +1317,42 @@ impl Drop for KillGroup {
     }
 }
 
+/// `command` without a final `&` (one that backgrounds, not `&&`), when it has one.
+fn strip_trailing_ampersand(command: &str) -> Option<&str> {
+    let trimmed = command.trim_end();
+    let stripped = trimmed.strip_suffix('&')?;
+    if stripped.ends_with('&') || stripped.ends_with('>') || stripped.ends_with('|') {
+        return None;
+    }
+    let stripped = stripped.trim_end();
+    (!stripped.is_empty()).then_some(stripped)
+}
+
+/// Why a command with `pkill -f <pattern>` ended by a signal: `-f` matches whole command
+/// lines, the shell running the command has the pattern in its own, so pkill kills it.
+fn self_kill_note(command: &str) -> Option<String> {
+    let after = command.split("pkill").nth(1)?;
+    let args = after.split(['|', ';', '&', '\n']).next()?;
+    let mut full = false;
+    let mut pattern = None;
+    for word in args.split_whitespace() {
+        if let Some(flags) = word.strip_prefix('-') {
+            full |= !flags.starts_with('-') && flags.contains('f') || flags == "-full";
+        } else if pattern.is_none() {
+            pattern = Some(word.trim_matches(['"', '\'']));
+        }
+    }
+    let pattern = pattern.filter(|p| !p.is_empty())?;
+    full.then(|| {
+        format!(
+            "`pkill -f {pattern}` matched this command's own shell (its text contains \
+             \"{pattern}\") and killed it: that's the signal, not a failure to kill. Use \
+             `pkill -x <name>` for an exact process name, or `kill <pid>` with the pid from \
+             `ps`; a background shell stops with kill_shell."
+        )
+    })
+}
+
 /// The short line shown in the window for a command moved to the background.
 fn shown_detail(id: &str, timeout: u64) -> String {
     format!("Still running after {timeout}s; moved to the background as {id}.")
@@ -1337,6 +1373,12 @@ fn shell_path() -> std::ffi::OsString {
 
 async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     let command = str_arg(input, "command").ok_or_else(|| anyhow::anyhow!("missing command"))?;
+    // `./server &` in a plain call: the shell exits at once but the server holds its
+    // output open, so the call would wait out its timeout. Run it as a background shell.
+    let (command, ampersand) = match strip_trailing_ampersand(command) {
+        Some(stripped) => (stripped, true),
+        None => (command, false),
+    };
     let workdir = str_arg(input, "workdir")
         .map(|d| resolve(&ctx.cwd, d))
         .unwrap_or_else(|| ctx.cwd.clone());
@@ -1359,6 +1401,30 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
         }
         _ => crate::procs::shell_argv(command),
     };
+    if ampersand {
+        let id = crate::background::start(&argv, command, &workdir, &ctx.session_id, shell_path())?;
+        // A moment for it to start, so the model sees "listening on…" or the error.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let early = crate::background::output(&id, &ctx.session_id, None).unwrap_or_default();
+        return Ok(ToolOutput::ok(
+            format!(
+                "The command ended with `&`, so it was started as background shell {id} \
+                 (the same as `run_in_background: true`). It is running: don't start it again.\n\n\
+                 Its first output:\n{}\n\nRead more with bash_output (shell_id \"{id}\"); stop it \
+                 with kill_shell.",
+                if early.trim().is_empty() {
+                    "(nothing yet)"
+                } else {
+                    early.trim()
+                }
+            ),
+            ToolMeta {
+                kind: DisplayKind::Shell,
+                title: format!("$ {command} (background {id})"),
+                ..Default::default()
+            },
+        ));
+    }
     if input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
         let id = crate::background::start(&argv, command, &workdir, &ctx.session_id, shell_path())?;
         return Ok(ToolOutput::ok(
@@ -1388,7 +1454,7 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     let mut group = KillGroup::new(child.id());
     // Output is pumped into memory by tasks of its own, so a command still running at
     // the timeout can be handed, output and all, to the background shells.
-    use crate::background::{Sink, SharedSink, drain, pump};
+    use crate::background::{SharedSink, Sink, drain, pump};
     let out_sink: SharedSink = Arc::new(Mutex::new(Sink::Memory(Vec::new())));
     let err_sink: SharedSink = Arc::new(Mutex::new(Sink::Memory(Vec::new())));
     let out_task = tokio::spawn(pump(child.stdout.take().expect("piped"), out_sink.clone()));
@@ -1402,57 +1468,53 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     };
     let waited = tokio::time::timeout(Duration::from_secs(timeout), finished).await;
     let (text, code) = match waited {
-            Ok(result) => {
-                let status = result?;
-                let (out, err) = (drain(&out_sink), drain(&err_sink));
-                // Finished: leave anything it started in the background alone.
-                group.0 = None;
-                let mut text = String::from_utf8_lossy(&out).into_owned();
-                let err = String::from_utf8_lossy(&err);
-                if !err.trim().is_empty() {
-                    if !text.is_empty() && !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str(&err);
+        Ok(result) => {
+            let status = result?;
+            let (out, err) = (drain(&out_sink), drain(&err_sink));
+            // Finished: leave anything it started in the background alone.
+            group.0 = None;
+            let mut text = String::from_utf8_lossy(&out).into_owned();
+            let err = String::from_utf8_lossy(&err);
+            if !err.trim().is_empty() {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
                 }
-                (text, status.code())
+                text.push_str(&err);
             }
-            Err(_) => {
-                // Still running: a server, a watcher or a long build. Keep it going in
-                // the background instead of killing it.
-                group.0 = None;
-                group.1 = None;
-                let (id, so_far) = crate::background::adopt(
-                    child,
-                    &[&out_sink, &err_sink],
-                    command,
-                    &ctx.session_id,
-                )?;
-                let so_far = truncate_middle(so_far.trim_end(), MAX_OUTPUT);
-                let shown = if so_far.trim().is_empty() {
-                    "(no output yet)".to_owned()
-                } else {
-                    so_far
-                };
-                return Ok(ToolOutput::ok(
-                    format!(
-                        "Still running after {timeout}s, so it was moved to the background as \
+            (text, status.code())
+        }
+        Err(_) => {
+            // Still running: a server, a watcher or a long build. Keep it going in
+            // the background instead of killing it.
+            group.0 = None;
+            group.1 = None;
+            let (id, so_far) =
+                crate::background::adopt(child, &[&out_sink, &err_sink], command, &ctx.session_id)?;
+            let so_far = truncate_middle(so_far.trim_end(), MAX_OUTPUT);
+            let shown = if so_far.trim().is_empty() {
+                "(no output yet)".to_owned()
+            } else {
+                so_far
+            };
+            return Ok(ToolOutput::ok(
+                format!(
+                    "Still running after {timeout}s, so it was moved to the background as \
                          {id} instead of being stopped. It is running now: do not start it \
                          again, and don't kill it unless the user asks. A server keeps running \
                          like this; that is normal.\n\nOutput so far:\n{shown}\n\n\
                          Read new output with bash_output (shell_id \"{id}\"); stop it with \
                          kill_shell. Next time, start servers and watchers with \
                          `run_in_background: true`."
-                    ),
-                    ToolMeta {
-                        kind: DisplayKind::Shell,
-                        title: format!("$ {command} (still running: background {id})"),
-                        detail: Some(shown_detail(&id, timeout)),
-                        ..Default::default()
-                    },
-                ));
-            }
-        };
+                ),
+                ToolMeta {
+                    kind: DisplayKind::Shell,
+                    title: format!("$ {command} (still running: background {id})"),
+                    detail: Some(shown_detail(&id, timeout)),
+                    ..Default::default()
+                },
+            ));
+        }
+    };
     // Long build and test logs: errors, warnings and the summary, with the rest saved.
     let text = match ctx.trim_output.then(|| crate::noise::trim(&text)).flatten() {
         Some(trimmed) => trimmed,
@@ -1465,6 +1527,11 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
             "\n\n(exit code {})",
             code.map_or("signal".to_owned(), |c| c.to_string())
         ));
+    }
+    if code.is_none()
+        && let Some(note) = self_kill_note(command)
+    {
+        content.push_str(&format!("\n\n[mage] {note}"));
     }
     Ok(ToolOutput {
         is_error: false,
@@ -2272,6 +2339,23 @@ pub fn expand_file_mentions(prompt: &str, cwd: &Path) -> Vec<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn trailing_ampersands_and_pkill_self_matches_are_recognised() {
+        assert_eq!(strip_trailing_ampersand("./server &"), Some("./server"));
+        assert_eq!(
+            strip_trailing_ampersand("cd b && ./server 2>&1 & "),
+            Some("cd b && ./server 2>&1")
+        );
+        assert_eq!(strip_trailing_ampersand("make && make test"), None);
+        assert_eq!(strip_trailing_ampersand("echo hi >&"), None);
+        assert_eq!(strip_trailing_ampersand("&"), None);
+        let note = self_kill_note("pkill -9 -f image_host 2>/dev/null; sleep 0.5").unwrap();
+        assert!(note.contains("`pkill -f image_host` matched"), "{note}");
+        assert!(self_kill_note("pkill -9 -f \"./target/debug/image_host\"").is_some());
+        assert_eq!(self_kill_note("pkill -x image_host"), None);
+        assert_eq!(self_kill_note("cargo test"), None);
+    }
 
     #[test]
     fn mcp_search_finds_tools_by_what_they_do() {

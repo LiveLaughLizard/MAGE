@@ -617,10 +617,39 @@ fn commands_still_running_at_the_timeout_move_to_the_background() {
         .filter(|e| e["type"] == "tool_result")
         .map(|e| e["output"].as_str().unwrap())
         .collect();
-    assert!(results[0].contains("moved to the background as bg1"), "{}", results[0]);
+    assert!(
+        results[0].contains("moved to the background as bg1"),
+        "{}",
+        results[0]
+    );
     assert!(results[0].contains("listening on 3000"), "{}", results[0]);
     // It went on running: what it printed later is in the background log.
     assert!(results[2].contains("still here"), "{}", results[2]);
+}
+
+#[test]
+fn a_trailing_ampersand_runs_in_the_background() {
+    // (pkill -f's self-match is unit-tested: here it would match mage's own command
+    // line, which holds the steps, and kill the run.)
+    let env = Env::new("ampersand");
+    let started = std::time::Instant::now();
+    let events = env.run(
+        &steps(json!([["bash", {"command": "echo up on 3000; sleep 30 &"}]])),
+        &["--permission-mode", "auto"],
+    );
+    let results: Vec<&str> = events
+        .iter()
+        .filter(|e| e["type"] == "tool_result")
+        .map(|e| e["output"].as_str().unwrap())
+        .collect();
+    // Not the 120 s timeout: it was started as a background shell, with its output.
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    assert!(
+        results[0].contains("background shell bg1"),
+        "{}",
+        results[0]
+    );
+    assert!(results[0].contains("up on 3000"), "{}", results[0]);
 }
 
 #[test]

@@ -570,33 +570,45 @@ pub(crate) async fn turn_loop(
                 &config.caps,
             ),
         };
-        let completion = endpoint
-            .complete(
-                &client,
-                ChatRequest {
-                    model,
-                    system: &config.system,
-                    messages: history,
-                    tools: &specs,
-                    effort: config.effort,
-                    max_tokens: fit_output(
-                        config.max_tokens,
-                        config.context_window,
-                        context.max(estimate_tokens(history)),
-                    ),
-                    compaction: false,
-                    // Clear old tool results at half the window, well before compacting.
-                    clear_tool_results_at: config.clear_tool_results.then(|| {
-                        config
-                            .context_window
-                            .map_or(100_000, |w| (w / 2).max(50_000))
-                    }),
-                    web_search: config.server_web_search && config.endpoint.is_first_party_claude(),
-                    sampling: config.caps.sampling(),
-                },
-                &mut sink,
-            )
-            .await;
+        let request = endpoint.complete(
+            &client,
+            ChatRequest {
+                model,
+                system: &config.system,
+                messages: history,
+                tools: &specs,
+                effort: config.effort,
+                max_tokens: fit_output(
+                    config.max_tokens,
+                    config.context_window,
+                    context.max(estimate_tokens(history)),
+                ),
+                compaction: false,
+                // Clear old tool results at half the window, well before compacting.
+                clear_tool_results_at: config.clear_tool_results.then(|| {
+                    config
+                        .context_window
+                        .map_or(100_000, |w| (w / 2).max(50_000))
+                }),
+                web_search: config.server_web_search && config.endpoint.is_first_party_claude(),
+                sampling: config.caps.sampling(),
+            },
+            &mut sink,
+        );
+        // A note sent with ctrl-enter (or /btw) while the model writes stops this reply:
+        // the loop goes round, passes the note on, and asks again. Otherwise the note would
+        // wait for the reply and its tools, minutes on a slow model.
+        let completion = tokio::select! {
+            completion = request => completion,
+            () = aside_waiting(&config.asides) => {
+                let _ = events.send(AgentEvent::Notice(
+                    "Stopped the reply to pass on your note; the model starts again with it."
+                        .into(),
+                ));
+                steps -= 1;
+                continue;
+            }
+        };
         let mut completion = match completion {
             Ok(completion) => completion,
             // The prompt no longer fits: compact and try again (once per turn).
@@ -1366,6 +1378,16 @@ fn last_thought(message: &Message) -> Option<String> {
     Some(tail[start..].trim().to_owned())
 }
 
+/// Resolves once the user has sent a note for the running turn.
+async fn aside_waiting(asides: &std::sync::Mutex<Vec<String>>) {
+    loop {
+        if !asides.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
 /// Whether to compact before the next request: the conversation fills `compact_at` of
 /// the window, or leaves too little room for a reply (see [`fit_output`]). Without the
 /// second test a conversation just under `compact_at` has its replies squeezed to a
@@ -1556,14 +1578,24 @@ fn recent_exchange(history: &[Message], limit: usize) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut used = 0;
     for message in history.iter().rev() {
-        let who = if message.role == Role::User { "user" } else { "assistant" };
+        let who = if message.role == Role::User {
+            "user"
+        } else {
+            "assistant"
+        };
         for part in message.parts.iter().rev() {
             let line = match part {
-                Part::Text { text } if !text.trim().is_empty() => format!("[{who}] {}", text.trim()),
+                Part::Text { text } if !text.trim().is_empty() => {
+                    format!("[{who}] {}", text.trim())
+                }
                 Part::ToolUse { name, input, .. } => format!("[assistant called {name}] {input}"),
                 Part::ToolResult { content, .. } => {
                     let short: String = content.chars().take(800).collect();
-                    let more = if content.chars().count() > 800 { " …" } else { "" };
+                    let more = if content.chars().count() > 800 {
+                        " …"
+                    } else {
+                        ""
+                    };
                     format!("[result] {}{more}", short.trim())
                 }
                 _ => continue,
@@ -2321,6 +2353,19 @@ fn inject(history: &mut Vec<Message>, text: &str) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_note_for_the_running_turn_is_noticed_at_once() {
+        let asides = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sender = asides.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            sender.lock().unwrap().push("use port 8080".to_owned());
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), aside_waiting(&asides))
+            .await
+            .expect("the note was noticed");
+    }
+
     #[test]
     fn notes_answers_misquoting_python_are_sent_back() {
         let turn = |tool: &str, answer: &str| {
@@ -2438,14 +2483,20 @@ mod tests {
                 model: None,
             }],
         };
-        assert_eq!(last_thought(&thought).as_deref(), Some("Let me add some debug prints."));
+        assert_eq!(
+            last_thought(&thought).as_deref(),
+            Some("Let me add some debug prints.")
+        );
         let history = vec![
             Message::user_text("run it"),
             thought,
             Message::user_text("ok"),
         ];
         let recent = recent_exchange(&history, 6_000);
-        assert!(recent.starts_with("[user] run it") && recent.ends_with("[user] ok"), "{recent}");
+        assert!(
+            recent.starts_with("[user] run it") && recent.ends_with("[user] ok"),
+            "{recent}"
+        );
         // 25,680 of 32,768 is under 80%, but leaves only ~2.9k for a reply: compact.
         assert!(needs_compaction(32_768, 25_680, 0.8, 16_384));
         assert!(!needs_compaction(32_768, 20_000, 0.8, 16_384));
