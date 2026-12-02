@@ -507,7 +507,7 @@ pub(crate) async fn turn_loop(
         }
         // Make room before the conversation outgrows the context window.
         if let Some(window) = config.context_window
-            && context as f64 > window as f64 * config.compact_at
+            && needs_compaction(window, context, config.compact_at, config.max_tokens)
             && history.len() > 1
             && !compact_failed
         {
@@ -682,7 +682,7 @@ pub(crate) async fn turn_loop(
         if just_compacted {
             just_compacted = false;
             if let Some(window) = config.context_window
-                && context as f64 > window as f64 * config.compact_at
+                && needs_compaction(window, context, config.compact_at, config.max_tokens)
             {
                 // The summary alone is too big; compacting again won't help.
                 compact_failed = true;
@@ -1329,6 +1329,22 @@ seeing it. Include, under short markdown headings:
 - the todo list and anything still open or failing;
 - the exact next step.
 Be concise but leave out nothing needed to continue. Reply with the summary only.";
+
+/// Whether to compact before the next request: the conversation fills `compact_at` of
+/// the window, or leaves too little room for a reply (see [`fit_output`]). Without the
+/// second test a conversation just under `compact_at` has its replies squeezed to a
+/// few thousand tokens and long tool calls (a whole file) get cut off. Too little is
+/// under the configured limit, 8k, or an eighth of the window, whichever is least.
+pub(crate) fn needs_compaction(
+    window: u64,
+    context: u64,
+    compact_at: f64,
+    max_tokens: u32,
+) -> bool {
+    let wanted = (max_tokens as u64).min(8_192).min(window / 8);
+    context as f64 > window as f64 * compact_at
+        || (fit_output(u32::MAX, Some(window), context) as u64) < wanted
+}
 
 /// The output limit to ask for: the configured one, unless the prompt leaves less room
 /// than that in the context window (with a margin for the estimate), in which case what
@@ -2298,6 +2314,13 @@ mod tests {
     #[test]
     fn output_limits_fit_the_window() {
         assert_eq!(fit_output(64_000, None, 500_000), 64_000);
+        // 25,680 of 32,768 is under 80%, but leaves only ~2.9k for a reply: compact.
+        assert!(needs_compaction(32_768, 25_680, 0.8, 16_384));
+        assert!(!needs_compaction(32_768, 20_000, 0.8, 16_384));
+        assert!(!needs_compaction(131_072, 25_680, 0.8, 16_384));
+        assert!(needs_compaction(131_072, 106_000, 0.8, 16_384));
+        // A small window isn't compacted on every turn.
+        assert!(!needs_compaction(8_192, 3_000, 0.8, 16_384));
         assert_eq!(fit_output(64_000, Some(1_000_000), 100_000), 64_000);
         // 200k window, 150k prompt: about 25k left.
         let fitted = fit_output(64_000, Some(200_000), 150_000);
