@@ -258,7 +258,9 @@ that issued it.
 | `ctrl-x y` | Copy last response |
 | `esc esc` | Interrupt the running turn |
 | `up` / `down` | Prompt history |
-| `ctrl-c` | Clear the prompt (it never quits; `ctrl-x q` does) |
+| `ctrl-c` | Copy the selected text; with none, clear the prompt (it never quits; `ctrl-x q` does) |
+| `ctrl-shift-c` | Copy the selected text |
+| `ctrl-v`, `ctrl-shift-v`, `shift-insert` | Paste into the prompt |
 | `ctrl-d` `ctrl-d` | Close this tab |
 
 Slash commands: `/connect`, `/new`, `/sessions`, `/models`, `/effort [level]`, `/agents`,
@@ -271,6 +273,12 @@ make), a card shows each question with options to click. Enter sends; anything t
 in the prompt goes with the answer, and esc skips (the model decides and says what it
 assumed). Headless runs answer for themselves, or a host program answers over
 `--permission-prompt stdio` with `{"type":"permission_response","id":…,"answer":"…"}`.
+
+**Selecting text.** Drag over the conversation to select it, including across
+messages, code blocks and tool output; double-click takes a word and triple-click a
+paragraph, and shift-click extends. On Linux, selecting also fills the middle-click
+selection, and a middle click in the prompt pastes it. A plain click on your own
+message still opens the rewind menu; a drag doesn't.
 
 **While a turn runs**, you can keep typing:
 
