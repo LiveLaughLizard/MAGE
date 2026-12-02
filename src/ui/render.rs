@@ -452,6 +452,9 @@ impl MageView {
                         )
                         .child(key("ctrl+,", "settings").on_click(
                             cx.listener(|this, _, window, cx| this.open_settings_page(window, cx)),
+                        ))
+                        .child(key("ctrl+~", "terminal").on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
                         )),
                 ),
         );

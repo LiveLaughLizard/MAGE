@@ -167,6 +167,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-x o", OpenEditor, ws),
         KeyBinding::new("ctrl-x s", StashPrompt, ws),
         KeyBinding::new("ctrl-`", ToggleTerminal, ws),
+        // The same key with shift held, as the hint at the bottom shows it.
+        KeyBinding::new("ctrl-~", ToggleTerminal, ws),
         KeyBinding::new("ctrl-x `", ToggleTerminal, ws),
         KeyBinding::new("ctrl-t", CycleEffort, ws),
         KeyBinding::new("f2", CycleRecentModel, ws),
