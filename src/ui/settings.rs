@@ -119,6 +119,16 @@ impl CrackView {
                 false,
             ));
         }
+        items.push(item(
+            "learning",
+            "Learn from sessions",
+            if self.ws.config.learning.unwrap_or(true) {
+                "on".into()
+            } else {
+                "off".into()
+            },
+            false,
+        ));
         if !cfg!(feature = "force-sandbox") {
             items.push(item(
                 "sandbox",
@@ -148,7 +158,7 @@ impl CrackView {
                 "kanban" => "Appearance".into(),
                 "speak_replies" => "Voice".into(),
                 "effort" | "explorer_model" | "mode" | "server_compaction"
-                | "clear_tool_results" => "Agent".into(),
+                | "clear_tool_results" | "learning" => "Agent".into(),
                 _ => "Permissions".into(),
             });
         }
@@ -223,6 +233,20 @@ impl CrackView {
                     )))
                     .collect()
             }
+            Some(key @ ("learning_skill_steps" | "learning_memory_turns")) => {
+                let config = &self.ws.config;
+                let now = if key == "learning_skill_steps" {
+                    config.learning_skill_steps
+                } else {
+                    config.learning_memory_turns
+                }
+                .unwrap_or(10);
+                let unit = if key == "learning_skill_steps" { "requests" } else { "messages" };
+                [5, 10, 20, 50]
+                    .iter()
+                    .map(|n| choice(&n.to_string(), &format!("{n} {unit}"), *n == now))
+                    .collect()
+            }
             Some("mode") => {
                 let mode = self.selection.mode;
                 #[allow(unused_mut)]
@@ -295,6 +319,15 @@ impl CrackView {
         match key {
             "sandbox" => self.toggle_sandbox(false, cx),
             "network" => self.toggle_sandbox(true, cx),
+            "learning" => {
+                // On unless turned off (see crate::learn::Settings::from_config).
+                let on = !self.ws.config.learning.unwrap_or(true);
+                self.ws.config.learning = Some(on);
+                match crate::config::set_user_top_value(key, on.into()) {
+                    Ok(path) => self.show_toast(format!("Saved to {}", path.display()), false, cx),
+                    Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),
+                }
+            }
             "server_compaction" | "clear_tool_results" => {
                 let config = &mut self.ws.config;
                 let slot = if key == "server_compaction" {
@@ -318,7 +351,7 @@ impl CrackView {
     pub(super) fn open_setting(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match id {
             "effort" => self.open_picker(PickerKind::Effort, window, cx),
-            "sandbox" | "network" | "server_compaction" | "clear_tool_results" => {
+            "sandbox" | "network" | "server_compaction" | "clear_tool_results" | "learning" => {
                 self.toggle_setting(id, cx);
                 self.open_picker(PickerKind::Settings, window, cx);
             }
@@ -355,6 +388,22 @@ impl CrackView {
                 if let Some(effort) = crate::providers::Effort::parse(value) {
                     self.set_effort(effort, cx);
                 }
+            }
+            "learning_skill_steps" | "learning_memory_turns" => {
+                if let Ok(n) = value.parse::<u32>() {
+                    if key == "learning_skill_steps" {
+                        self.ws.config.learning_skill_steps = Some(n);
+                    } else {
+                        self.ws.config.learning_memory_turns = Some(n);
+                    }
+                    match crate::config::set_user_top_value(key, i64::from(n).into()) {
+                        Ok(path) => {
+                            self.show_toast(format!("Saved to {}", path.display()), false, cx)
+                        }
+                        Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),
+                    }
+                }
+                cx.notify();
             }
             "agent" => {
                 if let Some(agent) = crate::tools::Agent::parse(value) {

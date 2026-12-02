@@ -1900,6 +1900,14 @@ impl CrackView {
             .map(|m| m.split_once('/').map_or(m, |(_, name)| name))
             .unwrap_or("the model")
             .to_owned();
+        let tool_running = matches!(
+            self.session.entries.last(),
+            Some(Entry::Tool {
+                state: ToolState::Pending | ToolState::Running,
+                ..
+            })
+        );
+        let step = running.step_started;
         let label = match self.session.entries.last() {
             Some(Entry::Thinking { done: false, .. }) => "Thinking".to_owned(),
             Some(Entry::Tool {
@@ -1947,10 +1955,17 @@ impl CrackView {
                                     "status-clock",
                                     Animation::new(Duration::from_secs(1)).repeat(),
                                     move |el, _| {
-                                        el.child(format!(
-                                            "{label}… {}s",
-                                            started.elapsed().as_secs()
-                                        ))
+                                        // A tool shows its own time: a command that never
+                                        // returns is plain to see, not a quiet turn.
+                                        el.child(if tool_running {
+                                            format!(
+                                                "{label}… {}s (turn {}s)",
+                                                step.elapsed().as_secs(),
+                                                started.elapsed().as_secs()
+                                            )
+                                        } else {
+                                            format!("{label}… {}s", started.elapsed().as_secs())
+                                        })
                                     },
                                 ),
                         ),

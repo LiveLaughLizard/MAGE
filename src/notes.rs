@@ -1,4 +1,4 @@
-//! Notes (the `core` feature): search a folder of the user's markdown notes, and run
+//! Notes (on when the config has `[notes]` with a `dir`): search a folder of the user's markdown notes, and run
 //! Python for arithmetic with the numbers written down first.
 //!
 //! Built for small local models, which do better with one search tool that returns the

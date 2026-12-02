@@ -156,7 +156,7 @@ and how it feels to use.
 - [ ] **Session titles from a small model**: Claude should pick Haiku and OpenAI a
   mini model. Checked on GLM, which has no smaller model configured.
 
-## Core (small local models, `--features core`)
+## Notes (`[notes]` in the config; built for small local models)
 
 Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals/run.py
 --agent crack --crack-profile core`), against Granite 4.1 8B on llama-server.

@@ -123,7 +123,6 @@ impl Workspace {
             memory: self.config.memory.unwrap_or(true),
         }
         .render();
-        #[cfg(feature = "core")]
         let system = if self.config.notes.assistant {
             crate::notes::assistant_prompt(&self.instructions)
         } else {

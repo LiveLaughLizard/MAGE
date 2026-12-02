@@ -332,14 +332,15 @@ pub(crate) async fn turn_loop(
     // was sent back to finish.
     let mut length_continuations = 0;
     let mut stall_nudges = 0;
+    // Replies with only thinking (no answer, no call) sent back to act.
+    let mut silent_nudges = 0;
     // Answers sent back once to fix numbers copied wrong from the notes or Python.
-    #[cfg(feature = "core")]
     let mut misquote_nudges = 0;
     // The last tool call made and how many times in a row (repeats mean a loop).
     let mut last_call: Option<(String, usize)> = None;
-    // Lookups (notes searches, recall) made this turn: the same one gives the same answer,
-    // so a model alternating between two of them is looping too.
-    #[cfg(feature = "core")]
+    // With notes on, lookups (notes searches, recall) made this turn: the same one gives
+    // the same answer, so a model alternating between two of them is looping too.
+    let notes_on = ctx.config.notes.enabled();
     let mut lookups: std::collections::HashMap<String, usize> = Default::default();
 
     // Hooks for the start of a session and for the prompt.
@@ -770,12 +771,27 @@ pub(crate) async fn turn_loop(
                 let _ = events.send(AgentEvent::Message(message));
                 continue;
             }
-            #[cfg(feature = "core")]
             if misquote_nudges < 1
                 && let Some(note) = misquoted(history, &completion.message.text())
             {
                 misquote_nudges += 1;
                 let message = Message::user_text(note);
+                history.push(message.clone());
+                let _ = events.send(AgentEvent::Message(message));
+                continue;
+            }
+            // Only thinking: "Let me add some debug prints." and then nothing. The turn
+            // would end with no answer; ask once for the call or the answer.
+            if silent_nudges < 1
+                && completion.message.text().trim().is_empty()
+                && let Some(thought) = last_thought(&completion.message)
+            {
+                silent_nudges += 1;
+                let message = Message::user_text(format!(
+                    "Your reply was only thinking, ending \"{thought}\", with no answer and no tool \
+                     call. If you meant to do something, make that tool call now; otherwise give \
+                     your answer."
+                ));
                 history.push(message.clone());
                 let _ = events.send(AgentEvent::Message(message));
                 continue;
@@ -837,7 +853,7 @@ pub(crate) async fn turn_loop(
             stop: Option<String>,
             outcome: Option<tools::ToolOutput>,
             hook_permission: Option<crate::hooks::Permission>,
-            /// How many times in a row this exact call has now been made (with `core`,
+            /// How many times in a row this exact call has now been made (with notes on,
             /// for a lookup, how many times this turn, when that's more).
             repeats: usize,
             /// `repeats` counts calls in a row (not calls this turn).
@@ -875,21 +891,18 @@ pub(crate) async fn turn_loop(
                 None => (false, None),
             };
             let signature = format!("{name}\u{0}{input}");
-            #[cfg(feature = "core")]
-            let this_turn = if crate::notes::is_lookup(&name) {
+            let this_turn = if notes_on && crate::notes::is_lookup(&name) {
                 let n = lookups.entry(signature.clone()).or_default();
                 *n += 1;
                 *n
             } else {
                 0
             };
-            #[cfg(not(feature = "core"))]
-            let this_turn = 0;
             // A model can also fan out (searching every colour name it knows) until the
             // context overflows: past a budget, lookups aren't run.
-            #[cfg(feature = "core")]
             let outcome = match outcome {
-                None if crate::notes::is_lookup(&name)
+                None if notes_on
+                    && crate::notes::is_lookup(&name)
                     && lookups.values().sum::<usize>() > crate::notes::LOOKUP_BUDGET =>
                 {
                     Some(tools::ToolOutput::error(
@@ -1330,6 +1343,29 @@ seeing it. Include, under short markdown headings:
 - the exact next step.
 Be concise but leave out nothing needed to continue. Reply with the summary only.";
 
+/// The end of a message's thinking (its last sentence or so), when it has any.
+fn last_thought(message: &Message) -> Option<String> {
+    let thinking: String = message
+        .parts
+        .iter()
+        .filter_map(|p| match p {
+            Part::Thinking { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let thinking = thinking.trim();
+    if thinking.is_empty() {
+        return None;
+    }
+    let tail: Vec<char> = thinking.chars().rev().take(160).collect();
+    let tail: String = tail.into_iter().rev().collect();
+    let start = tail
+        .trim_end_matches(['.', '!', ' '])
+        .rfind(['.', '!', '?', '\n'])
+        .map_or(0, |i| i + 1);
+    Some(tail[start..].trim().to_owned())
+}
+
 /// Whether to compact before the next request: the conversation fills `compact_at` of
 /// the window, or leaves too little room for a reply (see [`fit_output`]). Without the
 /// second test a conversation just under `compact_at` has its replies squeezed to a
@@ -1454,17 +1490,94 @@ pub async fn compact(
             &mut sink,
         )
         .await?;
-    let summary = completion.message.text();
+    let mut summary = completion.message.text();
     if summary.trim().is_empty() {
         anyhow::bail!("the model returned an empty summary");
     }
     spent.add(completion.usage);
+    // Small models write a few lines for an hour's work (31k tokens → 771), and the
+    // session loses its thread. Ask once more for a full one.
+    let before = estimate_tokens(history);
+    let written = (summary.len() / 4) as u64;
+    if too_short(written, before) {
+        request_history.push(completion.message.clone());
+        request_history.push(Message::user_text(format!(
+            "That summary is far too short to continue from (about {written} tokens for a \
+             {before}-token session). Write it again in full: every file created or changed and \
+             how, the exact errors and commands with their results, decisions made, what works \
+             and what doesn't, and the exact next step. Reply with the summary only."
+        )));
+        let mut sink = |_| {};
+        let retry = config
+            .endpoint
+            .complete(
+                client,
+                ChatRequest {
+                    model: &config.model,
+                    system: "You write precise summaries of coding sessions.",
+                    messages: &request_history,
+                    tools: &[],
+                    effort: Effort::Low,
+                    max_tokens: 16_000,
+                    compaction: false,
+                    clear_tool_results_at: None,
+                    web_search: false,
+                    sampling: Default::default(),
+                },
+                &mut sink,
+            )
+            .await;
+        if let Ok(retry) = retry {
+            spent.add(retry.usage);
+            let text = retry.message.text();
+            if text.len() > summary.len() {
+                summary = text;
+            }
+        }
+    }
+    let recent = recent_exchange(history, 6_000);
     Ok((
         vec![Message::user_text(format!(
-            "This conversation was compacted to save context. Summary of everything so far:\n\n{summary}\n\n{next}"
+            "This conversation was compacted to save context. Summary of everything so far:\n\n{summary}\n\n\
+             The last messages before compacting, verbatim (tool output shortened):\n\n{recent}\n\n{next}"
         ))],
         spent,
     ))
+}
+
+/// A summary under 4% of a session of 8k tokens or more is too thin to work from.
+fn too_short(summary_tokens: u64, session_tokens: u64) -> bool {
+    session_tokens >= 8_000 && summary_tokens * 25 < session_tokens
+}
+
+/// The end of the conversation as plain text, newest last, at most about `limit`
+/// characters: what the model was doing just before compacting.
+fn recent_exchange(history: &[Message], limit: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = 0;
+    for message in history.iter().rev() {
+        let who = if message.role == Role::User { "user" } else { "assistant" };
+        for part in message.parts.iter().rev() {
+            let line = match part {
+                Part::Text { text } if !text.trim().is_empty() => format!("[{who}] {}", text.trim()),
+                Part::ToolUse { name, input, .. } => format!("[assistant called {name}] {input}"),
+                Part::ToolResult { content, .. } => {
+                    let short: String = content.chars().take(800).collect();
+                    let more = if content.chars().count() > 800 { " …" } else { "" };
+                    format!("[result] {}{more}", short.trim())
+                }
+                _ => continue,
+            };
+            used += line.len();
+            if used > limit && !lines.is_empty() {
+                lines.reverse();
+                return lines.join("\n");
+            }
+            lines.push(line);
+        }
+    }
+    lines.reverse();
+    lines.join("\n")
 }
 
 /// Asks Claude to compact the conversation itself (on-demand server compaction) and
@@ -1907,7 +2020,6 @@ fn request_was_wrong(error: &anyhow::Error) -> bool {
 
 /// With notes or Python used this turn: a note asking the model to fix the numbers in its
 /// answer that are one digit off a number in the tool results.
-#[cfg(feature = "core")]
 fn misquoted(history: &[Message], answer: &str) -> Option<String> {
     let turn = history
         .iter()
@@ -2209,7 +2321,6 @@ fn inject(history: &mut Vec<Message>, text: &str) {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "core")]
     #[test]
     fn notes_answers_misquoting_python_are_sent_back() {
         let turn = |tool: &str, answer: &str| {
@@ -2314,6 +2425,27 @@ mod tests {
     #[test]
     fn output_limits_fit_the_window() {
         assert_eq!(fit_output(64_000, None, 500_000), 64_000);
+        // A 771-token summary of a 31k session is too short; 3k isn't.
+        assert!(too_short(771, 31_670));
+        assert!(!too_short(3_000, 31_670));
+        assert!(!too_short(100, 5_000));
+        let thought = Message {
+            role: Role::Assistant,
+            parts: vec![Part::Thinking {
+                text: "The server exits. Let me add some debug prints.".into(),
+                signature: None,
+                redacted: None,
+                model: None,
+            }],
+        };
+        assert_eq!(last_thought(&thought).as_deref(), Some("Let me add some debug prints."));
+        let history = vec![
+            Message::user_text("run it"),
+            thought,
+            Message::user_text("ok"),
+        ];
+        let recent = recent_exchange(&history, 6_000);
+        assert!(recent.starts_with("[user] run it") && recent.ends_with("[user] ok"), "{recent}");
         // 25,680 of 32,768 is under 80%, but leaves only ~2.9k for a reply: compact.
         assert!(needs_compaction(32_768, 25_680, 0.8, 16_384));
         assert!(!needs_compaction(32_768, 20_000, 0.8, 16_384));

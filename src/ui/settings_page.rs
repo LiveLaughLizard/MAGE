@@ -225,6 +225,27 @@ impl CrackView {
                 help: "The model explore subagents use to search the code. Auto picks a smaller, faster one from the main model's provider.",
                 control: Control::List(choices("explorer_model")),
             },
+            Row {
+                key: "learning",
+                section: "Agent",
+                title: "Learn from sessions",
+                help: "Now and then after a turn, the model looks back over the conversation and saves memories and skills for you to review. Cheap on a hosted model; minutes on a slow local one.",
+                control: Control::Switch(self.ws.config.learning.unwrap_or(true)),
+            },
+            Row {
+                key: "learning_skill_steps",
+                section: "Agent",
+                title: "Skill review every",
+                help: "Model requests without a skill saved before the model looks for one. More means rarer reviews.",
+                control: Control::Choices(choices("learning_skill_steps")),
+            },
+            Row {
+                key: "learning_memory_turns",
+                section: "Agent",
+                title: "Memory review every",
+                help: "Your messages without a memory saved before the model looks for one. More means rarer reviews.",
+                control: Control::Choices(choices("learning_memory_turns")),
+            },
         ]);
         if cfg!(feature = "cloud") {
             rows.extend([
@@ -699,7 +720,8 @@ impl CrackView {
                         theme::muted()
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| match key {
-                        "sandbox" | "network" | "server_compaction" | "clear_tool_results" => {
+                        "sandbox" | "network" | "server_compaction" | "clear_tool_results"
+                        | "learning" => {
                             this.toggle_setting(key, cx)
                         }
                         "sidebar" => this.toggle_sidebar(window, cx),

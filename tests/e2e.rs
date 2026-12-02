@@ -536,7 +536,6 @@ fn almost_right_calls_are_repaired_and_loops_are_stopped() {
     assert!(results[5]["output"].as_str().unwrap().contains("Not run"));
 }
 
-#[cfg(feature = "core")]
 #[test]
 fn notes_searches_alternating_in_a_loop_are_stopped() {
     let env = Env::new("notes-loop");
@@ -569,7 +568,6 @@ fn notes_searches_alternating_in_a_loop_are_stopped() {
     assert!(results[8].starts_with("Not run"), "{}", results[8]);
 }
 
-#[cfg(feature = "core")]
 #[test]
 fn notes_lookups_past_the_budget_are_not_run() {
     let env = Env::new("notes-budget");
@@ -599,6 +597,30 @@ fn notes_lookups_past_the_budget_are_not_run() {
         "{}",
         results[12]
     );
+}
+
+#[test]
+fn commands_still_running_at_the_timeout_move_to_the_background() {
+    // A server run in the foreground: it isn't killed at the timeout but kept running,
+    // and the model is told so, with what it printed.
+    let env = Env::new("adopt");
+    let events = env.run(
+        &steps(json!([
+            ["bash", {"command": "echo listening on 3000; sleep 3; echo still here", "timeout": 1}],
+            ["bash", {"command": "sleep 3"}],
+            ["bash_output", {"shell_id": "bg1"}]
+        ])),
+        &["--permission-mode", "auto"],
+    );
+    let results: Vec<&str> = events
+        .iter()
+        .filter(|e| e["type"] == "tool_result")
+        .map(|e| e["output"].as_str().unwrap())
+        .collect();
+    assert!(results[0].contains("moved to the background as bg1"), "{}", results[0]);
+    assert!(results[0].contains("listening on 3000"), "{}", results[0]);
+    // It went on running: what it printed later is in the background log.
+    assert!(results[2].contains("still here"), "{}", results[2]);
 }
 
 #[test]

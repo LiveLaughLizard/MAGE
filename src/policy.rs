@@ -704,7 +704,6 @@ impl Policy {
             };
         }
         // Python is a shell command, with the same rules.
-        #[cfg(feature = "core")]
         if tool == "run_python" {
             let code = input["code"].as_str().unwrap_or_default();
             return self.check(
@@ -1195,7 +1194,6 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "core")]
     #[test]
     fn python_follows_the_shell_rules() {
         let input = json!({"plan": "2 + 2", "code": "print(2 + 2)"});

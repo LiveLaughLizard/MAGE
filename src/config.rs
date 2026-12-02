@@ -106,8 +106,7 @@ pub struct Config {
     /// A shared kanban server (`crack kanban serve` elsewhere) the window's kanban uses
     /// instead of this computer's own boards.
     pub kanban_server: Option<String>,
-    /// The notes folder that `search_notes` searches (`[notes]`, the `core` feature).
-    #[cfg(feature = "core")]
+    /// The notes folder that `search_notes` searches (`[notes]`; without a `dir` the notes tools are off).
     pub notes: crate::notes::Settings,
     /// An outside memory service (`[memory_service]`, from the user's own config only).
     pub memory_service: crate::memory_service::Settings,
@@ -412,7 +411,6 @@ impl Config {
         if layer.kanban_server.is_some() {
             self.kanban_server = layer.kanban_server;
         }
-        #[cfg(feature = "core")]
         if layer.notes != Default::default() {
             self.notes = layer.notes;
         }

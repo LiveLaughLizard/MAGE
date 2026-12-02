@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
 
 const MAX_OUTPUT: usize = 30_000;
 const MAX_LINE: usize = 2_000;
@@ -381,7 +380,6 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     all.push(crate::schedule::spec());
     #[cfg(feature = "kanban")]
     all.push(crate::kanban::spec());
-    #[cfg(feature = "core")]
     if ctx.config.notes.enabled() {
         all.extend(crate::notes::specs());
     }
@@ -1068,7 +1066,6 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                 })
         }
         "todowrite" => todowrite(input, ctx),
-        #[cfg(feature = "core")]
         "search_notes" => crate::notes::search(input, &ctx.config.notes, &ctx.cwd, &ctx.http)
             .await
             .map(|text| {
@@ -1080,7 +1077,6 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                     },
                 )
             }),
-        #[cfg(feature = "core")]
         "run_python" => match (str_arg(input, "plan"), str_arg(input, "code")) {
             (Some(plan), Some(code)) if !plan.trim().is_empty() && !code.trim().is_empty() => {
                 bash(
@@ -1321,6 +1317,11 @@ impl Drop for KillGroup {
     }
 }
 
+/// The short line shown in the window for a command moved to the background.
+fn shown_detail(id: &str, timeout: u64) -> String {
+    format!("Still running after {timeout}s; moved to the background as {id}.")
+}
+
 /// PATH for shell commands: the user's, plus the built-in `rg` when ripgrep isn't installed.
 fn shell_path() -> std::ffi::OsString {
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -1385,24 +1386,25 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     crate::procs::own_group(&mut cmd);
     let mut child = cmd.spawn()?;
     let mut group = KillGroup::new(child.id());
-    let mut stdout = child.stdout.take().expect("piped");
-    let mut stderr = child.stderr.take().expect("piped");
-    let collect = async {
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let (a, b, status) = tokio::join!(
-            stdout.read_to_end(&mut out),
-            stderr.read_to_end(&mut err),
-            child.wait()
-        );
-        a?;
-        b?;
-        anyhow::Ok((out, err, status?))
+    // Output is pumped into memory by tasks of its own, so a command still running at
+    // the timeout can be handed, output and all, to the background shells.
+    use crate::background::{Sink, SharedSink, drain, pump};
+    let out_sink: SharedSink = Arc::new(Mutex::new(Sink::Memory(Vec::new())));
+    let err_sink: SharedSink = Arc::new(Mutex::new(Sink::Memory(Vec::new())));
+    let out_task = tokio::spawn(pump(child.stdout.take().expect("piped"), out_sink.clone()));
+    let err_task = tokio::spawn(pump(child.stderr.take().expect("piped"), err_sink.clone()));
+    let finished = async {
+        let status = child.wait().await?;
+        // The pipes close when the command (and anything holding them) exits.
+        let _ = out_task.await;
+        let _ = err_task.await;
+        anyhow::Ok(status)
     };
-    let (text, code, timed_out) =
-        match tokio::time::timeout(Duration::from_secs(timeout), collect).await {
+    let waited = tokio::time::timeout(Duration::from_secs(timeout), finished).await;
+    let (text, code) = match waited {
             Ok(result) => {
-                let (out, err, status) = result?;
+                let status = result?;
+                let (out, err) = (drain(&out_sink), drain(&err_sink));
                 // Finished: leave anything it started in the background alone.
                 group.0 = None;
                 let mut text = String::from_utf8_lossy(&out).into_owned();
@@ -1413,9 +1415,43 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
                     }
                     text.push_str(&err);
                 }
-                (text, status.code(), false)
+                (text, status.code())
             }
-            Err(_) => (String::new(), None, true),
+            Err(_) => {
+                // Still running: a server, a watcher or a long build. Keep it going in
+                // the background instead of killing it.
+                group.0 = None;
+                group.1 = None;
+                let (id, so_far) = crate::background::adopt(
+                    child,
+                    &[&out_sink, &err_sink],
+                    command,
+                    &ctx.session_id,
+                )?;
+                let so_far = truncate_middle(so_far.trim_end(), MAX_OUTPUT);
+                let shown = if so_far.trim().is_empty() {
+                    "(no output yet)".to_owned()
+                } else {
+                    so_far
+                };
+                return Ok(ToolOutput::ok(
+                    format!(
+                        "Still running after {timeout}s, so it was moved to the background as \
+                         {id} instead of being stopped. It is running now: do not start it \
+                         again, and don't kill it unless the user asks. A server keeps running \
+                         like this; that is normal.\n\nOutput so far:\n{shown}\n\n\
+                         Read new output with bash_output (shell_id \"{id}\"); stop it with \
+                         kill_shell. Next time, start servers and watchers with \
+                         `run_in_background: true`."
+                    ),
+                    ToolMeta {
+                        kind: DisplayKind::Shell,
+                        title: format!("$ {command} (still running: background {id})"),
+                        detail: Some(shown_detail(&id, timeout)),
+                        ..Default::default()
+                    },
+                ));
+            }
         };
     // Long build and test logs: errors, warnings and the summary, with the rest saved.
     let text = match ctx.trim_output.then(|| crate::noise::trim(&text)).flatten() {
@@ -1424,16 +1460,14 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     };
     let text = truncate_middle(text.trim_end(), MAX_OUTPUT);
     let mut content = text.clone();
-    if timed_out {
-        content = format!("Command timed out after {timeout}s and was killed.");
-    } else if code != Some(0) {
+    if code != Some(0) {
         content.push_str(&format!(
             "\n\n(exit code {})",
             code.map_or("signal".to_owned(), |c| c.to_string())
         ));
     }
     Ok(ToolOutput {
-        is_error: timed_out,
+        is_error: false,
         meta: ToolMeta {
             kind: DisplayKind::Shell,
             title: format!("$ {command}"),

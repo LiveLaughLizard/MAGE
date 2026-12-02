@@ -28,6 +28,8 @@ pub(super) struct Running {
     pub started: Instant,
     /// When the model last sent anything; a long gap shows a "working" row.
     pub last_event: Instant,
+    /// When the current tool call (or model request) began, for the status line.
+    pub step_started: Instant,
     /// Notes for the running turn (`/btw`, ctrl-enter), read before its next request.
     pub asides: Arc<Mutex<Vec<String>>>,
 }
@@ -1313,6 +1315,7 @@ impl CrackView {
             asides,
             started: Instant::now(),
             last_event: Instant::now(),
+            step_started: Instant::now(),
         });
 
         // Events belong to the tab that started the turn, even after switching away.
@@ -1369,6 +1372,9 @@ impl CrackView {
         self.session.apply(&event, agent, model);
         if let Some(running) = self.running.as_mut() {
             running.last_event = Instant::now();
+            if matches!(event, AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }) {
+                running.step_started = Instant::now();
+            }
         }
         if let AgentEvent::Done { interrupted, .. } = event {
             // Notes the turn ended before reading go first in the queue.
@@ -3099,6 +3105,9 @@ impl CrackView {
         state.session.apply(&event, agent, model);
         if let Some(running) = state.running.as_mut() {
             running.last_event = Instant::now();
+            if matches!(event, AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }) {
+                running.step_started = Instant::now();
+            }
         }
         if let AgentEvent::Done { .. } = event {
             if let Some(running) = state.running.take() {
@@ -3155,8 +3164,22 @@ impl CrackView {
     /// Saves a tab's session (whatever changed since its last save).
     /// Summarizes the active tab's conversation now (`/compact`).
     fn compact_now(&mut self, cx: &mut Context<Self>) {
-        if self.running.is_some() {
-            self.show_toast("Wait for the reply to finish, then compact.", true, cx);
+        if let Some(running) = &self.running {
+            let doing = match self.session.entries.last() {
+                Some(Entry::Tool { meta, .. }) => {
+                    format!("`{}` has been running", meta.title.chars().take(80).collect::<String>())
+                }
+                _ => "The reply has been running".to_owned(),
+            };
+            let note = format!(
+                "Can't compact yet: {doing} for {}s. Press Esc to stop the turn, then /compact.",
+                running.step_started.elapsed().as_secs()
+            );
+            let agent = self.selection.agent;
+            let model = self.selection.model.clone().unwrap_or_default();
+            self.session
+                .apply(&crate::agent::AgentEvent::Notice(note), agent, &model);
+            cx.notify();
             return;
         }
         if self.session.messages.len() < 2 {
