@@ -1712,6 +1712,10 @@ model server (OpenAI and Anthropic protocols) for trying MAGE without an API key
 MAGE_BASE_URL=http://127.0.0.1:8765/v1 cargo run -- run -m custom/mock "run: ls"
 ```
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setting up, testing and sending changes.
+
 ## Code of Conduct
 
 Taking part in MAGE's issues, pull requests and discussions means following the
