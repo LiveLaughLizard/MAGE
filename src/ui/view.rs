@@ -33,6 +33,8 @@ pub(super) struct Running {
     pub compacting: Option<Instant>,
     /// Notes for the running turn (`/btw`, ctrl-enter), read before its next request.
     pub asides: Arc<Mutex<Vec<String>>>,
+    /// The running turn's permission mode: switching mode changes it at once.
+    pub mode: Arc<Mutex<crate::policy::Mode>>,
 }
 
 #[derive(Clone)]
@@ -1375,6 +1377,7 @@ impl MageView {
         config.session_rules = self.session_rules.clone();
         let asides: Arc<Mutex<Vec<String>>> = Arc::default();
         config.asides = asides.clone();
+        let mode = config.live_mode.clone();
         let tools = self
             .ws
             .tool_context(&self.session.id, self.todos.clone(), None);
@@ -1383,6 +1386,7 @@ impl MageView {
         self.running = Some(Running {
             cancel: cancel_tx,
             asides,
+            mode,
             started: Instant::now(),
             last_event: Instant::now(),
             step_started: Instant::now(),
@@ -3700,16 +3704,34 @@ impl MageView {
             return;
         }
         self.selection.mode = mode;
-        let note = if self.running.is_some() {
-            " (from the next message)"
-        } else {
-            ""
-        };
-        self.show_toast(
-            format!("Permission mode: {}{note}", mode.label()),
-            false,
-            cx,
-        );
+        // A turn already running switches too, from its next tool call.
+        if let Some(running) = &self.running {
+            *running.mode.lock().unwrap_or_else(|e| e.into_inner()) = mode;
+        }
+        // And what it's waiting on is asked again: allowed if the new mode would allow it.
+        let allowed = self.approvals.get(&self.tab_id).is_some_and(|request| {
+            !matches!(request.tool.as_str(), "question" | "review_batch")
+                && matches!(
+                    crate::policy::Policy::new(
+                        &self.ws.config.permissions,
+                        &self.ws.cwd,
+                        mode,
+                        crate::policy::Sandbox::resolve(&self.ws.config.permissions)
+                            .for_mode(mode)
+                            .active(),
+                    )
+                    .with_session_rules(&self.session_rules.lock().unwrap())
+                    .check(&request.tool, &request.input),
+                    crate::policy::Decision::Allow
+                )
+        });
+        if allowed && let Some(request) = self.approvals.remove(&self.tab_id) {
+            self.approval_expanded.remove(&self.tab_id);
+            self.review_hunks.remove(&self.tab_id);
+            let _ = request.respond.send(crate::policy::Answer::Once);
+        }
+        self.show_toast(format!("Permission mode: {}", mode.label()), false, cx);
+        cx.notify();
     }
 
     pub(super) fn toggle_yolo(&mut self, cx: &mut Context<Self>) {

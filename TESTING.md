@@ -291,6 +291,13 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   (kill it) in a big project, relaunch, see the window straight away and the picker a
   moment later, with "reopen_tabs" on and off.
 
+- [ ] **Switching mode during a turn applies at once**: the running turn (and its
+  subagents) uses the new mode from its next tool call, sandbox included, and an
+  approval already waiting is allowed if the new mode would allow it (commits and
+  scheduled jobs still ask). Check: start a turn in normal mode, wait for an approval
+  card, type `/yolo`, and see the card go and the command run; then `/normal` and see
+  the next risky command ask again.
+
 - [ ] **YOLO mode skips the sandbox**: commands run unsandboxed in YOLO (not with a
   forced build or `require_sandbox`), so writes outside the project go through; the
   sidebar's Sandbox line says "off in YOLO mode". The e2e test covers `mage run`.
