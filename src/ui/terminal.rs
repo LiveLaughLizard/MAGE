@@ -1,31 +1,52 @@
 //! The terminal pane: a real shell in the window (ctrl-`), drawn from an
 //! `alacritty_terminal` grid. It starts in the project directory; keys go to the shell
-//! while it has focus, except mage's ctrl-x chords.
+//! while it has focus, except mage's ctrl-x chords and the pane's own: ctrl-shift-c and
+//! ctrl-shift-v copy and paste, and ctrl-(shift-)up/down resize it. The mouse selects
+//! text, and drags the divider along the top to resize.
 
 use super::theme;
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, Term, TermMode};
+use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use gpui::{
-    App, Context, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, IntoElement,
-    KeyDownEvent, ParentElement, Render, ScrollWheelEvent, SharedString, Styled, StyledText,
-    Window, div, prelude::*, px,
+    App, Context, CursorStyle, DispatchPhase, FocusHandle, Focusable, FontWeight, HighlightStyle,
+    Hsla, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Render, ScrollWheelEvent, SharedString, Styled, StyledText, Window,
+    canvas, div, prelude::*, px,
 };
 use std::borrow::Cow;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// A line's color runs: byte ranges and their styles.
 type Runs = Vec<(std::ops::Range<usize>, HighlightStyle)>;
 
-/// The pane's height.
-pub const HEIGHT: f32 = 280.;
+/// The pane's height until it's resized.
+const DEFAULT_HEIGHT: f32 = 280.;
 const LINE: f32 = 18.;
 const PAD: f32 = 10.;
+/// The grab area along the top edge for dragging the pane taller or shorter.
+const DIVIDER: f32 = 6.;
+/// How much ctrl-up/down (one line) and ctrl-shift-up/down resize the pane.
+const SMALL_STEP: f32 = LINE;
+const BIG_STEP: f32 = 8. * LINE;
+/// The pane never gets shorter than four lines...
+const MIN_HEIGHT: f32 = 4. * LINE + 2. * PAD;
+/// ...or so tall that it leaves less than this for the conversation and the prompt.
+const KEEP_ABOVE: f32 = 200.;
+
+/// The height the pane may have in a window `viewport` tall.
+fn clamp_height(height: f32, viewport: f32) -> f32 {
+    height.clamp(MIN_HEIGHT, (viewport - KEEP_ABOVE).max(MIN_HEIGHT))
+}
 
 #[derive(Clone)]
 struct Listener(tokio::sync::mpsc::UnboundedSender<TermEvent>);
@@ -70,6 +91,18 @@ pub struct TerminalPane {
     size: Size,
     pub title: String,
     pub exited: bool,
+    /// The pane's height in logical pixels (kept between runs).
+    height: f32,
+    /// The window's height at the last render, to keep the pane inside it.
+    viewport: f32,
+    /// A cell's width at the last render, and where the pane was drawn: for turning
+    /// mouse positions into cells.
+    cell_width: f32,
+    origin: Rc<Cell<gpui::Point<Pixels>>>,
+    /// Dragging the divider: the mouse's y and the height when the drag began.
+    resizing: Option<(Pixels, f32)>,
+    /// The left button is down after a press in the text: moving extends the selection.
+    selecting: bool,
 }
 
 impl TerminalPane {
@@ -94,6 +127,14 @@ impl TerminalPane {
             focus: cx.focus_handle(),
             size,
             title: String::new(),
+            height: crate::state::State::load()
+                .terminal_height
+                .unwrap_or(DEFAULT_HEIGHT),
+            viewport: f32::MAX,
+            cell_width: 8.,
+            origin: Rc::default(),
+            resizing: None,
+            selecting: false,
         }
     }
 
@@ -159,7 +200,7 @@ impl TerminalPane {
     fn fit(&mut self, width: f32, cell_width: f32, cx: &mut Context<Self>) {
         let size = Size {
             cols: (((width - 2. * PAD) / cell_width).floor() as usize).max(20),
-            lines: (((HEIGHT - 2. * PAD) / LINE).floor() as usize).max(4),
+            lines: (((self.height - 2. * PAD) / LINE).floor() as usize).max(4),
         };
         if let Some((cwd, listener, rx)) = self.pending.take() {
             self.size = size;
@@ -183,13 +224,162 @@ impl TerminalPane {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if let Some(command) = pane_key(&event.keystroke) {
+            match command {
+                PaneKey::Copy => self.copy(cx),
+                PaneKey::Paste => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        self.paste(&text);
+                    }
+                }
+                PaneKey::Resize(by) => self.resize_by(by),
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let app_cursor = self.term.lock().mode().contains(TermMode::APP_CURSOR);
         if let Some(bytes) = key_bytes(&event.keystroke, app_cursor) {
-            // Typing brings the view back to the bottom.
-            self.term.lock().scroll_display(Scroll::Bottom);
+            // Typing brings the view back to the bottom, and ends the selection.
+            let mut term = self.term.lock();
+            term.scroll_display(Scroll::Bottom);
+            term.selection = None;
+            drop(term);
             self.write(bytes);
             cx.stop_propagation();
+            cx.notify();
         }
+    }
+
+    /// Puts the selected text on the clipboard (nothing selected: nothing happens).
+    fn copy(&self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        self.term
+            .lock()
+            .selection_to_string()
+            .filter(|text| !text.is_empty())
+    }
+
+    /// Types `text` into the shell, marked as a paste when the program asked for that
+    /// (so a shell doesn't run pasted lines as they arrive).
+    fn paste(&self, text: &str) {
+        let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        self.term.lock().scroll_display(Scroll::Bottom);
+        self.write(paste_bytes(text, bracketed));
+    }
+
+    /// Makes the pane taller (positive) or shorter, within the window, and remembers it.
+    fn resize_by(&mut self, by: f32) {
+        self.set_height(self.height + by);
+        let height = self.height;
+        crate::state::State::update(|s| s.terminal_height = Some(height));
+    }
+
+    fn set_height(&mut self, height: f32) {
+        self.height = clamp_height(height, self.viewport);
+    }
+
+    /// The cell under a point in the window, and which half of it.
+    fn cell_at(&self, position: gpui::Point<Pixels>) -> (Point, Side) {
+        let origin = self.origin.get();
+        let x = f32::from(position.x - origin.x) - PAD;
+        let y = f32::from(position.y - origin.y) - PAD;
+        let column = (x / self.cell_width).max(0.);
+        let side = if column.fract() < 0.5 {
+            Side::Left
+        } else {
+            Side::Right
+        };
+        let column = (column as usize).min(self.size.cols.saturating_sub(1));
+        let line = ((y / LINE).max(0.) as usize).min(self.size.lines.saturating_sub(1));
+        let offset = self.term.lock().grid().display_offset();
+        (
+            viewport_to_point(offset, Point::new(line, Column(column))),
+            side,
+        )
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus);
+        match event.button {
+            MouseButton::Left => {
+                let (point, side) = self.cell_at(event.position);
+                let mut term = self.term.lock();
+                match (
+                    &mut term.selection,
+                    event.click_count,
+                    event.modifiers.shift,
+                ) {
+                    // Shift-click extends what's selected.
+                    (Some(selection), 1, true) => selection.update(point, side),
+                    _ => {
+                        let kind = match event.click_count {
+                            1 => SelectionType::Simple,
+                            2 => SelectionType::Semantic,
+                            _ => SelectionType::Lines,
+                        };
+                        term.selection = Some(Selection::new(kind, point, side));
+                    }
+                }
+                self.selecting = true;
+            }
+            // As in other terminals on X11 and Wayland, the middle button pastes what was
+            // last selected anywhere.
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            MouseButton::Middle => {
+                if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
+                    self.paste(&text);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// The mouse moved anywhere in the window: a divider drag or a selection follows it.
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        if let Some((start_y, start_height)) = self.resizing {
+            // Up is taller: the divider is the pane's top edge.
+            self.set_height(start_height + f32::from(start_y - event.position.y));
+            cx.notify();
+        } else if self.selecting {
+            let (point, side) = self.cell_at(event.position);
+            if let Some(selection) = &mut self.term.lock().selection {
+                selection.update(point, side);
+            }
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        if self.resizing.take().is_some() {
+            let height = self.height;
+            crate::state::State::update(|s| s.terminal_height = Some(height));
+        }
+        if std::mem::take(&mut self.selecting) {
+            // Selecting also fills the middle-click clipboard, as other apps there do.
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            if let Some(text) = self.selected_text() {
+                cx.write_to_primary(gpui::ClipboardItem::new_string(text));
+            }
+        }
+        cx.notify();
     }
 
     fn on_scroll(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
@@ -230,6 +420,12 @@ impl TerminalPane {
                 (bg != Color::Named(NamedColor::Background)).then(|| color(bg, colors, false));
             if cell.flags.contains(Flags::DIM) {
                 fg.a *= 0.6;
+            }
+            if content
+                .selection
+                .is_some_and(|selection| selection.contains(indexed.point))
+            {
+                bg = Some(theme::selection());
             }
             let at_cursor = show_cursor && indexed.point == cursor;
             if at_cursor {
@@ -272,6 +468,46 @@ fn window_size(size: Size, cell_width: f32) -> WindowSize {
         num_cols: size.cols as u16,
         cell_width: cell_width as u16,
         cell_height: LINE as u16,
+    }
+}
+
+/// A key the pane handles itself rather than send to the shell.
+#[derive(Debug, PartialEq)]
+enum PaneKey {
+    Copy,
+    Paste,
+    /// Taller (positive) or shorter, in pixels.
+    Resize(f32),
+}
+
+/// The pane's own keys. ctrl-c and ctrl-v stay the shell's (interrupt, and quoted
+/// insert), so copy and paste take shift, as in other Linux terminals; on macOS cmd-c
+/// and cmd-v work too.
+fn pane_key(keystroke: &gpui::Keystroke) -> Option<PaneKey> {
+    let m = &keystroke.modifiers;
+    let key = keystroke.key.to_ascii_lowercase();
+    match key.as_str() {
+        "c" if (m.control && m.shift && !m.alt) || (m.platform && !m.shift) => Some(PaneKey::Copy),
+        "v" if (m.control && m.shift && !m.alt) || (m.platform && !m.shift) => Some(PaneKey::Paste),
+        "insert" if m.shift && !m.control => Some(PaneKey::Paste),
+        "up" | "down" if m.control && !m.alt && !m.platform => {
+            let step = if m.shift { BIG_STEP } else { SMALL_STEP };
+            Some(PaneKey::Resize(if key == "up" { step } else { -step }))
+        }
+        _ => None,
+    }
+}
+
+/// What pasting `text` sends: line breaks as the enter key, and wrapped in the
+/// bracketed-paste markers when the program asked for them (with any markers inside
+/// the text taken out, so it can't end the paste early).
+fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    if bracketed {
+        let text = text.replace("\x1b[200~", "").replace("\x1b[201~", "");
+        format!("\x1b[200~{text}\x1b[201~").into_bytes()
+    } else {
+        text.into_bytes()
     }
 }
 
@@ -414,8 +650,57 @@ impl Render for TerminalPane {
                 .width,
         ) / 100.;
         let cell_width = if cell_width > 1. { cell_width } else { 8. };
+        self.cell_width = cell_width;
+        // A smaller window can leave the pane too tall: it shrinks with it.
+        self.viewport = f32::from(window.viewport_size().height);
+        self.set_height(self.height);
         self.fit(f32::from(window.viewport_size().width), cell_width, cx);
         let lines = self.lines();
+
+        // Where the pane is drawn (for mouse positions), and the mouse anywhere in the
+        // window while a drag that began here goes on.
+        let (origin, pane) = (self.origin.clone(), cx.entity().downgrade());
+        let tracker = canvas(
+            move |bounds, _, _| origin.set(bounds.origin),
+            move |_, _, window, _| {
+                let moved = pane.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        let _ = moved.update(cx, |pane, cx| pane.on_mouse_move(event, cx));
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        let _ = pane.update(cx, |pane, cx| pane.on_mouse_up(event, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        // The top edge: drag it to make the pane taller or shorter.
+        let divider = div()
+            .id("terminal-divider")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(DIVIDER))
+            .cursor(CursorStyle::ResizeUpDown)
+            .hover(|d| d.bg(theme::border()))
+            .when(self.resizing.is_some(), |d| d.bg(theme::primary()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    // Not the start of a selection in the text below.
+                    cx.stop_propagation();
+                    this.resizing = Some((event.position.y, this.height));
+                    cx.notify();
+                }),
+            );
+
         let mut body = div()
             .id("terminal")
             .key_context("Terminal")
@@ -424,8 +709,17 @@ impl Render for TerminalPane {
             .on_scroll_wheel(
                 cx.listener(|this, event: &ScrollWheelEvent, _, cx| this.on_scroll(event, cx)),
             )
-            .on_click(cx.listener(|this, _, window, _| window.focus(&this.focus)))
-            .h(px(HEIGHT))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event, window, cx| this.on_mouse_down(event, window, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, event, window, cx| this.on_mouse_down(event, window, cx)),
+            )
+            .cursor(CursorStyle::IBeam)
+            .relative()
+            .h(px(self.height))
             .w_full()
             .flex_none()
             .p(px(PAD))
@@ -462,13 +756,13 @@ impl Render for TerminalPane {
                     .child("The shell exited; ctrl-` starts a new one."),
             );
         }
-        body
+        body.child(tracker).child(divider)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::key_bytes;
+    use super::*;
     use gpui::Keystroke;
 
     fn keys(text: &str, app_cursor: bool) -> Vec<u8> {
@@ -492,5 +786,46 @@ mod tests {
         assert_eq!(keys("a", false), b"a");
         assert_eq!(keys("shift-a", false), b"A");
         assert_eq!(keys("ctrl-[", false), [0x1b]);
+    }
+
+    fn pane(text: &str) -> Option<PaneKey> {
+        pane_key(&Keystroke::parse(text).unwrap())
+    }
+
+    #[test]
+    fn the_pane_keeps_copy_paste_and_resize_keys_for_itself() {
+        assert_eq!(pane("ctrl-shift-c"), Some(PaneKey::Copy));
+        assert_eq!(pane("ctrl-shift-v"), Some(PaneKey::Paste));
+        assert_eq!(pane("shift-insert"), Some(PaneKey::Paste));
+        assert_eq!(pane("cmd-c"), Some(PaneKey::Copy));
+        assert_eq!(pane("ctrl-up"), Some(PaneKey::Resize(SMALL_STEP)));
+        assert_eq!(pane("ctrl-down"), Some(PaneKey::Resize(-SMALL_STEP)));
+        assert_eq!(pane("ctrl-shift-up"), Some(PaneKey::Resize(BIG_STEP)));
+        assert_eq!(pane("ctrl-shift-down"), Some(PaneKey::Resize(-BIG_STEP)));
+        // Still the shell's: interrupt, quoted insert, plain arrows.
+        assert_eq!(pane("ctrl-c"), None);
+        assert_eq!(pane("ctrl-v"), None);
+        assert_eq!(pane("up"), None);
+        assert_eq!(pane("shift-up"), None);
+    }
+
+    #[test]
+    fn pastes_send_line_breaks_as_enter_and_bracket_when_asked() {
+        assert_eq!(paste_bytes("ls\npwd\r\n", false), b"ls\rpwd\r");
+        assert_eq!(paste_bytes("ls\n", true), b"\x1b[200~ls\r\x1b[201~");
+        // A pasted end marker can't end the paste early and run the rest.
+        assert_eq!(
+            paste_bytes("a\x1b[201~rm -rf x\n", true),
+            b"\x1b[200~arm -rf x\r\x1b[201~"
+        );
+    }
+
+    #[test]
+    fn the_pane_stays_between_four_lines_and_leaving_room_above() {
+        assert_eq!(clamp_height(10., 1000.), MIN_HEIGHT);
+        assert_eq!(clamp_height(5000., 1000.), 1000. - KEEP_ABOVE);
+        assert_eq!(clamp_height(300., 1000.), 300.);
+        // A window too small for both: the four lines win.
+        assert_eq!(clamp_height(300., 150.), MIN_HEIGHT);
     }
 }

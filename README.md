@@ -637,7 +637,15 @@ whatever MAGE starts (scheduled jobs, web UI turns) runs in it too.
 **`` ctrl-` ``** opens a terminal at the bottom of the window: your shell, in the project
 directory, with colors, full-screen programs and scrollback (the mouse wheel). While it
 has focus every key goes to the shell (ctrl-c, esc, tab, ctrl-d) except MAGE's ctrl-x
-chords; `` ctrl-` `` again hides it (the shell keeps running) and goes back to the prompt.
+chords and the pane's own keys below; `` ctrl-` `` again hides it (the shell keeps
+running) and goes back to the prompt.
+
+- **Resize** by dragging the divider along its top edge, or with **ctrl-up/down** (a
+  line at a time) and **ctrl-shift-up/down** (eight lines). The height is remembered.
+- **Select** text with the mouse (double-click for a word, triple-click for a line,
+  shift-click to extend). **ctrl-shift-c** copies it; **ctrl-shift-v** or
+  **shift-insert** pastes (cmd-c and cmd-v on macOS). On Linux, selecting also fills
+  the middle-click clipboard, and the middle button pastes it.
 
 ### Keybindings
 

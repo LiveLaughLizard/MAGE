@@ -38,6 +38,9 @@ pub struct State {
     /// The model last picked (`provider/model`): new tabs and the next start use it.
     #[serde(default)]
     pub model: Option<String>,
+    /// The terminal pane's height in logical pixels, as last dragged or resized.
+    #[serde(default)]
+    pub terminal_height: Option<f32>,
 }
 
 /// The state as last loaded or saved by this process. Saves go through the store's

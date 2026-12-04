@@ -285,6 +285,9 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   title and sidebar update; cancel the picker and see nothing change; try it during a
   turn and get "Wait for the turn to finish first."
 
+- [ ] **Terminal pane copy and paste on macOS**: cmd-c and cmd-v (the rest of the
+  pane's resizing and selecting is checked on Linux; see Checked).
+
 - [ ] **Recovering an interrupted turn doesn't hold up the window**: the repair (which
   snapshots the project) runs in the background; the window opens at once, then tabs
   are restored and the Recover picker opens when it's done. Check: close mage mid-turn
@@ -314,6 +317,12 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   in GitHub Actions.
 
 ## Checked
+
+- 2026-12-04: **Terminal pane resizing, selecting, copy and paste** (Linux, KDE on
+  Wayland): the user dragged the divider, resized with ctrl-up/down and
+  ctrl-shift-up/down, selected text with the mouse, and copied and pasted in and out of
+  the pane in a debug build; all worked. Key handling, paste bytes and the height
+  limits also have unit tests.
 
 - 2026-11-28: **GLM on Z.ai** (`glm-5.4`): `clear_thinking: false`, `tool_stream`,
   temperature 1.0 and `reasoning_effort` together; `thinking: disabled` on GLM 5.2,
