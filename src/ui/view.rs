@@ -6,7 +6,6 @@ use super::picker::{Picker, PickerEvent, PickerItem, PickerKind};
 use super::providers::{ProvidersDialog, ProvidersEvent};
 use super::*;
 use crate::agent::{self, AgentEvent};
-use crate::context;
 use crate::providers::{Effort, Role};
 use crate::session::{Entry, Session};
 use crate::tools::{Agent, Todo};
@@ -307,6 +306,9 @@ pub struct MageView {
     pub(super) review_hunks: HashMap<u64, ReviewHunks>,
     /// Tabs whose approval card shows the whole command (clicked open), not its first lines.
     pub(super) approval_expanded: std::collections::HashSet<u64>,
+    /// The location shown (directory and branch), and when and for which directory it
+    /// was read: rendering asks on every frame, and the branch only changes now and then.
+    pub(super) location_cache: std::cell::RefCell<Option<(Instant, std::path::PathBuf, String)>>,
     /// The model's questions waiting in a tab: the options picked for each.
     pub(super) question_picks: HashMap<u64, Vec<Vec<usize>>>,
     /// Goals being worked toward, by tab.
@@ -396,7 +398,7 @@ impl MageView {
         let mut toast = None;
         if let Some(id) = session_id {
             let id = if id == "last" {
-                Session::list(&context::project_root(&ws.cwd))
+                Session::list(&ws.root)
                     .first()
                     .map(|s| s.id.clone())
                     .unwrap_or_default()
@@ -444,6 +446,7 @@ impl MageView {
             approvals: HashMap::new(),
             review_hunks: HashMap::new(),
             approval_expanded: Default::default(),
+            location_cache: Default::default(),
             question_picks: HashMap::new(),
             goals: HashMap::new(),
             stash: Vec::new(),
@@ -518,26 +521,42 @@ impl MageView {
         });
         view.connect_mcp(None, cx);
         // Turns that were running when mage last stopped: repair them before any tab
-        // loads them, then offer to continue.
+        // loads them, then offer to continue. A repair snapshots the project, which can
+        // take seconds, so it runs in the background and the window opens at once.
         let interrupted = crate::recovery::interrupted(&crate::memory::project_key(&view.ws.cwd));
-        let mut repaired = Vec::new();
-        for id in interrupted {
-            match crate::recovery::repair(&id, &view.ws.cwd) {
-                Ok(session) => repaired.push((id, session.title)),
-                Err(error) => {
-                    tracing::warn!(session = %id, error = %format!("{error:#}"), "couldn't repair an interrupted turn")
-                }
+        let reopen = plain_launch && view.ws.config.reopen_tabs == Some(true);
+        if interrupted.is_empty() {
+            if reopen {
+                view.restore_tabs(cx);
             }
-        }
-        if plain_launch && view.ws.config.reopen_tabs == Some(true) {
-            view.restore_tabs(cx);
-        }
-        if !repaired.is_empty() {
-            view.interrupted = repaired;
-            // After startup settles, so the prompt doesn't take the focus back.
-            cx.defer_in(window, |view, window, cx| {
-                view.open_picker(PickerKind::Recover, window, cx)
+        } else {
+            let cwd = view.ws.cwd.clone();
+            let repairing = cx.background_executor().spawn(async move {
+                let mut repaired = Vec::new();
+                for id in interrupted {
+                    match crate::recovery::repair(&id, &cwd) {
+                        Ok(session) => repaired.push((id, session.title)),
+                        Err(error) => {
+                            tracing::warn!(session = %id, error = %format!("{error:#}"), "couldn't repair an interrupted turn")
+                        }
+                    }
+                }
+                repaired
             });
+            cx.spawn_in(window, async move |this, cx| {
+                let repaired = repairing.await;
+                let _ = this.update_in(cx, |view, window, cx| {
+                    if reopen {
+                        view.restore_tabs(cx);
+                    }
+                    if !repaired.is_empty() {
+                        view.interrupted = repaired;
+                        view.open_picker(PickerKind::Recover, window, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
         }
         if let Some(prompt) = prompt {
             view.submit_text(prompt, window, cx);
@@ -1199,6 +1218,34 @@ impl MageView {
         true
     }
 
+    /// Picks a folder to work in (the location's "change" button), then moves there as
+    /// `/cd` does.
+    pub(super) fn pick_working_dir(&mut self, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            self.show_toast("Wait for the turn to finish first.", true, cx);
+            return;
+        }
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Work here".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(dir) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.change_dir(&dir.to_string_lossy(), cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn change_dir(&mut self, dir: &str, cx: &mut Context<Self>) {
         if self.running.is_some() {
             self.show_toast("Wait for the turn to finish first.", true, cx);
@@ -1655,7 +1702,7 @@ impl MageView {
         }
         let port = self.ws.config.web_ui_port.unwrap_or(7420);
         let options = crate::web::Options {
-            project: crate::context::project_root(&self.ws.cwd),
+            project: self.ws.root.clone(),
             addr: std::net::SocketAddr::from(([127, 0, 0, 1], port)),
             model: None,
             tls: None,
@@ -2272,7 +2319,7 @@ impl MageView {
             PickerKind::SettingsValue => ("Settings", self.settings_value_items(cx), true),
         };
         let search = (kind == PickerKind::Session).then(|| {
-            let root = context::project_root(&self.ws.cwd);
+            let root = self.ws.root.clone();
             let current = self.session.id.clone();
             move |query: &str| session_picker_items(Session::search(&root, query), &current, &root)
         });
@@ -2557,9 +2604,9 @@ impl MageView {
 
     fn session_items(&self) -> Vec<PickerItem> {
         session_picker_items(
-            Session::list(&context::project_root(&self.ws.cwd)),
+            Session::list(&self.ws.root),
             &self.session.id,
-            &context::project_root(&self.ws.cwd),
+            &self.ws.root,
         )
     }
 
@@ -3376,7 +3423,7 @@ struct OpenTabs {
 
 impl MageView {
     fn tabs_key(&self) -> String {
-        format!("tabs:{}", context::project_root(&self.ws.cwd).display())
+        format!("tabs:{}", self.ws.root.display())
     }
 
     /// Saves every tab and remembers which sessions were open, for next time.
@@ -3755,7 +3802,7 @@ impl MageView {
         {
             return files.clone();
         }
-        let root = crate::context::project_root(&self.ws.cwd);
+        let root = self.ws.root.clone();
         let files: Vec<String> = ignore::WalkBuilder::new(&root)
             .build()
             .flatten()
@@ -3815,7 +3862,7 @@ impl MageView {
     /// in the browser.
     /// `/import <file> | claude-code | codex`: brings a session in and opens it here.
     fn import_session(&mut self, args: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let root = crate::context::project_root(&self.ws.cwd);
+        let root = self.ws.root.clone();
         let source = if args.trim().is_empty() {
             "claude-code"
         } else {
@@ -3967,7 +4014,7 @@ impl MageView {
 
     /// The project's last few sessions, newest first, for the start screen.
     pub(super) fn recent_sessions(&mut self) -> Vec<crate::session::SessionSummary> {
-        let root = context::project_root(&self.ws.cwd);
+        let root = self.ws.root.clone();
         let key = format!("{}\n{}", root.display(), self.session.id);
         if self.recent.as_ref().is_none_or(|(k, _)| *k != key) {
             let list: Vec<_> = Session::list(&root)
@@ -4010,7 +4057,7 @@ impl MageView {
         if self.session.id == id {
             let _ = self.session.save();
         }
-        let root = context::project_root(&self.ws.cwd);
+        let root = self.ws.root.clone();
         let pinned = Session::list(&root).iter().any(|s| s.id == id && s.pinned);
         crate::store::get().set_pinned(id, !pinned);
         self.recent = None;

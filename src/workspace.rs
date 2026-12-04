@@ -14,6 +14,9 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 pub struct Workspace {
     pub cwd: PathBuf,
+    /// The project root above `cwd` (see `context::project_root`), found once: the
+    /// window asks for it on every frame.
+    pub root: PathBuf,
     pub config: Config,
     pub registry: Registry,
     pub skills: Arc<Vec<Skill>>,
@@ -50,6 +53,7 @@ impl Workspace {
         let http = http_client()?;
         let mcp = McpHub::new(crate::mcp::configured(&cwd, &config), http.clone());
         Ok(Workspace {
+            root: context::project_root(&cwd),
             cwd,
             config,
             registry,
