@@ -1712,6 +1712,13 @@ model server (OpenAI and Anthropic protocols) for trying MAGE without an API key
 MAGE_BASE_URL=http://127.0.0.1:8765/v1 cargo run -- run -m custom/mock "run: ls"
 ```
 
+## Code of Conduct
+
+Taking part in MAGE's issues, pull requests and discussions means following the
+[Code of Conduct](CODE_OF_CONDUCT.md). It's based on the Contributor Covenant 3.0,
+with one notable change: most of MAGE is written by AI, and AI-generated contributions
+are welcome.
+
 ## License
 
 [MIT](LICENSE). Release binaries also carry the licenses of the libraries they include.
