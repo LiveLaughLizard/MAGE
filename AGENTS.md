@@ -34,4 +34,6 @@ Run everything inside the dev shell (`nix-shell`, or `nix develop`).
 
 - Comments and messages in plain, complete sentences; say what something is for.
 - Keep changes focused, and match the surrounding code.
+- User documentation lives in `docs/`, one page per topic; the README is a short
+  overview that links to them. Document a change on the page that covers it.
 - Commit and push each finished, checked piece of work on its own.

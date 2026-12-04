@@ -1,0 +1,109 @@
+# Installing and building
+
+## Install
+
+**Release downloads.** Each [release](https://github.com/LiveLaughLizard/mage/releases)
+has a Linux archive for every build type (see [Build types](#build-types)) on x86_64 and
+aarch64:
+
+```
+mage-<version>-<build>-<arch>-linux.tar.gz
+```
+
+Each archive holds the `mage` binary, `LICENSE`, `README.md` and `docs/`, `THIRD-PARTY-NOTICES`, a
+desktop entry and the icon. `SHA256SUMS` lists the checksums. Unpack it and put `mage`
+on your PATH. To get a launcher entry, copy `share/` into `~/.local/share/`.
+
+There is also an AppImage per build type (`mage-<version>-<build>-<arch>.AppImage`):
+`chmod +x` it and run it. It carries its own copies of the window libraries but uses
+your system's graphics driver.
+AppImageUpdate and AppImageLauncher can update it in place (it carries its update
+information), and so can `mage update`.
+
+There are also macOS (Apple Silicon) `.tar.gz` and Windows `.zip` downloads of the
+default build. They're built and tested in CI but not yet on real machines. For macOS
+there's also `…-app.zip`, a `MAGE.app` with the icon for the Dock and Applications
+(`mage update` updates the plain binary from the `.tar.gz`, not the app). On macOS,
+shell commands run under `sandbox-exec`. On Windows they run in Git Bash when it's
+installed, else PowerShell. Windows has no working sandbox yet: commands outside the safe
+list ask first unless your rules allow them (see [Permissions and the sandbox](permissions.md)).
+
+The binary needs the usual desktop libraries: Wayland or X11 (`libxkbcommon`), Vulkan
+(`libvulkan1`), fontconfig and freetype.
+
+**Nix:**
+
+```sh
+nix run github:LiveLaughLizard/mage
+nix profile install github:LiveLaughLizard/mage
+```
+
+`nix run` tries MAGE without installing it; `nix profile install` installs it. From a
+clone, `nix build .#airgap` (or `.#no-china`, `.#us`, `.#strict`) builds one of the restricted
+builds described under [Build types](#build-types).
+
+The package includes the desktop entry and icon. Its PATH also has git, ripgrep and
+bubblewrap.
+
+### Updating
+
+`mage update check` says whether a newer release is out; `mage update` downloads it,
+checks that `SHA256SUMS` is signed with MAGE's release key and that the download
+matches, then replaces the binary (keeping the old one as `mage.old`) or the AppImage.
+Nix installs update through Nix. Set `update_check = true` for a once-a-day notice in
+the window; nothing is downloaded until you run `mage update`.
+
+## Build
+
+```sh
+nix-shell          # or: nix develop
+cargo build --release
+./target/release/mage
+```
+
+The shell provides rustup (pinned by `rust-toolchain.toml`) and the libraries GPUI
+needs on Linux (Wayland, X11, Vulkan, fontconfig).
+
+Without Nix, install Rust with [rustup](https://rustup.rs), then the development
+libraries. On Debian or Ubuntu:
+
+```sh
+sudo apt install pkg-config cmake clang libfontconfig-dev libfreetype-dev \
+  libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan1
+```
+
+**More recipes:**
+- `just install`: build and copy the binary to `~/.local/bin`.
+- `just check`: what CI runs (format, lint every build type, tests).
+- `just notices`: write the third-party license notices (needs `cargo-about`).
+- `just archive <build>`: package a built binary the way releases are packaged.
+- `just package`: run `nix build`.
+
+Pushing a `v*` tag runs the release workflow, which builds everything and publishes the
+GitHub release.
+
+## Build types
+
+Which services the binary can reach is fixed at compile time. Left-out services are
+compiled out entirely: no code, endpoints or hostnames for them are in the binary.
+
+| Build | Command | Contains |
+|---|---|---|
+| Full (default) | `cargo build --release` or `just build` | All providers |
+| No Chinese services | `cargo build --release --no-default-features --features cloud,intl,yolo,languages` or `just build-no-china` | Everything except Qwen, Kimi, Z.ai (models and web search), MiniMax and DeepSeek |
+| US services only | `cargo build --release --no-default-features --features cloud,yolo,languages` or `just build-us` | As above, and without services based elsewhere (Mistral) |
+| Air-gapped | `cargo build --release --no-default-features --features yolo,languages` or `just build-airgap` | Only Ollama, LM Studio and self-hosted OpenAI- or Anthropic-compatible servers you configure; no `webfetch` tool |
+| Strict | `just build-strict` | All providers, no YOLO mode, sandbox always on |
+
+The features are `cloud` (hosted providers and `webfetch`), `china` (the Chinese
+model clouds and Z.ai's web search; it requires `cloud`), `intl` (services based outside
+the USA and China: Mistral; it requires `cloud`), `yolo` (YOLO mode), `force-sandbox` and `languages`
+(the tree-sitter grammars). `mage providers` and the home screen show which
+build is running. An air-gapped build never reaches out on its own: no web tools,
+browser, update check, or plugin and extension downloads (install those from a local
+copy). It still uses whatever you configure (a provider's `base_url`, an MCP server's
+`url`, an HTTP hook), so point those only at servers inside your network.
+
+The Chinese providers switch region (international or China mainland, plus Z.ai's
+Coding Plan) with buttons in the Providers dialog. A key only works in the region
+that issued it.

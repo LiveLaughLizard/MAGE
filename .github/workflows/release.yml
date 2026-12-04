@@ -116,7 +116,7 @@ jobs:
           name="mage-$version-default-${{ matrix.name }}"
           mkdir -p "dist/$name"
           cargo about generate about.hbs -o "dist/$name/THIRD-PARTY-NOTICES"
-          cp LICENSE README.md "dist/$name/"
+          cp -r LICENSE README.md docs "dist/$name/"
           if [ "${{ runner.os }}" = Windows ]; then
             cp target/release/mage.exe "dist/$name/"
             (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)

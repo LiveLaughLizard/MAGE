@@ -1,0 +1,234 @@
+# Providers and models
+
+## Providers
+
+The easiest way to connect one is in the app. Click **Connect a provider** on the home
+screen, or open Settings (`ctrl-,`) and its **Providers** section (also `/connect`, or a
+"Connect…" row in the model picker). It lists every provider with its status.
+Pick one to see:
+
+- links to its key or console page, which open in your browser;
+- the fields it needs: API key (masked), endpoint, region, project or AWS profile;
+- **Test connection** and **Save** buttons;
+- for Vertex AI and AWS SSO, a **Sign in** button that runs `gcloud auth login` or
+  `aws sso login --profile …`, which finish in your browser.
+
+Keys are saved to `~/.config/mage/credentials.toml` (mode 600) and other settings to
+`~/.config/mage/config.toml`. **Disconnect** removes them. The dialog works with the
+mouse or the keyboard: ↑↓ to choose, Enter or Tab to edit, Enter to save, `ctrl-t` to
+test, Esc to go back.
+
+Environment variables work too, which suits CI. The model is `provider/model`:
+`-m anthropic/claude-opus-5-5`, `-m ollama/qwen3-coder`, `-m openrouter/x-ai/grok-4`.
+
+| Provider | id | Credentials |
+|---|---|---|
+| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), optional `ANTHROPIC_BASE_URL` |
+| Amazon Bedrock (Claude, Messages API) | `bedrock` | `AWS_BEARER_TOKEN_BEDROCK`, an AWS profile (`AWS_PROFILE`; static keys or SSO), or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`(/`AWS_SESSION_TOKEN`); `AWS_REGION` |
+| Google Vertex AI (Claude) | `vertex` | `GOOGLE_CLOUD_PROJECT` (or `ANTHROPIC_VERTEX_PROJECT_ID`), `CLOUD_ML_REGION` (default `global`); token from `GOOGLE_OAUTH_ACCESS_TOKEN` or `gcloud auth print-access-token` |
+| Microsoft Foundry (Claude) | `foundry` | `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_RESOURCE` (or `ANTHROPIC_FOUNDRY_BASE_URL`) |
+| OpenAI | `openai` | `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` |
+| Azure OpenAI | `azure` | `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENTS` (comma-separated) |
+| Google Gemini | `google` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
+| OpenRouter, Groq, xAI, Mistral, Together, Fireworks | `openrouter`, `groq`, `xai`, `mistral`, `together`, `fireworks` | `<NAME>_API_KEY` |
+| Qwen (Alibaba Cloud Model Studio) | `qwen` | `DASHSCOPE_API_KEY`; China region: `DASHSCOPE_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| Kimi (Moonshot AI) | `kimi` | `MOONSHOT_API_KEY`; China: `MOONSHOT_BASE_URL=https://api.moonshot.cn/v1` |
+| Z.ai / Zhipu (GLM) | `zai` | `ZAI_API_KEY` (or `ZHIPUAI_API_KEY`); China: `ZAI_BASE_URL=https://open.bigmodel.cn/api/paas/v4` |
+| MiniMax | `minimax` | `MINIMAX_API_KEY`; China: `MINIMAX_BASE_URL=https://api.minimaxi.com/v1` |
+| DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` |
+| Ollama, LM Studio | `ollama`, `lmstudio` | none; used when the server answers on its default port (`OLLAMA_HOST` to change) |
+| Any OpenAI-compatible server (vLLM, llama.cpp, LiteLLM, TGI…) | `custom` | `MAGE_BASE_URL` (e.g. `http://gpu-box:8000/v1`), optional `MAGE_API_KEY` |
+
+**Coding plans.** Subscription coding plans work with the plan's own key and endpoint.
+In the connect dialog, pick the plan's Region button:
+
+| Plan | Provider | Base URL |
+|---|---|---|
+| Z.ai GLM Coding Plan | `zai` | `https://api.z.ai/api/coding/paas/v4` |
+| Kimi Code | `kimi` | `https://api.kimi.ai/coding/v1` (China: `https://api.kimi.com/coding/v1`), model `kimi-for-coding` |
+| Alibaba Model Studio Coding Plan | `qwen` | `https://coding-intl.dashscope.aliyuncs.com/v1` (China: `https://coding.dashscope.aliyuncs.com/v1`), `sk-sp-` key |
+| MiniMax Coding Plan | `minimax` | the normal MiniMax URL with the plan's key |
+
+Without the dialog, set the provider's `*_BASE_URL` variable to the plan URL. ChatGPT,
+Copilot and Claude subscriptions can't be used; those need an API key.
+
+OpenAI-compatible servers are asked for their model list (`GET /models`). `mage
+providers` shows what's configured and `mage models` lists every usable model.
+
+Self-hosted or extra providers go in the config file:
+
+```toml
+# ~/.config/mage/config.toml   (project overrides: .mage/config.toml or mage.toml)
+model = "anthropic/claude-opus-5-5"
+effort = "high"            # default, minimal, low, medium, high, xhigh, max
+agent = "build"            # build or plan
+theme = "dark"             # dark, light, or a theme in ~/.config/mage/themes
+instructions = ["~/notes/house-style.md"]
+skills = ["~/shared-skills"]
+
+[provider.gpu]
+kind = "openai"            # openai, anthropic, azure, bedrock, vertex
+name = "GPU box (vLLM)"
+base_url = "http://10.0.0.5:8000/v1"
+api_key_env = ["GPU_BOX_KEY"]
+models = ["Qwen/Qwen3-Coder-480B"]
+reasoning = "none"         # effort (reasoning_effort), nested (reasoning.effort), none
+
+[provider.bedrock]
+region = "eu-west-1"
+```
+
+### Effort
+
+Effort is sent the way each provider takes it:
+
+- **Claude 4.6 and later:** adaptive thinking plus `output_config.effort`.
+- **Older Claude models:** a thinking budget.
+- **OpenAI-style APIs:** `reasoning_effort`.
+- **OpenRouter:** `reasoning.effort`.
+
+Choose it with `-e`, `ctrl-t`, `ctrl-x e` or `/effort`.
+
+On the first-party Anthropic API, Claude Opus 5.5, Opus 5, Fable 5.1 and Sonnet 5.5
+requests ask for the server-side refusal fallback (`fallbacks: "default"`).
+
+## Fallback models and several keys
+
+When a request fails for good (after its retries: an outage, overload, a quota, a bad
+key), the turn carries on with the next model in `fallback`, with a note in the
+transcript; the next turn starts with your chosen model again. A request refused for
+what it said (HTTP 400 or 422) doesn't switch, since another model wouldn't fare
+better.
+
+```toml
+fallback = ["anthropic/claude-sonnet-5-5", "zai/glm-5.4"]
+
+[provider.openai]
+api_keys = ["sk-…first", "sk-…second"]   # used in turn
+```
+
+A provider with several keys (`api_key`, `api_keys`, and every `api_key_env` variable
+that's set) moves a request to the next key as soon as one hits its rate limit or
+quota, instead of waiting.
+
+## Keys in a password manager
+
+Anywhere MAGE takes a key (a provider's `api_key` or `api_keys`, a key variable, an MCP
+server's `env` and `headers`, the image and video services), you can name where the
+secret lives instead of writing it down:
+
+```toml
+[provider.anthropic]
+api_key = "op://Work/Anthropic/credential"      # 1Password (op read)
+
+[provider.openai]
+api_key = "bw://OpenAI"                          # Bitwarden: the password, or bw://Item/field
+
+[mcp.github]
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "pass://dev/github" }   # pass: the first line
+
+[provider.zai]
+api_key = "keyring://zai/me"                     # secret-tool, or the macOS keychain
+```
+
+Each is fetched the first time it's needed (the manager may ask you to unlock it) and
+kept in memory for the rest of the run; nothing is written to disk.
+
+## Asking several models at once
+
+```toml
+[mixture]
+models = ["anthropic/claude-opus-5-5", "openai/gpt-5.2", "google/gemini-3-pro"]
+aggregator = "anthropic/claude-opus-5-5"     # default: the session's model
+```
+
+With two or more models set, the model gets a `mixture` tool: it asks them all the same
+question at once and has the aggregator weigh their answers into one, with each answer
+under it. Good for hard design choices, a tricky bug's cause, or a second opinion on a
+plan. The other models can't see the project or use tools, so the question carries
+what they need. Each request is logged under its own model in `/stats`.
+
+## Model tuning
+
+MAGE adjusts to the model on the other end, read from its name (`openrouter/moonshotai/kimi-k2`
+is Kimi), because models differ in what they're trained on and what their APIs accept.
+
+- **Prompts.** Models other than Claude get a short block on acting rather than
+  describing ("make the tool call in the same response; never end a turn on a
+  promise"). GPT, GLM, Qwen, DeepSeek, Kimi, MiniMax, Mistral and Grok also get one on
+  verifying (facts come from tools; done means every part is checked). Gemini gets its
+  own working style, GPT-5 "lead with the outcome", Claude a note on comment density.
+- **Edits.** GPT-5 and Codex edit with `apply_patch`, the patch format they're trained
+  on (several files per patch, nothing written unless every hunk applies), instead of
+  `edit`. Everyone else uses `edit`. Both find text whose quotes, dashes, indentation
+  or spacing differ from the file, and a miss names the closest line. Review mode
+  shows a patch file by file, hunk by hunk, and writes only the hunks you keep;
+  language-server errors come back for every file it changed.
+- **OpenAI's Responses API.** GPT-5 and Codex on api.openai.com talk to `/responses`:
+  their encrypted reasoning comes back each turn (MAGE keeps the conversation, OpenAI
+  doesn't store it), and `apply_patch` is a grammar-checked freeform tool. Set
+  `responses = false` under `[provider.openai]` to use chat completions, or
+  `responses = true` for another server that speaks it.
+- **Sampling.** Where the model's makers recommend settings, they're sent: Qwen 0.55
+  and top_p 1, Gemini 1.0 and 0.95, Kimi 0.6 (1.0 when thinking), MiniMax 1.0 and 0.95,
+  GLM 1.0. Claude and OpenAI's reasoning models get none, and never get them (even
+  your own) where they refuse them: Claude from Opus 4.7 on, gpt-5 and the
+  o-series. Set your own per model:
+
+  ```toml
+  [models."zai/glm-5.4"]
+  temperature = 0.7
+  top_p = 0.9
+  top_k = 40     # where the API takes it
+  ```
+
+- **Reasoning.** GLM on Z.ai keeps its earlier reasoning (`clear_thinking: false`) and
+  streams tool arguments. DeepSeek and Kimi get their reasoning back on every assistant
+  turn, which they require. Gemini's output limit leaves room for its thinking. Older
+  Claude thinks between tool calls (the interleaved-thinking beta). GPT-5 on OpenAI's
+  API gets its instructions in the developer role and terser prose between calls.
+- **Tool schemas.** Each provider gets schemas it accepts: Gemini's subset of JSON
+  Schema, Moonshot's typed properties, plain property names for Anthropic (mapped back
+  in the calls), `properties` on every object for llama.cpp. MCP tools work everywhere.
+- **Tool call ids.** Rewritten to each provider's rules (Mistral's nine characters,
+  Anthropic's character set, OpenAI's 40-character limit), and reused ids made unique.
+  The rewrite is deterministic, so the prompt cache still matches.
+- **Caching.** Claude, Kimi and Qwen through OpenRouter get cache markers, which they
+  need to cache at all.
+- **Repairs.** A tool called by another agent's name (`Bash`, `str_replace`, `read_file`)
+  runs as MAGE's, and the model is told the right name. Arguments sent as a JSON
+  string, in a code fence or with a trailing comma, numbers and yes/no as text, and
+  `null` for optional values are fixed when the schema leaves no doubt.
+- **Keeping the turn going.** A reply cut off by the output limit is continued (twice
+  at most, without a recap). A reply other than Claude's that ends on "I'll now run the
+  tests." without the call is asked for the call. The same call made three times in a
+  row gets a warning with its result; the fifth isn't run.
+- **Stalled streams.** A response that goes quiet fails after four minutes instead of
+  hanging; reasoning models that think for a long time get five or ten. One that
+  broke before anything arrived is sent again.
+- **Learning from refusals.** When a provider refuses part of a request (a field it
+  doesn't take, like `temperature` or `reasoning_content`; schema features its grammar
+  compiler can't handle; images on a model that can't read them; thinking signed by
+  another model), MAGE drops that part, sends the request again, and remembers it
+  for that provider and model. Claude's signed thinking is never sent to a different
+  Claude model in the first place.
+- **Retries.** Rate limits, overload and server errors are retried with backoff,
+  honouring `retry-after` and `x-should-retry`; a provider that stays overloaded gets
+  longer waits, and network failures have their own budget. Quota and billing errors
+  stop at once with a note that waiting won't help.
+- **Output room.** The output limit asked for shrinks when the prompt leaves less
+  room than that in the context window.
+
+## Keeping the prompt cache warm
+
+Providers keep a conversation's prompt cached for about five minutes; after a longer
+pause the next message pays full price for the whole history. With
+
+```toml
+cache_warm_minutes = 30
+```
+
+a session that sits idle after a turn sends a tiny keep-alive request (the same
+prompt, tools and history, asking for a one-word reply) every 4½ minutes, for up to
+that many minutes. Each costs a cached read of the history plus a few tokens, and shows
+in `/usage`. Off by default.

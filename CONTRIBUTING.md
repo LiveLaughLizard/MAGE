@@ -32,7 +32,7 @@ cargo build
 just dev           # open the window from a debug build
 ```
 
-Without Nix, see [Build](README.md#build) in the README for the packages to install.
+Without Nix, see [Build](docs/install.md#build) for the packages to install.
 Run every command below inside the dev shell.
 
 [`AGENTS.md`](AGENTS.md) is the short version of this guide, written for coding agents
@@ -65,8 +65,9 @@ just headless-mock "run: ls"   # or one headless turn
 1. Fork the repository and create a branch from `main`.
 2. Make your change. Keep it focused: one fix or feature per pull request, matching
    the code around it.
-3. Add tests (see below), and update the docs your change affects: the README,
-   `TESTING.md` and `CHANGELOG.md`.
+3. Add tests (see below), and update the docs your change affects: the page in
+   [`docs/`](docs/) that covers it (the README only links to them), `TESTING.md` and
+   `CHANGELOG.md`.
 4. Run the checks and make sure they pass:
 
    ```sh

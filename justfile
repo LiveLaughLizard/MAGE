@@ -135,7 +135,7 @@ archive flavor="default": notices
     rm -rf "dist/$name"
     mkdir -p "dist/$name"
     install -m755 "$bin" "dist/$name/mage"
-    cp LICENSE README.md THIRD-PARTY-NOTICES "dist/$name/"
+    cp -r LICENSE README.md THIRD-PARTY-NOTICES docs "dist/$name/"
     install -Dm644 packaging/mage.desktop "dist/$name/share/applications/mage.desktop"
     install -Dm644 assets/logo.png "dist/$name/share/pixmaps/mage.png"
     tar -C dist -czf "dist/$name.tar.gz" "$name"
