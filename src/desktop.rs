@@ -44,8 +44,39 @@ fn install(data: &Path, exe: Option<&Path>, system_entry: &dyn Fn() -> bool) -> 
         Err(_) if system_entry() => return Ok(()),
         _ => {}
     }
-    let Some(exe) = exe else { return Ok(()) };
-    write_if_changed(&entry, desktop_entry(exe).as_bytes())
+    let Some(exe) = exe.and_then(launchable) else {
+        return Ok(());
+    };
+    write_if_changed(&entry, desktop_entry(&exe).as_bytes())
+}
+
+/// What a desktop entry should run for the binary at `exe`, or `None` when it shouldn't
+/// have one.
+///
+/// A cargo build in a `target/` folder doesn't: it's a work in progress, and on NixOS
+/// it only finds the libraries a window needs (Wayland, Vulkan) inside the dev shell,
+/// so launched from the desktop it would fail before showing anything. A Nix package
+/// runs as `.mage-wrapped` from a wrapper that adds those libraries; the entry runs
+/// the wrapper.
+fn launchable(exe: &Path) -> Option<PathBuf> {
+    let in_cargo_target = exe.ancestors().any(|dir| {
+        dir.file_name().is_some_and(|name| name == "target")
+            && dir.parent().is_some_and(|p| p.join("Cargo.toml").is_file())
+    });
+    if in_cargo_target {
+        return None;
+    }
+    let name = exe.file_name()?.to_string_lossy();
+    if let Some(wrapped) = name
+        .strip_prefix('.')
+        .and_then(|n| n.strip_suffix("-wrapped"))
+    {
+        let wrapper = exe.with_file_name(wrapped);
+        if wrapper.is_file() {
+            return Some(wrapper);
+        }
+    }
+    Some(exe.to_owned())
 }
 
 fn desktop_entry(exe: &Path) -> String {
@@ -131,6 +162,52 @@ mod tests {
         install(&other, Some(exe), &|| true).unwrap();
         assert!(!other.join("applications/mage.desktop").exists());
         assert!(other.join("icons/hicolor/64x64/apps/mage.png").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn builds_in_a_cargo_target_folder_leave_the_entry_alone() {
+        let root = std::env::temp_dir().join(format!("mage-desktop-{}", uuid::Uuid::new_v4()));
+        let data = root.join("data");
+        // A checkout with a debug build in it.
+        let checkout = root.join("mage");
+        std::fs::create_dir_all(checkout.join("target/debug")).unwrap();
+        std::fs::write(checkout.join("Cargo.toml"), "[package]\n").unwrap();
+        let debug = checkout.join("target/debug/mage");
+        assert_eq!(launchable(&debug), None);
+        assert_eq!(launchable(&checkout.join("target/release/mage")), None);
+
+        // An installed binary writes the entry; a dev build run later doesn't take it.
+        let installed = Path::new("/opt/mage/bin/mage");
+        install(&data, Some(installed), &|| false).unwrap();
+        install(&data, Some(&debug), &|| false).unwrap();
+        let entry = std::fs::read_to_string(data.join("applications/mage.desktop")).unwrap();
+        assert!(entry.contains("Exec=\"/opt/mage/bin/mage\""), "{entry}");
+        // The icon is still installed by a dev build.
+        let fresh = root.join("fresh");
+        install(&fresh, Some(&debug), &|| false).unwrap();
+        assert!(fresh.join("icons/hicolor/64x64/apps/mage.png").exists());
+        assert!(!fresh.join("applications/mage.desktop").exists());
+
+        // A folder named target that isn't a cargo build's is fine.
+        assert_eq!(
+            launchable(Path::new("/srv/target/bin/mage")),
+            Some(PathBuf::from("/srv/target/bin/mage"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_nix_wrapped_binary_is_launched_through_its_wrapper() {
+        let root = std::env::temp_dir().join(format!("mage-desktop-{}", uuid::Uuid::new_v4()));
+        let bin = root.join("store-mage/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("mage"), "#!/bin/sh\n").unwrap();
+        std::fs::write(bin.join(".mage-wrapped"), "").unwrap();
+        assert_eq!(
+            launchable(&bin.join(".mage-wrapped")),
+            Some(bin.join("mage"))
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

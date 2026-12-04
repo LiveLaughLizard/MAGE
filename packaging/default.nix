@@ -19,6 +19,9 @@
 , ripgrep
 , bubblewrap
 , ffmpeg
+, aws-lc
+, sqlite
+, openssl
   # Cargo features; the default build has every provider and language.
 , features ? [ ]
 , noDefaultFeatures ? false
@@ -58,7 +61,10 @@ rustPlatform.buildRustPackage {
   buildFeatures = features;
 
   nativeBuildInputs = [ pkg-config makeWrapper cmake perl ];
-  buildInputs = runtimeLibs;
+  # nixpkgs' Rust builds use system copies of what crates would otherwise build
+  # from vendored source (AWS-LC for TLS, SQLite even when `bundled`, OpenSSL), so
+  # they have to be here.
+  buildInputs = runtimeLibs ++ [ aws-lc sqlite openssl ];
 
   # The tests need git, jq and a writable home; `just check` runs them.
   doCheck = false;
