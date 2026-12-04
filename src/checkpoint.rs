@@ -82,10 +82,12 @@ const PRIVATE_DIRS: [&str; 8] = [
     ".password-store",
 ];
 
-/// Whether `project` is too broad or too private to copy: home, a folder holding it,
-/// the top of the config or data folders, or somewhere keys are kept.
+/// Whether `project` is too broad or too private to copy: a whole drive or filesystem
+/// (on Windows, home can be on another drive than the root in question), home, a folder
+/// holding it, the top of the config or data folders, or somewhere keys are kept.
 fn is_private_project(project: &Path, home: &Path) -> bool {
-    home.starts_with(project)
+    project.parent().is_none()
+        || home.starts_with(project)
         || [".config", ".local", ".local/share"]
             .iter()
             .any(|d| project == home.join(d))
@@ -774,6 +776,13 @@ mod tests {
             assert!(is_private_project(&home.join(private), home), "{private}");
         }
         assert!(is_private_project(Path::new("/home"), home));
+        // A filesystem root, even one that doesn't hold home (another Windows drive).
+        assert!(is_private_project(Path::new("/"), home));
+        #[cfg(windows)]
+        assert!(is_private_project(
+            Path::new(r"D:\"),
+            Path::new(r"C:\Users\someone")
+        ));
         assert!(!is_private_project(&home.join("code/app"), home));
         assert!(!is_private_project(Path::new("/data/work/app"), home));
     }

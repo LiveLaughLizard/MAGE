@@ -38,15 +38,48 @@ fn left_unfinished(value: &str, project: &str) -> bool {
     recorded == project && !still_running(owner)
 }
 
-/// This process, as recorded with a running turn: its pid and (on Linux) when it
-/// started.
+/// This process, as recorded with a running turn: its pid and (on Linux and Windows)
+/// when it started.
 fn this_process() -> String {
     let pid = std::process::id();
     #[cfg(target_os = "linux")]
     if let Some(started) = start_time(pid) {
         return format!("{pid} {started}");
     }
+    #[cfg(windows)]
+    if let Some(started) = windows_started(pid) {
+        return format!("{pid} {started}");
+    }
     pid.to_string()
+}
+
+/// When a Windows process started (its creation time, in 100 ns ticks), while it still
+/// runs: `None` once it has exited, or when there's no such process.
+#[cfg(windows)]
+fn windows_started(pid: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: the handle is checked before use and closed after; the out-parameters
+    // are plain locals.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut code = 0u32;
+        let running = GetExitCodeProcess(process, &mut code) != 0 && code == STILL_ACTIVE as u32;
+        let mut created = FILETIME::default();
+        let (mut exited, mut kernel, mut user) = (created, created, created);
+        let timed =
+            GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+        CloseHandle(process);
+        (running && timed).then(|| {
+            ((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+                .to_string()
+        })
+    }
 }
 
 /// Whether the mage recorded as `owner` (from [`this_process`]) still runs. Entries
@@ -69,7 +102,16 @@ fn still_running(owner: &str) -> bool {
         let _ = parts;
         unsafe { libc::kill(pid as i32, 0) == 0 }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // Running, and (when recorded) started at the same moment: not a reused pid.
+        let started = windows_started(pid);
+        match parts.next() {
+            Some(recorded) => started.as_deref() == Some(recorded),
+            None => started.is_some(),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (parts, pid);
         false
@@ -169,7 +211,7 @@ mod tests {
         assert!(!left_unfinished(&running, "proj"), "this process is alive");
         // Gone: a pid that can't exist, or one reused by a later process.
         assert!(left_unfinished("proj\n4000000000 1", "proj"));
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         assert!(left_unfinished(
             &format!("proj\n{} 1", std::process::id()),
             "proj"
