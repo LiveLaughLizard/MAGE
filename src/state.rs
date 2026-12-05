@@ -41,6 +41,19 @@ pub struct State {
     /// The terminal pane's height in logical pixels, as last dragged or resized.
     #[serde(default)]
     pub terminal_height: Option<f32>,
+    /// Toggled with ctrl-x g, /visualizer or Settings: the scenery under the title bar.
+    #[serde(default)]
+    pub visualizer: Option<bool>,
+    /// Chosen in Settings: what each part of the visualizer's scene follows, by name
+    /// ("orb" → "cpu", or "off"). Parts not listed follow their defaults.
+    #[serde(default)]
+    pub visualizer_map: std::collections::BTreeMap<String, String>,
+    /// Chosen in Settings: the visualizer's scene, by name (none: the built-in tower).
+    #[serde(default)]
+    pub visualizer_scene: Option<String>,
+    /// Chosen in Settings: how often the visualizer moves ("still", "calm", "smooth").
+    #[serde(default)]
+    pub visualizer_motion: Option<String>,
 }
 
 /// The state as last loaded or saved by this process. Saves go through the store's

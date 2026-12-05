@@ -95,6 +95,11 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
         "Usage over time: spending and tokens by day, model and project (/stats 7, /stats all)",
         &["analytics", "spending", "costs"],
     ),
+    (
+        "visualizer",
+        "Scenery that moves with CPU, memory, GPU, drives and network (ctrl-x g): /visualizer, /visualizer new (make a scene), /visualizer scene <name>, /visualizer orb=gpu comets=off, /visualizer settings",
+        &["scenery", "vitals", "viz"],
+    ),
     ("rename", "Rename the session: /rename <title>", &[]),
     (
         "editor",
@@ -276,6 +281,8 @@ pub struct MageView {
     pub(super) terminal_open: bool,
     /// The analytics view, while it's open.
     pub(super) stats: Option<super::stats::Stats>,
+    /// The visualizer's scene, while it shows.
+    pub(super) visualizer: Option<Entity<super::visualizer::Visualizer>>,
     /// Listening and speaking.
     pub(super) voice: super::voice::Voice,
     /// The kanban view (made the first time it's shown), and whether it's showing.
@@ -456,6 +463,9 @@ impl MageView {
             terminal: None,
             terminal_open: false,
             stats: None,
+            visualizer: (crate::vitals::SUPPORTED
+                && crate::state::State::load().visualizer.unwrap_or(false))
+            .then(|| cx.new(|_| super::visualizer::Visualizer::new())),
             voice: Default::default(),
             #[cfg(feature = "kanban")]
             kanban: None,
@@ -1062,6 +1072,7 @@ impl MageView {
                     Err(error) => self.show_toast(format!("Config: {error}"), true, cx),
                 }
                 self.ws.reload_context();
+                self.reload_visualizer_scene(cx);
                 crate::hooks::fire(
                     &self.ws.config,
                     &self.ws.cwd,
@@ -1123,6 +1134,7 @@ impl MageView {
             }
             Some("cd") => self.change_dir(args, cx),
             Some("sidebar") => self.toggle_sidebar(window, cx),
+            Some("visualizer") => self.visualizer_command(args, window, cx),
             Some("mcp") => self.open_picker(PickerKind::Mcp, window, cx),
             Some("tab") => {
                 self.new_tab(window, cx);

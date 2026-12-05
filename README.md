@@ -60,7 +60,7 @@ tests"` does a turn without a window.
 |---|---|
 | [Installing and building](docs/install.md) | Downloads, Nix, updating, building from source, and the build types (no Chinese services, US only, air-gapped). |
 | [Providers and models](docs/providers.md) | Connecting providers, reasoning effort, fallback models and keys, password managers, asking several models at once, model tuning, the prompt cache. |
-| [Using the window](docs/window.md) | Keys, the prompt, the terminal pane, keybindings, Settings, images and mentions, voice, cost and logs, usage. |
+| [Using the window](docs/window.md) | Keys, the prompt, the terminal pane, keybindings, Settings, images and mentions, voice, the visualizer, cost and logs, usage. |
 | [Sessions](docs/sessions.md) | Long conversations and compaction, undo and rewinding, exporting and moving sessions, profiles. |
 | [Tools](docs/tools.md) | What the model can use: files, git, code intelligence, web search, the browser, scripts, background commands, images and video, desktop control. |
 | [Instructions, memory, skills and subagents](docs/memory-and-skills.md) | `AGENTS.md`, skills, memories, learning from sessions, custom commands, subagents and teams. |

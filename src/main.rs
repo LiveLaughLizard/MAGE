@@ -73,6 +73,7 @@ mod transfer;
 mod ui;
 mod update;
 mod usage;
+mod vitals;
 mod voice;
 #[cfg(feature = "web-ui")]
 mod web;

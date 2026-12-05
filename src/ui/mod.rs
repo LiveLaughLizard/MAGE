@@ -12,6 +12,7 @@ mod memory;
 mod picker;
 mod providers;
 pub mod render;
+mod scene;
 mod select;
 mod settings;
 mod settings_page;
@@ -22,6 +23,7 @@ mod titlebar;
 mod undo;
 mod video;
 mod view;
+mod visualizer;
 mod voice;
 mod welcome;
 
@@ -81,6 +83,7 @@ actions!(
         OpenEditor,
         StashPrompt,
         ToggleTerminal,
+        ToggleVisualizer,
         ApproveOnce,
         ApproveSession,
         ApprovePartial,
@@ -105,6 +108,10 @@ pub(crate) const KEYMAP: &[(&str, &str)] = &[
     ("alt-1-5", "Open a recent session (start screen)"),
     ("ctrl-x k", "Skills"),
     ("ctrl-x b", "Toggle sidebar"),
+    (
+        "ctrl-x g",
+        "Visualizer: scenery that moves with this computer",
+    ),
     ("ctrl-x y", "Copy last response"),
     ("ctrl-x v", "Talk: say a prompt (again to stop)"),
     ("ctrl-x o", "Write the prompt in your editor ($EDITOR)"),
@@ -169,6 +176,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-4", OpenRecent4, ws),
         KeyBinding::new("alt-5", OpenRecent5, ws),
         KeyBinding::new("ctrl-x b", ToggleSidebar, ws),
+        KeyBinding::new("ctrl-x g", ToggleVisualizer, ws),
         KeyBinding::new("ctrl-x y", CopyLast, ws),
         KeyBinding::new("ctrl-x v", Listen, ws),
         KeyBinding::new("ctrl-x q", Quit, ws),

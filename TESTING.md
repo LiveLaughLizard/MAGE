@@ -307,6 +307,26 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   Check in the window: in YOLO, have the model write a file outside the project, then
   switch back to normal and see the sandbox on again.
 
+- [ ] **The visualizer on other graphics cards**: GPU readings were checked on NVIDIA
+  only (through libnvidia-ml). AMD cards are read from the kernel's
+  `gpu_busy_percent`, never tried on a real one; Intel cards have no reading, so the
+  aurora should sit still and the reading show "gpu –". Check: turn it on (ctrl-x g)
+  on each, load the card, and watch the aurora and the reading.
+- [ ] **The visualizer under real load**: the scene was watched on a mostly idle
+  machine. Check: run a build, a large file copy on an NVMe and on a SATA drive, and a
+  download; the orb, stream, wisps and comets should each pick up and settle again.
+- [ ] **Visualizer scenes by hand**: generating from Settings, switching scenes and a
+  file with a mistake were checked (see Checked); `/visualizer new <name>`,
+  `/visualizer scene <name>`, editing a scene's file then `/reload`, and the Scene row
+  once there are more than four scenes (it becomes a list) were not tried in the
+  window. Check each, and that deleting the scene in use falls back to the tower with
+  a note saying so on the next `/reload`.
+- [ ] **What the visualizer costs on other machines**: measured on one machine only
+  (see Checked). Check on a laptop with integrated graphics and on a machine without
+  a graphics card (software rendering): compare mage's processor use over a minute
+  with the visualizer on and off, with the prompt focused and with each Motion
+  setting.
+
 ## Platforms (needs the hardware)
 
 - [ ] **macOS**: CI builds only. The Seatbelt sandbox, the window, and the release
@@ -318,9 +338,22 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- 2026-12-04: **The visualizer** in a real window (Linux, X11, eight NVIDIA cards, NVMe
+  and SATA drives): ctrl-x g shows and hides it; the memory, clock and GPU readings
+  match `free`, the kernel's files and `nvidia-smi`; the aurora grew with a card at
+  97%, the wisps with a drive at 100 MB/s;
+  clicking the scene opens Settings → Visualizer, and choosing GPU for the orb changed
+  the scene and was remembered; the dark and light themes and a user theme each
+  recoloured every part. The sampler's thread took about 0.5% of one core.
 - 2026-12-04: **The caret blinking on a timer**: an idle window with the prompt focused
   went from about 27% of one core to about 2% on the same machine (a server whose
   screen is drawn by one card and shown by another, so each frame costs about 5 ms).
+  With the visualizer on, the same window used about 3% at Motion still, 5% at calm
+  and 11% at smooth.
+- 2026-12-04: **Visualizer scenes** in the same window: Generate in Settings →
+  Visualizer wrote `moonlit-henge.toml`, switched to it and listed it; hand-written
+  spire and tree scenes drew as written, in the theme's colours; a scene file with a
+  mistake drew the built-in tower instead.
 - 2026-12-04: **Terminal pane resizing, selecting, copy and paste** (Linux, KDE on
   Wayland): the user dragged the divider, resized with ctrl-up/down and
   ctrl-shift-up/down, selected text with the mouse, and copied and pasted in and out of

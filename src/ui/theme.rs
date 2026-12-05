@@ -265,7 +265,20 @@ pub fn ca(hex: u32, alpha: f32) -> Hsla {
 }
 
 macro_rules! colors {
-    ($($name:ident),* $(,)?) => { $( pub fn $name() -> Hsla { c(p().$name) } )* };
+    ($($name:ident),* $(,)?) => {
+        $( pub fn $name() -> Hsla { c(p().$name) } )*
+
+        /// The colours a visualizer scene can name.
+        pub const COLOR_NAMES: &[&str] = &[$(stringify!($name)),*];
+
+        /// The colour called `name` in the theme in use.
+        pub fn color_named(name: &str) -> Option<Hsla> {
+            match name {
+                $(stringify!($name) => Some($name()),)*
+                _ => None,
+            }
+        }
+    };
 }
 
 colors!(
