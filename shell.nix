@@ -17,6 +17,8 @@ let
     libxcursor
     libxi
     libxrandr
+    # Kokoro speech plays through ALSA (cpal).
+    alsa-lib
   ];
 in
 pkgs.mkShell {

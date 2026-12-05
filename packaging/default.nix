@@ -19,6 +19,8 @@
 , ripgrep
 , bubblewrap
 , ffmpeg
+, alsa-lib
+, onnxruntime
 , aws-lc
 , sqlite
 , openssl
@@ -41,6 +43,8 @@ let
     libxcursor
     libxi
     libxrandr
+    # Kokoro speech plays through ALSA.
+    alsa-lib
   ];
   cargoToml = lib.importTOML ../Cargo.toml;
 in
@@ -64,7 +68,11 @@ rustPlatform.buildRustPackage {
   # nixpkgs' Rust builds use system copies of what crates would otherwise build
   # from vendored source (AWS-LC for TLS, SQLite even when `bundled`, OpenSSL), so
   # they have to be here.
-  buildInputs = runtimeLibs ++ [ aws-lc sqlite openssl ];
+  buildInputs = runtimeLibs ++ [ aws-lc sqlite openssl onnxruntime ];
+  # Kokoro speech: link nixpkgs' ONNX Runtime (the build can't download one).
+  ORT_LIB_PATH = "${onnxruntime}/lib";
+  ORT_PREFER_DYNAMIC_LINK = "1";
+  ORT_SKIP_DOWNLOAD = "1";
 
   # The tests need git, jq and a writable home; `just check` runs them.
   doCheck = false;

@@ -33,7 +33,7 @@ jobs:
             libfontconfig-dev libfreetype-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libx11-xcb-dev libxcb1-dev libvulkan1 \
-            libclang-dev libxml2-dev libxmlsec1-dev libssl-dev
+            libclang-dev libxml2-dev libxmlsec1-dev libssl-dev libasound2-dev
 
       # rustup reads rust-toolchain.toml (a pinned version, with rustfmt and clippy).
       - name: Install Rust

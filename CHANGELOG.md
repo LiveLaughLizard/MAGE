@@ -13,6 +13,16 @@ release's description, so write it before tagging.
   settings; Disconnect (or `mage providers logout chatgpt`) signs out. See
   [Providers](docs/providers.md).
 
+### Natural voices, built in
+
+- **Kokoro reads answers aloud**, made on this computer with nothing to install: 28
+  American and British English voices, picked under Settings → Voice (picking one plays
+  a sample). The model (92 MB) and an English pronunciation dictionary download once,
+  from pinned versions checked against their checksums. MAGE runs the model in ONNX
+  Runtime, turns text into its sounds with its own phonemizer, and plays the sound
+  itself; espeak-ng, ffplay and Python aren't needed. It's the default speaker where it's
+  built in (every release). See [the window](docs/window.md#voice).
+
 ### A profile of you
 
 - **MAGE keeps a short profile of you** (`~/.config/mage/USER.md`): your role,

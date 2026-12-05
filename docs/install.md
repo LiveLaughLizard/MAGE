@@ -81,7 +81,8 @@ libraries. On Debian or Ubuntu:
 
 ```sh
 sudo apt install pkg-config cmake clang libfontconfig-dev libfreetype-dev \
-  libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan1
+  libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan1 \
+  libasound2-dev
 ```
 
 **More recipes:**

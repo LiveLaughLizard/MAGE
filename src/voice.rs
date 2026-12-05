@@ -1,16 +1,18 @@
 //! Voice: talking to mage and hearing it answer, and a wake word that starts it
 //! hands-free. Sound goes in and out through ffmpeg and ffplay, like video. Speech
 //! becomes text with OpenAI's transcription (builds with `cloud`, the OpenAI key) or
-//! whisper.cpp's `whisper-cli` on this machine; answers are spoken by OpenAI's speech,
-//! Piper, espeak-ng or macOS's `say`. The wake word only ever listens locally (with
-//! whisper.cpp), so nothing is sent anywhere until it's heard.
+//! whisper.cpp's `whisper-cli` on this machine; answers are spoken by Kokoro (built in,
+//! on this machine; see `kokoro`), OpenAI's speech, Piper, espeak-ng or macOS's `say`.
+//! The wake word only ever listens locally (with whisper.cpp), so nothing is sent
+//! anywhere until it's heard.
 //!
 //! ```toml
 //! [voice]
 //! listen = "whisper"            # or "openai" (default: whisper when a model is set)
 //! whisper_model = "~/models/ggml-base.en.bin"
-//! speak = "piper"               # or "openai", "espeak", "say", "off"
-//! voice = "~/voices/en_US-amy-medium.onnx"   # piper model, OpenAI or espeak voice
+//! speak = "kokoro"              # or "piper", "openai", "espeak", "say", "off"
+//! voice = "af_heart"            # a Kokoro voice, piper model, OpenAI or espeak voice
+//! speed = 1.0                   # Kokoro's speaking speed, 0.5 to 2
 //! wake_word = "hey mage"
 //! wake_model = "~/models/ggml-tiny.en.bin"   # small and quick (default: whisper_model)
 //! input = "pulse:default"       # ffmpeg's input format:device (Windows: "dshow:audio=Mic")
@@ -36,6 +38,8 @@ pub struct Settings {
     pub voice: Option<String>,
     pub input: Option<String>,
     pub language: Option<String>,
+    /// Kokoro's speaking speed (1.0 normal).
+    pub speed: Option<f32>,
 }
 
 /// `~/` at the start of a path is the home folder.
@@ -56,10 +60,12 @@ impl Settings {
         }
     }
 
-    /// How answers are spoken: "openai", "piper", "espeak", "say" or "off".
+    /// How answers are spoken: "kokoro", "openai", "piper", "espeak", "say" or "off".
     pub fn speaker(&self) -> &str {
         match self.speak.as_deref() {
             Some(choice) if !choice.is_empty() => choice,
+            // Built in and natural: the default wherever it's in the build.
+            _ if cfg!(feature = "kokoro") => "kokoro",
             _ if cfg!(target_os = "macos") => "say",
             _ if cfg!(feature = "cloud") => "openai",
             _ => "espeak",
@@ -506,19 +512,39 @@ pub fn spoken(markdown: &str) -> String {
 pub struct Speaking {
     child: Option<Child>,
     file: Option<PathBuf>,
+    /// Kokoro's speech, played by MAGE itself.
+    #[cfg(feature = "kokoro")]
+    queue: Option<crate::kokoro::audio::Queue>,
 }
 
 impl Speaking {
+    fn child(child: Child, file: Option<PathBuf>) -> Speaking {
+        Speaking {
+            child: Some(child),
+            file,
+            #[cfg(feature = "kokoro")]
+            queue: None,
+        }
+    }
+
     pub fn stop(&mut self) {
         if let Some(child) = &mut self.child {
             let _ = child.kill();
             let _ = child.wait();
         }
         self.child = None;
+        #[cfg(feature = "kokoro")]
+        if let Some(queue) = &self.queue {
+            queue.stop();
+        }
     }
 
     /// Whether it's still talking.
     pub fn busy(&mut self) -> bool {
+        #[cfg(feature = "kokoro")]
+        if let Some(queue) = &self.queue {
+            return queue.busy();
+        }
         matches!(self.child.as_mut().map(|c| c.try_wait()), Some(Ok(None)))
     }
 }
@@ -543,10 +569,7 @@ fn play(file: PathBuf) -> anyhow::Result<Speaking> {
         .map_err(|e| {
             anyhow::anyhow!("couldn't start ffplay to speak ({e}); is ffmpeg installed?")
         })?;
-    Ok(Speaking {
-        child: Some(child),
-        file: Some(file),
-    })
+    Ok(Speaking::child(child, Some(file)))
 }
 
 /// Says `text` aloud (already made fit with [`spoken`]); `None` when speech is off.
@@ -561,16 +584,25 @@ pub async fn speak(
     let voice = settings.voice.clone().filter(|v| !v.is_empty());
     match settings.speaker() {
         "off" => Ok(None),
+        #[cfg(feature = "kokoro")]
+        "kokoro" => {
+            let voice = voice.unwrap_or_else(|| crate::kokoro::DEFAULT_VOICE.into());
+            let notify = |message: String| tracing::info!("{message}");
+            let queue =
+                crate::kokoro::speak(text, &voice, settings.speed.unwrap_or(1.0), &notify).await?;
+            Ok(Some(Speaking {
+                child: None,
+                file: None,
+                queue: Some(queue),
+            }))
+        }
         "say" => {
             let mut command = crate::procs::command("say");
             if let Some(voice) = &voice {
                 command.args(["-v", voice]);
             }
             let child = command.arg(text).stdin(Stdio::null()).spawn()?;
-            Ok(Some(Speaking {
-                child: Some(child),
-                file: None,
-            }))
+            Ok(Some(Speaking::child(child, None)))
         }
         "espeak" => {
             let mut command = crate::procs::command("espeak-ng");
@@ -586,10 +618,7 @@ pub async fn speak(
                 .map_err(|e| {
                     anyhow::anyhow!("couldn't run espeak-ng ({e}); install it or set [voice] speak")
                 })?;
-            Ok(Some(Speaking {
-                child: Some(child),
-                file: None,
-            }))
+            Ok(Some(Speaking::child(child, None)))
         }
         "piper" => {
             let model = voice.ok_or_else(|| {
@@ -649,7 +678,12 @@ pub async fn speak(
         other => {
             let _ = config;
             anyhow::bail!(
-                "[voice] speak = {other:?}: use piper, espeak, say{} or off",
+                "[voice] speak = {other:?}: use {}piper, espeak, say{} or off",
+                if cfg!(feature = "kokoro") {
+                    "kokoro, "
+                } else {
+                    ""
+                },
                 if cfg!(feature = "cloud") {
                     ", openai"
                 } else {

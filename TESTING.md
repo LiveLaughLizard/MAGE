@@ -200,6 +200,13 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## The window (needs a person clicking)
 
+- [ ] **Kokoro speech in the window.** Checked 2026-12-05: the real model speaks through
+  MAGE's phonemizer (a unit test, with the files present) and five voices' samples
+  rendered to WAV. Not yet heard through MAGE's own player: Settings → Voice → Spoken by
+  Kokoro; picking a voice plays its sample; Play sample; Speak replies reads an answer,
+  starting before the whole answer is made; esc stops it mid-sentence; the first use
+  shows the download notice and downloads the files (move ~/.local/share/mage/kokoro
+  away to see it); on macOS and Windows too.
 - [ ] **The profile in the Memory panel** (`/memory`). Unit and e2e tests cover saving,
   the size limit and sending it once per version; the panel itself hasn't been opened.
   Check: About you lists the facts first; Enter on one offers Remove and Open USER.md;

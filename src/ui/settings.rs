@@ -347,6 +347,49 @@ impl MageView {
                 ]
             }
             Some("visualizer_scene") => self.visualizer_scene_choices(),
+            Some("voice_speaker") => {
+                let current = self.ws.config.voice.speaker().to_owned();
+                let options = [
+                    (
+                        cfg!(feature = "kokoro"),
+                        "kokoro",
+                        "Kokoro: natural voices made on this computer",
+                    ),
+                    (
+                        cfg!(feature = "cloud"),
+                        "openai",
+                        "OpenAI: its speech service, with your OpenAI key",
+                    ),
+                    (true, "piper", "Piper: the piper program and a voice model"),
+                    (true, "espeak", "espeak-ng: the espeak-ng program"),
+                    (
+                        cfg!(target_os = "macos"),
+                        "say",
+                        "macOS: the system's own voices",
+                    ),
+                    (true, "off", "Off: never read aloud"),
+                ];
+                options
+                    .into_iter()
+                    .filter(|(offered, _, _)| *offered)
+                    .map(|(_, id, title)| (id, title))
+                    .map(|(id, title)| choice(id, title, current == id))
+                    .collect()
+            }
+            #[cfg(feature = "kokoro")]
+            Some("kokoro_voice") => {
+                let current = self
+                    .ws
+                    .config
+                    .voice
+                    .voice
+                    .clone()
+                    .unwrap_or_else(|| crate::kokoro::DEFAULT_VOICE.into());
+                crate::kokoro::VOICES
+                    .iter()
+                    .map(|v| choice(v.name, &v.label(), current == v.name))
+                    .collect()
+            }
             Some("visualizer_motion") => self.visualizer_motion_choices(),
             Some(key) => super::visualizer::Anim::from_setting_key(key)
                 .map(|anim| self.visualizer_choices(anim))
@@ -459,6 +502,27 @@ impl MageView {
                             self.show_toast(format!("Couldn't save: {error:#}"), true, cx)
                         }
                     }
+                }
+                cx.notify();
+            }
+            "voice_speaker" | "kokoro_voice" => {
+                let field = if key == "voice_speaker" {
+                    "speak"
+                } else {
+                    "voice"
+                };
+                match crate::config::set_user_value("voice", field, value.into()) {
+                    Ok(_) => {
+                        if key == "voice_speaker" {
+                            self.ws.config.voice.speak = Some(value.to_owned());
+                        } else {
+                            self.ws.config.voice.voice = Some(value.to_owned());
+                            // Hear the voice just picked.
+                            #[cfg(feature = "kokoro")]
+                            self.say(crate::kokoro::sample(value), cx);
+                        }
+                    }
+                    Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),
                 }
                 cx.notify();
             }

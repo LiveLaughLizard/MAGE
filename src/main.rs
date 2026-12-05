@@ -41,6 +41,8 @@ mod highlight;
 mod hooks;
 #[cfg(feature = "kanban")]
 mod kanban;
+#[cfg(feature = "kokoro")]
+mod kokoro;
 mod learn;
 mod logging;
 mod lsp;

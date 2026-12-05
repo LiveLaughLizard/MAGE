@@ -147,6 +147,17 @@ impl MageView {
                 self.run_command(key, "", window, cx);
             }
             "visualizer_new_scene" => self.new_visualizer_scene(None, cx),
+            #[cfg(feature = "kokoro")]
+            "voice_sample" => {
+                let voice = self
+                    .ws
+                    .config
+                    .voice
+                    .voice
+                    .clone()
+                    .unwrap_or_else(|| crate::kokoro::DEFAULT_VOICE.into());
+                self.say(crate::kokoro::sample(&voice), cx);
+            }
             _ => {
                 self.close_settings_page(window, cx);
                 self.run_command(key, "", window, cx);
@@ -409,6 +420,30 @@ impl MageView {
             help: "Reads every answer aloud. ctrl-x v talks to mage; /voice on starts the hands-free assistant. [voice] in the config picks the voices.",
             control: Control::Switch(state.speak_replies.unwrap_or(false)),
         });
+        rows.push(Row {
+            key: "voice_speaker",
+            section: "Voice",
+            title: "Spoken by",
+            help: "What reads answers aloud. Kokoro is built in: natural voices made on this computer, with nothing to install (the model, about 100 MB, downloads the first time). The others need their own program or an OpenAI key.",
+            control: Control::List(choices("voice_speaker")),
+        });
+        #[cfg(feature = "kokoro")]
+        if self.ws.config.voice.speaker() == "kokoro" {
+            rows.push(Row {
+                key: "kokoro_voice",
+                section: "Voice",
+                title: "Voice",
+                help: "Kokoro's American and British English voices, best first (the letter is its makers' grade). Picking one plays a sample.",
+                control: Control::List(choices("kokoro_voice")),
+            });
+            rows.push(Row {
+                key: "voice_sample",
+                section: "Voice",
+                title: "Hear it",
+                help: "Plays a short sample in the chosen voice. Esc stops it.",
+                control: Control::Button("Play sample"),
+            });
+        }
         rows.push(Row {
             key: "voice_assistant",
             section: "Voice",

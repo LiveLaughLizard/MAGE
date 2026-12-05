@@ -37,7 +37,7 @@ jobs:
             pkg-config cmake clang file \
             libfontconfig-dev libfreetype-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libx11-xcb-dev libxcb1-dev
+            libx11-xcb-dev libxcb1-dev libasound2-dev
 
       - name: Install Rust
         run: rustup toolchain install

@@ -193,23 +193,39 @@ Talk to MAGE instead of typing, and have it answer aloud:
   for the wake word again. `/voice off` (or **voice on** on the prompt line) stops it.
 - **Speak replies** in Settings reads every answer aloud. Esc stops the speech.
 
-Sound goes through ffmpeg (the microphone) and ffplay. Speech becomes text with
-OpenAI's transcription (your OpenAI key) or [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
-on this machine; answers are read by OpenAI's speech, [Piper](https://github.com/rhasspy/piper),
-espeak-ng or macOS's `say`. The wake word only listens locally, with whisper.cpp, so
-nothing leaves the machine until it's heard. Code in an answer isn't read out.
+Answers are read aloud by **Kokoro**, built into MAGE: natural voices made on this
+computer, with no program to install and nothing sent anywhere. Pick a voice under
+Settings → Voice (picking one plays a sample, and **Play sample** plays it again). It has
+28 American and British English voices, listed best first with their makers' grade;
+`af_heart` is the default. The first time it speaks, MAGE downloads the model (92 MB),
+the voice and an English pronunciation dictionary (about 5 MB) into its data folder,
+from pinned versions checked against their checksums. Builds without `cloud` don't
+download: put the same files in `~/.local/share/mage/kokoro` yourself.
+
+Kokoro ([Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M), Apache-2.0) runs in
+ONNX Runtime inside MAGE, and the sound plays through your system's audio. MAGE turns
+text into its sounds itself, with the pronunciation dictionary from
+[misaki](https://github.com/hexgrad/misaki) (Apache-2.0): it reads numbers, years,
+percentages, file paths (`src/main.rs` as "src slash main dot rs"), initials (API) and
+`camelCase` names. Kokoro reads English only for now.
+
+Instead of Kokoro, answers can be read by OpenAI's speech, [Piper](https://github.com/rhasspy/piper),
+espeak-ng or macOS's `say` (each its own program or key). The microphone goes through
+ffmpeg. Speech becomes text with OpenAI's transcription (your OpenAI key) or
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) on this machine. The wake word
+only listens locally, with whisper.cpp, so nothing leaves the machine until it's heard.
+Code in an answer isn't read out.
 
 ```toml
 [voice]                                   # your own config only
+speak = "kokoro"                          # or "piper", "openai", "espeak", "say", "off"
+voice = "af_heart"                        # a Kokoro voice (or a Piper model, OpenAI or espeak voice)
+speed = 1.0                               # Kokoro's speed, 0.5 to 2
 whisper_model = "~/models/ggml-base.en.bin"  # local speech to text (listen = "whisper")
 wake_model = "~/models/ggml-tiny.en.bin"  # small and quick, for the wake word
-speak = "piper"                           # or "openai", "espeak", "say", "off"
-voice = "~/voices/en_US-amy-medium.onnx"  # the Piper model, or an OpenAI or espeak voice
 # wake_word = "hey mage"; language = "en"
 # input = "pulse:default"                 # ffmpeg's format:device (Windows: "dshow:audio=Microphone")
 ```
-
-Builds without `cloud` use only the local programs.
 
 ## Session titles
 

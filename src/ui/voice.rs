@@ -192,7 +192,27 @@ impl MageView {
         else {
             return;
         };
+        self.say(text, cx);
+    }
+
+    /// Reads `text` aloud with the voice settings, stopping anything already speaking.
+    pub(super) fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        self.stop_speaking();
         let (settings, config) = (self.ws.config.voice.clone(), self.ws.config.clone());
+        #[cfg(feature = "kokoro")]
+        if settings.speaker() == "kokoro" {
+            let voice = settings
+                .voice
+                .clone()
+                .unwrap_or_else(|| crate::kokoro::DEFAULT_VOICE.into());
+            if !crate::kokoro::ready(&voice) {
+                self.show_toast(
+                    "Downloading the Kokoro voice (about 100 MB, once)…",
+                    false,
+                    cx,
+                );
+            }
+        }
         let task =
             crate::runtime::spawn(
                 async move { crate::voice::speak(&settings, &config, &text).await },
