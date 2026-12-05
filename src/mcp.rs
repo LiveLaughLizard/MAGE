@@ -600,14 +600,17 @@ impl McpHub {
             .await
             .context("starting sign-in")?;
         open(state.get_authorization_url().await?);
-        let callback = tokio::time::timeout(SIGN_IN_TIMEOUT, accept_callback(&listener, name))
-            .await
-            .map_err(|_| {
-                anyhow!(
-                    "sign-in wasn't finished within {} minutes",
-                    SIGN_IN_TIMEOUT.as_secs() / 60
-                )
-            })??;
+        let callback = tokio::time::timeout(
+            SIGN_IN_TIMEOUT,
+            accept_callback(&listener, "/callback", name),
+        )
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "sign-in wasn't finished within {} minutes",
+                SIGN_IN_TIMEOUT.as_secs() / 60
+            )
+        })??;
         state
             .handle_callback_url(&callback)
             .await
@@ -698,8 +701,13 @@ fn prompt_arguments(prompt: &McpPrompt, args: &str) -> BTreeMap<String, String> 
     named
 }
 
-/// Waits for the browser to come back to the localhost callback; returns its URL.
-async fn accept_callback(listener: &tokio::net::TcpListener, name: &str) -> anyhow::Result<String> {
+/// Waits for the browser to come back to `path` on `listener`, says so in the tab, and
+/// returns the full callback address.
+pub(crate) async fn accept_callback(
+    listener: &tokio::net::TcpListener,
+    path: &str,
+    name: &str,
+) -> anyhow::Result<String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     loop {
         let (mut socket, _) = listener.accept().await?;
@@ -712,7 +720,7 @@ async fn accept_callback(listener: &tokio::net::TcpListener, name: &str) -> anyh
             .and_then(|line| line.split_whitespace().nth(1))
             .unwrap_or("/")
             .to_owned();
-        if !target.starts_with("/callback") {
+        if !target.starts_with(path) {
             // Browsers also ask for /favicon.ico and the like.
             let _ = socket
                 .write_all(

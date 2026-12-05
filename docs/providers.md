@@ -49,8 +49,26 @@ In the connect dialog, pick the plan's Region button:
 | Alibaba Model Studio Coding Plan | `qwen` | `https://coding-intl.dashscope.aliyuncs.com/v1` (China: `https://coding.dashscope.aliyuncs.com/v1`), `sk-sp-` key |
 | MiniMax Coding Plan | `minimax` | the normal MiniMax URL with the plan's key |
 
-Without the dialog, set the provider's `*_BASE_URL` variable to the plan URL. Copilot
-subscriptions can't be used; Claude plans work through Claude Code (below).
+Without the dialog, set the provider's `*_BASE_URL` variable to the plan URL. ChatGPT and
+Claude plans have their own ways in (below); Copilot subscriptions can't be used.
+
+### Use your ChatGPT plan
+
+In Settings → Providers, choose **ChatGPT** and **Continue with ChatGPT** (or run `mage
+providers login chatgpt`). ChatGPT opens in your browser; once you approve, eligible
+requests in MAGE use your ChatGPT plan or credits balance instead of an API key. This is
+OpenAI's official Sign in with ChatGPT for open-source apps. Pick a model under
+`chatgpt/` in the model picker; the provider shows "Using ChatGPT plan" and your account.
+
+- **Manage usage** at [chatgpt.com/settings/usage](https://chatgpt.com/settings/usage). On
+  Plus, the five-hour limit is shared with ChatGPT and your other apps. When you reach it,
+  MAGE says so with that link.
+- MAGE keeps the sign-in in `~/.config/mage/credentials.toml` (readable only by you) and
+  renews it as it runs out. If OpenAI ends it, MAGE asks you to sign in again.
+- **Disconnect** in the dialog (or `mage providers logout chatgpt`) signs out and asks
+  OpenAI to revoke the sign-in.
+- If your account can't use its plan in other apps, signing in says so; an OpenAI API
+  key still works.
 
 ### Your Claude plan, through Claude Code
 

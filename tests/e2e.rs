@@ -1967,3 +1967,137 @@ fn claude_code_runs_the_turn_asks_mage_for_permission_and_resumes() {
         "{sent:?}"
     );
 }
+
+/// A stand-in for OpenAI's sign-in server: the authorize page sends the browser
+/// straight back with a code (registering the app as `oaiapp_test`), and the token
+/// endpoint hands out tokens. Returns its address and the form bodies it was sent.
+fn fake_chatgpt_auth() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        let mut nonce = String::new();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buffer = vec![0u8; 65536];
+            let n = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..n]).to_string();
+            let target = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            let query = |text: &str, name: &str| {
+                text.split(['?', '&'])
+                    .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+                    .map(|v| v.replace("%3A", ":").replace("%2F", "/"))
+                    .unwrap_or_default()
+            };
+            let reply = if target.starts_with("/api/accounts/authorize") {
+                nonce = query(&target, "nonce");
+                let location = format!(
+                    "{}?code=code1&state={}&client_id=oaiapp_test&scope=chatgpt.tokens.use.direct",
+                    query(&target, "redirect_uri"),
+                    query(&target, "state")
+                );
+                format!(
+                    "HTTP/1.1 302 Found\r\nlocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                )
+            } else {
+                let body = request.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
+                log.lock().unwrap().push(body.clone());
+                let refresh = body.contains("grant_type=refresh_token");
+                let claims = json!({"nonce": nonce, "email": "user@example.com"}).to_string();
+                use base64::Engine;
+                let id_token = format!(
+                    "h.{}.s",
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims)
+                );
+                // The first token is already out of date, so the first request refreshes.
+                let answer = json!({
+                    "access_token": if refresh { "fresh-token" } else { "first-token" },
+                    "refresh_token": if refresh { "rt2" } else { "rt1" },
+                    "id_token": id_token,
+                    "expires_in": if refresh { 3600 } else { 0 },
+                    "scope": "openid email offline_access resource.invoke chatgpt.tokens.use.direct",
+                })
+                .to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                    answer.len()
+                )
+            };
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    (address, seen)
+}
+
+#[test]
+fn chatgpt_sign_in_registers_refreshes_and_answers_with_the_plan() {
+    let env = Env::new("chatgpt");
+    let (auth, seen) = fake_chatgpt_auth();
+    // A "browser" that follows the sign-in page's redirect back to mage.
+    let bin = env.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let browser = bin.join("xdg-open");
+    std::fs::write(&browser, "#!/bin/sh\ncurl -sL \"$1\" > /dev/null\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let mut login = Command::new(env!("CARGO_BIN_EXE_mage"));
+    login
+        .args(["providers", "login", "chatgpt"])
+        .env("MAGE_CHATGPT_AUTH_URL", &auth)
+        .env("MAGE_CONFIG_DIR", env.root.join("config"))
+        .env("MAGE_DATA_DIR", env.root.join("data"))
+        .env("HOME", env.root.join("home"))
+        .env("PATH", &path);
+    let output = login.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("user@example.com"));
+    let exchange = seen.lock().unwrap()[0].clone();
+    assert!(
+        exchange.contains("grant_type=authorization_code"),
+        "{exchange}"
+    );
+    assert!(exchange.contains("client_id=oaiapp_test"), "{exchange}");
+    assert!(exchange.contains("code_verifier="), "{exchange}");
+
+    // The plan's provider, pointed at the mock instead of api.openai.com.
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        format!(
+            "[provider.chatgpt]\nbase_url = \"{}\"\nmodels = [\"gpt-5.4\"]\n",
+            mock_url()
+        ),
+    )
+    .unwrap();
+    let mut command = env.command_with("chatgpt/gpt-5.4", "hello", &["--permission-mode", "auto"]);
+    command.env("MAGE_CHATGPT_AUTH_URL", &auth);
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // The expired token was refreshed with the issued client id.
+    let refresh = seen.lock().unwrap().last().cloned().unwrap();
+    assert!(refresh.contains("grant_type=refresh_token"), "{refresh}");
+    assert!(
+        refresh.contains("refresh_token=rt1") && refresh.contains("client_id=oaiapp_test"),
+        "{refresh}"
+    );
+    // The plan takes no output limit, and nothing is stored on OpenAI's side.
+    let request: Value = serde_json::from_str(env.requests().last().unwrap()).unwrap();
+    assert!(request.get("max_output_tokens").is_none(), "{request:#}");
+    assert_eq!(request["store"], false);
+}

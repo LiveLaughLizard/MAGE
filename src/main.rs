@@ -14,6 +14,8 @@ mod background;
 mod batch;
 mod browser;
 mod catalog;
+#[cfg(feature = "cloud")]
+mod chatgpt;
 mod checkpoint;
 mod claude_code;
 mod code_index;
@@ -125,6 +127,7 @@ enum Mode {
     },
     Providers {
         common: Common,
+        args: Vec<String>,
     },
     Skills {
         common: Common,
@@ -453,12 +456,13 @@ fn build_cli(mode: Arc<Mutex<Option<Mode>>>) -> flag_rs::Command {
                 })
                 .build(),
             CommandBuilder::new("providers")
-                .short("List providers and whether they are configured")
+                .short("List providers and whether they are configured; `mage providers login chatgpt` (or `logout`) for your ChatGPT plan")
                 .run(move |ctx| {
                     set(
                         &providers_mode,
                         Mode::Providers {
                             common: common(ctx)?,
+                            args: ctx.args().to_vec(),
                         },
                     );
                     Ok(())
@@ -1009,7 +1013,36 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             }
             Ok(0)
         }
-        Mode::Providers { common } => {
+        Mode::Providers { common, args } => {
+            match args
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [] => {}
+                #[cfg(feature = "cloud")]
+                ["login", "chatgpt"] => {
+                    let http = reqwest::Client::new();
+                    let who = runtime::block_on(chatgpt::sign_in(&http, |url| {
+                        println!("Continue with ChatGPT in your browser:\n\n  {url}\n");
+                        open_in_browser(url);
+                    }))?;
+                    println!("Signed in as {who}. Eligible usage in mage uses your ChatGPT plan.");
+                    println!(
+                        "Manage usage in your ChatGPT settings: {}",
+                        chatgpt::MANAGE_USAGE
+                    );
+                    return Ok(0);
+                }
+                #[cfg(feature = "cloud")]
+                ["logout", "chatgpt"] => {
+                    runtime::block_on(chatgpt::sign_out(&reqwest::Client::new()))?;
+                    println!("Signed out of ChatGPT.");
+                    return Ok(0);
+                }
+                _ => anyhow::bail!("use: mage providers [login chatgpt | logout chatgpt]"),
+            }
             let (mut workspace, _) = load_workspace(&common)?;
             println!("Build: {}\n", providers::registry::build_flavor());
             let client = workspace.http.clone();
@@ -1049,11 +1082,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                     let hub = workspace.mcp.clone();
                     runtime::block_on(hub.sign_in(name, |url| {
                         println!("Open this link to sign in to {name}:\n\n  {url}\n");
-                        let _ = crate::procs::command("xdg-open")
-                            .arg(&url)
-                            .stdout(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null())
-                            .spawn();
+                        open_in_browser(&url);
                     }))?;
                     let status = hub
                         .snapshot()
@@ -1599,4 +1628,23 @@ fn plugin_command(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// Opens `url` in the default browser, from the command line.
+fn open_in_browser(url: &str) {
+    let mut command = if cfg!(windows) {
+        let mut command = crate::procs::command("cmd");
+        // `start`'s first quoted argument is a window title.
+        command.args(["/c", "start", ""]);
+        command
+    } else if cfg!(target_os = "macos") {
+        crate::procs::command("open")
+    } else {
+        crate::procs::command("xdg-open")
+    };
+    let _ = command
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }

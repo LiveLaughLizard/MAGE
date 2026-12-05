@@ -19,6 +19,9 @@ pub enum Auth {
     Google,
     /// Several keys used in turn, sent as a bearer token or in the named header.
     Keys(std::sync::Arc<super::KeyRing>, Option<String>),
+    #[cfg(feature = "cloud")]
+    /// The user's ChatGPT plan: the token from Sign in with ChatGPT (see `chatgpt`).
+    ChatGpt,
     None,
 }
 
@@ -103,8 +106,19 @@ impl OpenAiEndpoint {
             Auth::Google => builder.bearer_auth(super::anthropic::google_access_token().await?),
             Auth::Keys(ring, None) => builder.bearer_auth(ring.current()),
             Auth::Keys(ring, Some(name)) => builder.header(name, ring.current()),
+            #[cfg(feature = "cloud")]
+            Auth::ChatGpt => builder.bearer_auth(crate::chatgpt::access_token().await?),
             Auth::None => builder,
         })
+    }
+
+    /// Whether requests use the user's ChatGPT plan (which takes fewer fields).
+    pub(crate) fn uses_chatgpt_plan(&self) -> bool {
+        #[cfg(feature = "cloud")]
+        if matches!(self.auth, Auth::ChatGpt) {
+            return true;
+        }
+        false
     }
 
     /// The provider's keys, when it has several to use in turn.
@@ -138,8 +152,13 @@ impl OpenAiEndpoint {
             .context("no model list in the response")?;
         let mut models: Vec<(String, Option<u64>)> = list
             .iter()
+            // ChatGPT plan listings mark the models to offer.
+            .filter(|m| m["visibility"].as_str().is_none_or(|v| v == "list"))
             .filter_map(|m| {
-                let id = m["id"].as_str().or_else(|| m["name"].as_str())?;
+                let id = m["id"]
+                    .as_str()
+                    .or_else(|| m["slug"].as_str())
+                    .or_else(|| m["name"].as_str())?;
                 let context = [
                     "context_length",
                     "context_window",

@@ -763,6 +763,29 @@ pub fn load_mcp_oauth(path: &Path, url: &str) -> Option<String> {
 }
 
 /// Saves (or with `None`, forgets) an MCP server's OAuth credentials.
+/// A top-level string in a private file (`credentials.toml`), such as a sign-in's
+/// tokens as JSON.
+#[cfg_attr(not(feature = "cloud"), allow(dead_code))]
+pub fn load_private_value(path: &Path, key: &str) -> Option<String> {
+    let doc = read_doc(path).ok()?;
+    doc.get(key)?.as_str().map(str::to_owned)
+}
+
+/// Sets (or, with `None`, removes) a top-level string in a private file.
+#[cfg_attr(not(feature = "cloud"), allow(dead_code))]
+pub fn save_private_value(path: &Path, key: &str, value: Option<&str>) -> anyhow::Result<()> {
+    let mut doc = read_doc(path)?;
+    match value {
+        Some(value) => {
+            doc.insert(key, toml_edit::value(value));
+        }
+        None => {
+            doc.remove(key);
+        }
+    }
+    write_private(path, &doc.to_string())
+}
+
 pub fn save_mcp_oauth(path: &Path, url: &str, json: Option<&str>) -> anyhow::Result<()> {
     let mut doc = read_doc(path)?;
     if !doc.contains_key("mcp_oauth") {

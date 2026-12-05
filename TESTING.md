@@ -16,6 +16,13 @@ and how it feels to use.
 
 ## Providers (needs an account or key)
 
+- [ ] **Sign in with ChatGPT** (`chatgpt/*`). Checked with a fake sign-in server in the
+  e2e tests, and on 2026-12-04 that OpenAI's real authorize endpoint takes MAGE's
+  request (it goes on to the log-in page). Needs a ChatGPT account: Continue with
+  ChatGPT in Settings → Providers finishes in the browser and lists the plan's models;
+  a few turns with tool calls work (the streaming event names are the likeliest thing to
+  differ); a request after an hour renews the token; Disconnect signs out; a usage-limit
+  error shows the Manage usage link.
 - [ ] **Claude Code provider: the approval card** (`claude-code/*`). Checked headless
   against the real CLI on 2026-12-04 (reads, a refused command in normal mode, a
   command allowed in YOLO, resuming the session) and in a window (the transcript

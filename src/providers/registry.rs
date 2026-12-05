@@ -56,6 +56,10 @@ fn key_source(id: &str, config: &ProviderConfig) -> Option<String> {
     {
         return Some(format!("${name}"));
     }
+    #[cfg(feature = "cloud")]
+    if config.auth.as_deref() == Some("chatgpt") {
+        return crate::chatgpt::signed_in().map(|who| format!("Using ChatGPT plan ({who})"));
+    }
     match config.kind.as_deref() {
         Some("bedrock") => {
             if env(&["AWS_BEARER_TOKEN_BEDROCK"]).is_some() {
@@ -240,6 +244,19 @@ fn cloud_builtins(list: &mut Builtins) {
             name: Some("OpenAI".into()),
             base_url: env(&["OPENAI_BASE_URL"]).or(Some("https://api.openai.com/v1".into())),
             api_key_env: strings(&["OPENAI_API_KEY"]),
+            discover: Some(true),
+            ..Default::default()
+        },
+    );
+    // The user's ChatGPT plan, after Sign in with ChatGPT (see `chatgpt`).
+    add(
+        "chatgpt",
+        ProviderConfig {
+            kind: Some("openai".into()),
+            name: Some("ChatGPT (your ChatGPT plan)".into()),
+            base_url: Some(crate::chatgpt::API_BASE.into()),
+            auth: Some("chatgpt".into()),
+            responses: Some(true),
             discover: Some(true),
             ..Default::default()
         },
@@ -665,6 +682,13 @@ fn build_one(id: &str, config: &ProviderConfig) -> Result<Endpoint, String> {
                 (Some("none"), _) => openai::Auth::None,
                 #[cfg(feature = "cloud")]
                 (Some("google"), _) => openai::Auth::Google,
+                #[cfg(feature = "cloud")]
+                (Some("chatgpt"), _) => {
+                    if crate::chatgpt::signed_in().is_none() {
+                        return Err("sign in with ChatGPT".into());
+                    }
+                    openai::Auth::ChatGpt
+                }
                 (Some("api-key"), Some(key)) => openai::Auth::Header("api-key".into(), key),
                 (Some("x-api-key"), Some(key)) => openai::Auth::Header("x-api-key".into(), key),
                 (_, Some(key)) if kind == "azure" => openai::Auth::Header("api-key".into(), key),

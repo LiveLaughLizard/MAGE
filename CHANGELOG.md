@@ -5,6 +5,14 @@ release's description, so write it before tagging.
 
 ## Unreleased
 
+### Use your ChatGPT plan
+
+- **Continue with ChatGPT** in Settings → Providers (or `mage providers login chatgpt`)
+  signs in with OpenAI's official Sign in with ChatGPT, and the `chatgpt/` models then
+  use your ChatGPT plan instead of an API key. Usage-limit errors link to ChatGPT's usage
+  settings; Disconnect (or `mage providers logout chatgpt`) signs out. See
+  [Providers](docs/providers.md).
+
 ### Your Claude plan, through Claude Code
 
 - **The `claude-code` provider** (`-m claude-code/opus`, `sonnet` or `haiku`) runs your

@@ -215,6 +215,12 @@ pub(crate) async fn complete(
     let model = request.model.to_owned();
     let url = format!("{}/responses", endpoint.base_url.trim_end_matches('/'));
     let mut body = body(&request);
+    // A ChatGPT plan takes no output limit (OpenAI's list of fields to leave out).
+    if endpoint.uses_chatgpt_plan()
+        && let Some(object) = body.as_object_mut()
+    {
+        object.remove("max_output_tokens");
+    }
     // Whatever this server refused before stays out (see `adapt`).
     let learned = super::adapt::get(&format!("openai|{}|{model}", endpoint.base_url));
     for field in &learned.fields {
@@ -340,6 +346,12 @@ async fn read_stream(
                     .or_else(|| json["error"]["message"].as_str())
                     .or_else(|| json["message"].as_str())
                     .unwrap_or("the response failed");
+                let code = json["response"]["error"]["code"]
+                    .as_str()
+                    .or_else(|| json["error"]["code"].as_str());
+                if let Some(advice) = super::plan_error(code) {
+                    return Err(anyhow!("{advice}"));
+                }
                 return Err(anyhow!("{message}"));
             }
             _ => {}

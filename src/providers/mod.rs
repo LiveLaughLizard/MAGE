@@ -439,7 +439,23 @@ pub(crate) async fn http_error(response: reqwest::Response) -> anyhow::Error {
                 .and_then(|v| v.as_str().map(str::to_owned))
         })
         .unwrap_or_else(|| body.chars().take(600).collect());
+    let code = serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|json| json.pointer("/error/code")?.as_str().map(str::to_owned));
+    if let Some(advice) = plan_error(code.as_deref()) {
+        return anyhow::anyhow!("HTTP {status}: {advice}");
+    }
     anyhow::anyhow!("HTTP {status}: {detail}")
+}
+
+/// A ChatGPT plan error's advice (`subscription_sharing_*` codes), for the message.
+pub(crate) fn plan_error(code: Option<&str>) -> Option<String> {
+    #[cfg(feature = "cloud")]
+    if let Some(code) = code {
+        return crate::chatgpt::explain(code);
+    }
+    let _ = code;
+    None
 }
 
 /// Whether a failed request says the prompt didn't fit the model's context window

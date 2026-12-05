@@ -35,6 +35,9 @@ pub struct FieldSpec {
     pub help: &'static str,
 }
 
+/// In a sign-in command, mage's own program.
+pub const MAGE: &str = "{mage}";
+
 /// A command that signs in through the browser, e.g. `gcloud auth login`.
 #[derive(Clone, Debug)]
 pub struct SignIn {
@@ -157,6 +160,20 @@ fn cloud_entry(id: &str) -> Option<Entry> {
                 ),
             ],
             sign_in: None,
+            regions: vec![],
+        },
+        "chatgpt" => Entry {
+            group: Group::Api,
+            blurb: "Use your ChatGPT plan. Complete eligible AI requests in this app with usage \
+                    included in your ChatGPT plan or credits balance. Signing in opens \
+                    ChatGPT in your browser; Disconnect signs out.",
+            links: vec![("Manage usage", crate::chatgpt::MANAGE_USAGE)],
+            fields: vec![],
+            sign_in: Some(SignIn {
+                label: "Continue with ChatGPT",
+                command: &[MAGE, "providers", "login", "chatgpt"],
+                install_url: "",
+            }),
             regions: vec![],
         },
         "openai" => Entry {

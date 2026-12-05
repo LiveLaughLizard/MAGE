@@ -477,6 +477,21 @@ impl ProvidersDialog {
             return;
         }
         let id = form.id.clone();
+        // Disconnecting ChatGPT signs out (and asks OpenAI to revoke the sign-in).
+        #[cfg(feature = "cloud")]
+        if id == "chatgpt" {
+            match crate::chatgpt::forget() {
+                Ok(Some(ended)) => {
+                    let http = self.http.clone();
+                    crate::runtime::spawn(async move { ended.revoke(&http).await });
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.set_status(format!("Couldn't sign out: {error:#}"), Tone::Bad, cx);
+                    return;
+                }
+            }
+        }
         if let Err(error) = config::forget_provider(&id) {
             self.set_status(format!("Couldn't remove: {error:#}"), Tone::Bad, cx);
             return;
@@ -598,14 +613,27 @@ impl ProvidersDialog {
         let args: Vec<String> = sign_in
             .command
             .iter()
-            .map(|a| a.replace("{profile}", &profile))
+            .map(|a| {
+                if *a == crate::providers::catalog::MAGE {
+                    std::env::current_exe()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|_| "mage".into())
+                } else {
+                    a.replace("{profile}", &profile)
+                }
+            })
             .collect();
         self.busy = true;
+        let ours = sign_in.command.first() == Some(&crate::providers::catalog::MAGE);
         self.set_status(
-            format!(
-                "Running `{}`. Finish signing in in your browser…",
-                args.join(" ")
-            ),
+            if ours {
+                "Finish signing in in your browser…".to_owned()
+            } else {
+                format!(
+                    "Running `{}`. Finish signing in in your browser…",
+                    args.join(" ")
+                )
+            },
             Tone::Busy,
             cx,
         );
