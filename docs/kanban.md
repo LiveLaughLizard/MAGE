@@ -13,9 +13,14 @@ show as previews, and clicking any attachment opens it.
 column's instructions; the session works through them with the `kanban` tool, moving
 cards and commenting as it goes. `/kanban` opens the kanban too. Admins get the Admin page (sign-in methods, roles, users, agent services and
 Jira). By default the boards are this computer's own, used as the break glass account.
-To use a shared server instead, set `kanban_server` in the config (for example
-`kanban_server = "https://kanban.example.com"`) and sign in from the kanban page, with a
-password, the directory (LDAP) or single sign-on in the browser.
+To share boards between several MAGE instances (on this computer or others), point
+them all at one server: in Settings (Appearance), set **Kanban boards** to **A server**,
+type its address (`https://kanban.example.com`, or `192.168.1.20:3000` on your network)
+and Connect, then sign in from the kanban page, with a password, the directory (LDAP)
+or single sign-on in the browser. The switch is immediate, and agents' `kanban` tool
+uses the same server. **This computer** goes back to the local boards. The choice is
+saved as `kanban_server` in your config file, which you can also set by hand (for
+example `kanban_server = "https://kanban.example.com"`).
 
 To share boards with other people, run the server:
 

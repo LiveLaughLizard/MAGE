@@ -26,6 +26,9 @@ enum Control {
     Button(&'static str),
     /// Nothing to change: a fact (a shortcut's keys).
     Info(&'static str),
+    /// A one-line text field, and a button that applies what's typed (enter does too).
+    #[cfg_attr(not(feature = "kanban"), allow(dead_code))]
+    Text(Entity<TextInput>, &'static str),
 }
 
 struct Row {
@@ -98,6 +101,10 @@ impl MageView {
             return;
         }
         self.picker = None;
+        // The kanban server field shows when a server is chosen; it's made here because
+        // the rows are built without the means to make it.
+        #[cfg(feature = "kanban")]
+        self.kanban_server_input(cx);
         let search = cx.new(|cx| TextInput::new(false, "Search settings", cx));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         window.focus(&search.read(cx).focus_handle(cx));
@@ -133,6 +140,8 @@ impl MageView {
     fn settings_button(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         match key {
             "providers" => self.show_settings_section("Providers", window, cx),
+            #[cfg(feature = "kanban")]
+            "kanban_server_url" => self.connect_kanban_server(cx),
             // These only say what happened, so the page stays.
             "reload" | "trust-hooks" | "export-memory" => {
                 self.run_command(key, "", window, cx);
@@ -237,6 +246,37 @@ impl MageView {
                 help: anim.help(),
                 control: Control::Choices(choices(anim.setting_key())),
             }));
+        }
+        if cfg!(feature = "cloud") {
+            rows.push(Row {
+                key: "update_check",
+                section: "Appearance",
+                title: "Check for updates",
+                help: "When mage opens, ask GitHub whether a newer release is out, and show an \"Update available\" button by the window buttons if so. Nothing is downloaded until you click it.",
+                control: Control::Switch(self.ws.config.update_check != Some(false)),
+            });
+        }
+        // Where the boards come from, while the kanban is on.
+        #[cfg(feature = "kanban")]
+        if self.kanban_bar() {
+            rows.push(Row {
+                key: "kanban_server",
+                section: "Appearance",
+                title: "Kanban boards",
+                help: "This computer's own boards, or a shared server (`mage kanban serve`) so several mage instances, and their agents, work on the same boards.",
+                control: Control::Choices(choices("kanban_server")),
+            });
+            if (self.kanban_remote || self.ws.config.kanban_server.is_some())
+                && let Some(input) = &self.kanban_server_input
+            {
+                rows.push(Row {
+                    key: "kanban_server_url",
+                    section: "Appearance",
+                    title: "Kanban server",
+                    help: "The server's address, e.g. https://kanban.example.com or 192.168.1.20:3000. After connecting, sign in on the kanban page. Saved as kanban_server in the config file.",
+                    control: Control::Text(input.clone(), "Connect"),
+                });
+            }
         }
         rows.extend([
             Row {
@@ -779,7 +819,7 @@ impl MageView {
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| match key {
                         "sandbox" | "network" | "server_compaction" | "clear_tool_results"
-                        | "learning" => this.toggle_setting(key, cx),
+                        | "learning" | "update_check" => this.toggle_setting(key, cx),
                         "sidebar" => this.toggle_sidebar(window, cx),
                         "voice_assistant" => {
                             this.voice_command(if on { "off" } else { "on" }, window, cx)
@@ -847,6 +887,36 @@ impl MageView {
                 .child(*label)
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.settings_button(key, window, cx)),
+                )
+                .into_any_element(),
+            Control::Text(input, label) => div()
+                .flex_none()
+                .flex()
+                .flex_row()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .w(px(300.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .bg(theme::prompt_bg())
+                        .border_1()
+                        .border_color(theme::border())
+                        .child(input.clone()),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("setting-{key}")))
+                        .px(px(14.))
+                        .py(px(5.))
+                        .cursor_pointer()
+                        .bg(theme::selected_bg())
+                        .text_color(theme::text())
+                        .hover(|d| d.bg(theme::raised_high()))
+                        .child(*label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.settings_button(key, window, cx)
+                        })),
                 )
                 .into_any_element(),
             Control::Info(text) => div()

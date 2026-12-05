@@ -59,11 +59,7 @@ fn install(data: &Path, exe: Option<&Path>, system_entry: &dyn Fn() -> bool) -> 
 /// runs as `.mage-wrapped` from a wrapper that adds those libraries; the entry runs
 /// the wrapper.
 fn launchable(exe: &Path) -> Option<PathBuf> {
-    let in_cargo_target = exe.ancestors().any(|dir| {
-        dir.file_name().is_some_and(|name| name == "target")
-            && dir.parent().is_some_and(|p| p.join("Cargo.toml").is_file())
-    });
-    if in_cargo_target {
+    if crate::update::in_cargo_build(exe) {
         return None;
     }
     let name = exe.file_name()?.to_string_lossy();

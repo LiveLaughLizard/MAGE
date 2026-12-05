@@ -210,6 +210,22 @@ impl MageView {
                     self.kanban_bar(),
                 ),
             ],
+            #[cfg(feature = "kanban")]
+            Some("kanban_server") => {
+                let remote = self.kanban_remote || self.ws.config.kanban_server.is_some();
+                vec![
+                    choice(
+                        "local",
+                        "This computer: boards kept here, for this mage only",
+                        !remote,
+                    ),
+                    choice(
+                        "remote",
+                        "A server: shared boards that other mage instances use too",
+                        remote,
+                    ),
+                ]
+            }
             #[cfg(feature = "web-ui")]
             Some("web_ui") => vec![
                 choice("off", "Off", self.web.is_none()),
@@ -353,6 +369,18 @@ impl MageView {
                     Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),
                 }
             }
+            // On unless turned off; off also hides a button already showing.
+            "update_check" => {
+                let on = self.ws.config.update_check == Some(false);
+                self.ws.config.update_check = Some(on);
+                if !on {
+                    self.update = None;
+                }
+                match crate::config::set_user_top_value(key, on.into()) {
+                    Ok(path) => self.show_toast(format!("Saved to {}", path.display()), false, cx),
+                    Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),
+                }
+            }
             "server_compaction" | "clear_tool_results" => {
                 let config = &mut self.ws.config;
                 let slot = if key == "server_compaction" {
@@ -467,6 +495,32 @@ impl MageView {
                 crate::state::State::update(|s| s.kanban = Some(on));
                 if !on {
                     self.show_kanban(false, window, cx);
+                }
+                cx.notify();
+            }
+            // This computer's boards, or a server's: "A server" shows the address field,
+            // and its Connect button makes the switch.
+            #[cfg(feature = "kanban")]
+            "kanban_server" => {
+                if value == "remote" {
+                    self.kanban_remote = true;
+                    let input = self.kanban_server_input(cx);
+                    window.focus(&input.read(cx).focus_handle(cx));
+                } else {
+                    self.kanban_remote = false;
+                    if self.ws.config.kanban_server.is_some() {
+                        match crate::config::remove_user_top_value(&["kanban_server"]) {
+                            Ok(_) => {
+                                self.use_kanban_server(None, cx);
+                                self.show_toast("Kanban: using this computer's boards.", false, cx);
+                            }
+                            Err(error) => self.show_toast(
+                                format!("Couldn't save the change: {error:#}"),
+                                true,
+                                cx,
+                            ),
+                        }
+                    }
                 }
                 cx.notify();
             }

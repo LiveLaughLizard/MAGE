@@ -289,6 +289,14 @@ pub struct MageView {
     #[cfg(feature = "kanban")]
     pub(super) kanban: Option<Entity<super::kanban::KanbanView>>,
     pub(super) showing_kanban: bool,
+    /// Settings: the kanban server address field (made when Settings opens).
+    #[cfg_attr(not(feature = "kanban"), allow(dead_code))]
+    pub(super) kanban_server_input: Option<Entity<TextInput>>,
+    /// Settings: "A server" is picked for the kanban, but no address saved yet.
+    #[cfg_attr(not(feature = "kanban"), allow(dead_code))]
+    pub(super) kanban_remote: bool,
+    /// A newer release the launch check found, and how far installing it has got.
+    pub(super) update: Option<UpdateState>,
     /// Players for the videos in the transcript, by file.
     pub(super) players:
         std::cell::RefCell<HashMap<std::path::PathBuf, Entity<super::video::VideoPlayer>>>,
@@ -470,6 +478,9 @@ impl MageView {
             #[cfg(feature = "kanban")]
             kanban: None,
             showing_kanban: false,
+            kanban_server_input: None,
+            kanban_remote: false,
+            update: None,
             players: Default::default(),
             #[cfg(feature = "web-ui")]
             web: None,
@@ -1785,6 +1796,75 @@ impl MageView {
             self.focus_prompt(window, cx);
         }
         cx.notify();
+    }
+
+    /// Switches the kanban to another server (`None`: this computer's own boards), at
+    /// once: the open kanban reconnects, and the agent's `kanban` tool uses it from the
+    /// next turn.
+    #[cfg(feature = "kanban")]
+    pub(super) fn use_kanban_server(&mut self, server: Option<String>, cx: &mut Context<Self>) {
+        self.ws.config.kanban_server = server.clone();
+        self.kanban = None;
+        if self.showing_kanban {
+            let workspace = cx.entity().downgrade();
+            self.kanban = Some(cx.new(|cx| super::kanban::KanbanView::new(workspace, server, cx)));
+        }
+        cx.notify();
+    }
+
+    /// The kanban server address field in Settings, made on first use (enter connects).
+    #[cfg(feature = "kanban")]
+    pub(super) fn kanban_server_input(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
+        if let Some(input) = &self.kanban_server_input {
+            return input.clone();
+        }
+        let current = self.ws.config.kanban_server.clone().unwrap_or_default();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(false, "https://kanban.example.com", cx);
+            input.set_text(current, cx);
+            input
+        });
+        cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Submit) {
+                this.connect_kanban_server(cx);
+            }
+        })
+        .detach();
+        self.kanban_server_input = Some(input.clone());
+        input
+    }
+
+    /// Settings' Connect: saves the typed server as `kanban_server` and switches to it.
+    #[cfg(feature = "kanban")]
+    pub(super) fn connect_kanban_server(&mut self, cx: &mut Context<Self>) {
+        let typed = self
+            .kanban_server_input
+            .as_ref()
+            .map(|input| input.read(cx).text().to_owned())
+            .unwrap_or_default();
+        let address = match crate::kanban::server_address(&typed) {
+            Ok(address) => address,
+            Err(why) => {
+                self.show_toast(why, true, cx);
+                return;
+            }
+        };
+        if let Some(input) = &self.kanban_server_input {
+            input.update(cx, |input, cx| input.set_text(address.clone(), cx));
+        }
+        if let Err(error) =
+            crate::config::set_user_top_value("kanban_server", address.as_str().into())
+        {
+            self.show_toast(format!("Couldn't save the server: {error:#}"), true, cx);
+            return;
+        }
+        self.kanban_remote = false;
+        self.use_kanban_server(Some(address.clone()), cx);
+        self.show_toast(
+            format!("Kanban: using {address}. Sign in on the kanban page."),
+            false,
+            cx,
+        );
     }
 
     /// Send To Agent from the kanban: mage takes the column's cards in a new tab.
@@ -4008,18 +4088,112 @@ pub(super) fn new_transcript() -> ListState {
 impl MageView {
     /// With `update_check = true`: once a day, a notice when a newer mage is out.
     fn check_for_update(&mut self, cx: &mut Context<Self>) {
-        if !cfg!(feature = "cloud") || self.ws.config.update_check != Some(true) {
+        if !cfg!(feature = "cloud") || self.ws.config.update_check == Some(false) {
             return;
         }
         let http = self.ws.http.clone();
-        let task = crate::runtime::spawn(async move { crate::update::daily_notice(&http).await });
+        let task =
+            crate::runtime::spawn(async move { crate::update::check_at_launch(&http).await });
         cx.spawn(async move |this, cx| {
-            if let Ok(Some(notice)) = task.await {
-                let _ = this.update(cx, |view, cx| view.show_toast(notice, false, cx));
+            if let Ok(Some(available)) = task.await {
+                let _ = this.update(cx, |view, cx| {
+                    view.update = Some(UpdateState::Available(available));
+                    cx.notify();
+                });
             }
         })
         .detach();
     }
+
+    /// The title bar's update button: installs the update where this copy can update
+    /// itself, else opens the release page; once installed, restarts into it.
+    pub(super) fn update_clicked(&mut self, cx: &mut Context<Self>) {
+        match self.update.clone() {
+            Some(UpdateState::Available(available)) => {
+                if !crate::update::can_self_update() {
+                    cx.open_url(&available.url);
+                    let how = match crate::update::install_kind() {
+                        Ok(crate::update::Install::Nix) => {
+                            "This mage was installed with Nix: update it through Nix."
+                        }
+                        Ok(crate::update::Install::Development) => {
+                            "This is a development build: pull and build to update."
+                        }
+                        _ => "Download it from the release page.",
+                    };
+                    self.show_toast(
+                        format!("mage {} is out. {how}", available.version),
+                        false,
+                        cx,
+                    );
+                    return;
+                }
+                self.update = Some(UpdateState::Installing(available.clone()));
+                let http = self.ws.http.clone();
+                let task =
+                    crate::runtime::spawn(async move { crate::update::install_newer(&http).await });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
+                    let _ = this.update(cx, |view, cx| {
+                        match result {
+                            Ok(Some(_)) => view.update = Some(UpdateState::Ready(available)),
+                            // The release went away since the check: nothing to do.
+                            Ok(None) => {
+                                view.update = None;
+                                view.show_toast("You have the latest mage.", false, cx);
+                            }
+                            Err(error) => {
+                                view.update = Some(UpdateState::Available(available));
+                                view.show_toast(format!("Couldn't update: {error:#}"), true, cx);
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Some(UpdateState::Ready(_)) => {
+                if self
+                    .tab_summaries()
+                    .iter()
+                    .any(|(_, _, running, _)| *running)
+                {
+                    self.show_toast(
+                        "A turn is still running: restart when it's done (the update is installed).",
+                        true,
+                        cx,
+                    );
+                    return;
+                }
+                let Some(program) = crate::update::updated_program() else {
+                    return;
+                };
+                // The same arguments (the project, the model), in the new version.
+                match std::process::Command::new(&program)
+                    .args(std::env::args_os().skip(1))
+                    .spawn()
+                {
+                    Ok(_) => cx.quit(),
+                    Err(error) => self.show_toast(
+                        format!("Couldn't start {}: {error}", program.display()),
+                        true,
+                        cx,
+                    ),
+                }
+            }
+            Some(UpdateState::Installing(_)) | None => {}
+        }
+        cx.notify();
+    }
+}
+
+/// A newer mage, and how far installing it has got (the title bar's update button).
+#[derive(Clone, Debug)]
+pub(super) enum UpdateState {
+    Available(crate::update::Available),
+    Installing(crate::update::Available),
+    /// Installed: restarting runs it.
+    Ready(crate::update::Available),
 }
 
 /// A file change waiting on approval: each hunk with its file, and which are ticked.

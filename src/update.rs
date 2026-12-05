@@ -1,5 +1,5 @@
-//! Self-update from GitHub Releases, opt-in: `mage update` (or `mage update --check`),
-//! and with `update_check = true` a once-a-day notice in the window.
+//! Self-update from GitHub Releases: `mage update` (or `mage update --check`), and the
+//! window's check at launch, which shows an update button (off with `update_check = false`).
 //!
 //! A release is applied only when its `SHA256SUMS` carries a valid minisign signature
 //! from the key built into mage, and the downloaded archive matches its sum. The old
@@ -108,6 +108,8 @@ pub enum Install {
     AppImage(PathBuf),
     /// Managed by Nix: update through Nix.
     Nix,
+    /// A cargo build in a checkout (`target/`): updated by building, never replaced.
+    Development,
 }
 
 pub fn install_kind() -> anyhow::Result<Install> {
@@ -118,7 +120,19 @@ pub fn install_kind() -> anyhow::Result<Install> {
     if exe.starts_with("/nix/store") {
         return Ok(Install::Nix);
     }
+    if in_cargo_build(&exe) {
+        return Ok(Install::Development);
+    }
     Ok(Install::Binary(exe))
+}
+
+/// Whether `exe` is a cargo build inside a checkout (in a `target/` folder beside a
+/// `Cargo.toml`), rather than an installed copy.
+pub fn in_cargo_build(exe: &Path) -> bool {
+    exe.ancestors().any(|dir| {
+        dir.file_name().is_some_and(|name| name == "target")
+            && dir.parent().is_some_and(|p| p.join("Cargo.toml").is_file())
+    })
 }
 
 /// The asset this copy needs from a release.
@@ -227,14 +241,39 @@ pub async fn run(http: &reqwest::Client, check_only: bool) -> anyhow::Result<Str
             release.notes_url
         ));
     }
+    install(http, &release).await
+}
+
+/// The window's update button: installs the newest release if it's newer than this
+/// binary. `None`: there's nothing newer after all.
+pub async fn install_newer(http: &reqwest::Client) -> anyhow::Result<Option<String>> {
+    anyhow::ensure!(
+        cfg!(target_os = "linux"),
+        "self-update is only for Linux builds so far; download the new release from GitHub"
+    );
+    match newer(http).await? {
+        Some(release) => install(http, &release).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Downloads `release`, checks its signature and sum, and puts it in place of this
+/// copy. Returns what happened.
+async fn install(http: &reqwest::Client, release: &Release) -> anyhow::Result<String> {
     let install = install_kind()?;
-    if install == Install::Nix {
-        anyhow::bail!(
+    match install {
+        Install::Nix => anyhow::bail!(
             "this mage was installed with Nix; update it through Nix (mage {} is out)",
             release.version
-        );
+        ),
+        Install::Development => anyhow::bail!(
+            "this is a development build (in a cargo target folder): pull and build to \
+             update (mage {} is out)",
+            release.version
+        ),
+        Install::Binary(_) | Install::AppImage(_) => {}
     }
-    let name = asset_name(&release, &install);
+    let name = asset_name(release, &install);
     let url_of = |file: &str| {
         release
             .assets
@@ -275,7 +314,7 @@ pub async fn run(http: &reqwest::Client, check_only: bool) -> anyhow::Result<Str
             let _ = std::fs::remove_dir_all(&dir);
             (exe.clone(), staged)
         }
-        Install::Nix => unreachable!(),
+        Install::Nix | Install::Development => unreachable!(),
     };
     make_executable(&staged)?;
     replace(&target, &staged)?;
@@ -286,24 +325,72 @@ pub async fn run(http: &reqwest::Client, check_only: bool) -> anyhow::Result<Str
     ))
 }
 
-/// With `update_check = true`: at most once a day, whether a newer release exists.
-pub async fn daily_notice(http: &reqwest::Client) -> Option<String> {
+/// A newer release, as the window's update button shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Available {
+    pub version: String,
+    /// The release's page, with its notes.
+    pub url: String,
+}
+
+/// How long the launch check reuses GitHub's last answer, so starting mage often
+/// doesn't run into GitHub's limit on unauthenticated requests.
+const RECHECK_AFTER: i64 = 3600;
+
+/// The check when the window opens (on unless `update_check = false`): whether a
+/// newer release is out. A failed check (offline, GitHub down) says nothing and is
+/// tried again next launch.
+pub async fn check_at_launch(http: &reqwest::Client) -> Option<Available> {
     let store = crate::store::get();
     let now = chrono::Utc::now().timestamp();
     let last: i64 = store
         .kv("update-checked")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    if now - last < 86_400 {
-        return None;
+    if now - last < RECHECK_AFTER {
+        return remembered(&store.kv("update-latest").unwrap_or_default());
     }
+    let release = newer(http).await.ok()?;
     store.set_kv("update-checked", now.to_string());
-    match newer(http).await {
-        Ok(Some(release)) => Some(format!(
-            "mage {} is available: run `mage update`",
-            release.version
-        )),
-        _ => None,
+    let found = release.map(|r| Available {
+        version: r.version,
+        url: r.notes_url,
+    });
+    store.set_kv(
+        "update-latest",
+        found
+            .as_ref()
+            .map(|a| format!("{}\n{}", a.version, a.url))
+            .unwrap_or_default(),
+    );
+    found
+}
+
+/// The release the last check found (`version\nurl`), if it's still newer than this
+/// binary (it isn't once this one is updated).
+fn remembered(saved: &str) -> Option<Available> {
+    let (found, url) = saved.split_once('\n')?;
+    (version(found)? > version(env!("CARGO_PKG_VERSION"))?).then(|| Available {
+        version: found.to_owned(),
+        url: url.to_owned(),
+    })
+}
+
+/// Whether this copy can install an update itself (`mage update`): a Linux binary or
+/// AppImage. Nix installs update through Nix, and macOS and Windows from the download.
+pub fn can_self_update() -> bool {
+    cfg!(target_os = "linux")
+        && matches!(
+            install_kind(),
+            Ok(Install::Binary(_) | Install::AppImage(_))
+        )
+}
+
+/// What to start to run the updated mage: the replaced binary or AppImage.
+pub fn updated_program() -> Option<PathBuf> {
+    match install_kind().ok()? {
+        Install::Binary(path) | Install::AppImage(path) => Some(path),
+        Install::Nix | Install::Development => None,
     }
 }
 
@@ -317,6 +404,24 @@ mod tests {
         assert_eq!(version("1.2"), Some((1, 2, 0)));
         assert_eq!(version("0.3.0-rc1"), Some((0, 3, 0)));
         assert!(version("garbage").is_none());
+    }
+
+    #[test]
+    fn a_remembered_release_counts_only_while_it_is_newer() {
+        let newer = remembered("999.0.0\nhttps://example.com/r");
+        assert_eq!(
+            newer,
+            Some(Available {
+                version: "999.0.0".into(),
+                url: "https://example.com/r".into()
+            })
+        );
+        // This binary's own version (it updated), or nothing found last time.
+        assert_eq!(
+            remembered(&format!("{}\nu", env!("CARGO_PKG_VERSION"))),
+            None
+        );
+        assert_eq!(remembered(""), None);
     }
 
     /// A key, sums and signature made with `minisign -G -W` and `minisign -S` for tests.

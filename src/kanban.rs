@@ -94,6 +94,37 @@ pub async fn connect(server: Option<&str>) -> anyhow::Result<Client> {
     }
 }
 
+/// A server address as typed in Settings, tidied: a scheme added when it's missing
+/// (`http` for this computer and plain IP addresses, which rarely have certificates,
+/// `https` otherwise) and no trailing slash.
+pub fn server_address(typed: &str) -> Result<String, String> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Err("Type the server's address first.".into());
+    }
+    let address = if typed.contains("://") {
+        typed.to_owned()
+    } else {
+        let host = typed
+            .split(['/', ':'])
+            .next()
+            .unwrap_or_default()
+            .trim_matches(['[', ']']);
+        let plain = host == "localhost"
+            || host.parse::<std::net::IpAddr>().is_ok()
+            || typed.starts_with('[');
+        format!("{}://{typed}", if plain { "http" } else { "https" })
+    };
+    match reqwest::Url::parse(&address) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") && url.host().is_some() => {
+            Ok(address.trim_end_matches('/').to_owned())
+        }
+        _ => Err(format!(
+            "{typed} isn't a server address (for example https://kanban.example.com)."
+        )),
+    }
+}
+
 fn token_key(server: &str) -> String {
     format!("kanban:token:{}", server.trim_end_matches('/'))
 }
@@ -558,6 +589,22 @@ fn render_card(card: &autokan::actions::cards::CardDetail) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn server_addresses_typed_in_settings_are_tidied() {
+        let ok = |typed: &str| server_address(typed).unwrap();
+        assert_eq!(
+            ok(" https://kanban.example.com/ "),
+            "https://kanban.example.com"
+        );
+        assert_eq!(ok("kanban.example.com"), "https://kanban.example.com");
+        assert_eq!(ok("localhost:3000"), "http://localhost:3000");
+        assert_eq!(ok("192.168.1.20:3000"), "http://192.168.1.20:3000");
+        assert_eq!(ok("http://box.internal:3000"), "http://box.internal:3000");
+        assert!(server_address("").is_err());
+        assert!(server_address("ftp://kanban.example.com").is_err());
+        assert!(server_address("https://").is_err());
+    }
 
     /// A client for fresh boards in a temporary directory, signed in as break glass.
     async fn fresh() -> (Client, std::path::PathBuf) {

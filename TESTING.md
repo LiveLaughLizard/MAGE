@@ -285,6 +285,23 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   title and sidebar update; cancel the picker and see nothing change; try it during a
   turn and get "Wait for the turn to finish first."
 
+- [ ] **The update button**: shows beside the window buttons when a newer release is
+  out (seen by screenshot, with a faked check result). Not yet done for real: clicking
+  it in a Linux binary and an AppImage (Updating…, then Restart to update, which
+  reopens mage with the same arguments on the new version), a failed download (the
+  error, and the button back), restarting with a turn running (refused), and a Nix or
+  development build opening the release page. Needs a real release newer than the
+  build: check at the next release.
+
+- [ ] **Choosing the kanban server in Settings**: with Kanban on, Settings (Appearance)
+  shows **Kanban boards** (This computer / A server); A server shows an address field
+  with Connect (enter too). Check: run `mage kanban serve` (another computer, or here
+  with `AUTOKAN_DATA_DIR` set to a spare folder and another `--bind` port), connect two
+  mage windows to it, sign in on each kanban page, and see a card moved in one show in
+  the other; have an agent in one use the `kanban` tool on that board; switch back to
+  This computer and see the local boards, and `kanban_server` gone from the config
+  file. The address tidying has a unit test.
+
 - [ ] **Terminal pane copy and paste on macOS**: cmd-c and cmd-v (the rest of the
   pane's resizing and selecting is checked on Linux; see Checked).
 

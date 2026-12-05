@@ -50,8 +50,16 @@ bubblewrap.
 `mage update check` says whether a newer release is out; `mage update` downloads it,
 checks that `SHA256SUMS` is signed with MAGE's release key and that the download
 matches, then replaces the binary (keeping the old one as `mage.old`) or the AppImage.
-Nix installs update through Nix. Set `update_check = true` for a once-a-day notice in
-the window; nothing is downloaded until you run `mage update`.
+Nix installs update through Nix.
+
+When the window opens, MAGE asks GitHub whether a newer release is out (reusing the
+answer for an hour). If one is, an **Update available** button with a download arrow
+appears in the title bar beside the window buttons. Nothing is downloaded until you
+click it: then a Linux binary or AppImage updates itself the same way as `mage update`
+(**Updating…**, then **Restart to update**, which reopens MAGE with the same project),
+and other installs (Nix, macOS, Windows, a development build) open the release page
+instead. Turn the check off in Settings (Appearance), or with `update_check = false`.
+Air-gapped builds never check.
 
 ## Build
 

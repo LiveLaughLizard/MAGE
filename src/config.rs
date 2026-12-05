@@ -36,7 +36,8 @@ pub struct Config {
     pub web_search: Option<String>,
     /// Trim long, noisy shell output before the model sees it (default true).
     pub trim_output: Option<bool>,
-    /// Check GitHub once a day for a newer mage and say so (default false).
+    /// Check GitHub for a newer mage when the window opens, and show an update button
+    /// in the title bar when there is one (default true).
     pub update_check: Option<bool>,
     /// Headless runs wait this long for subagents still working when a turn ends
     /// (default 600 seconds).
