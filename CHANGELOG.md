@@ -13,6 +13,16 @@ release's description, so write it before tagging.
   settings; Disconnect (or `mage providers logout chatgpt`) signs out. See
   [Providers](docs/providers.md).
 
+### A profile of you
+
+- **MAGE keeps a short profile of you** (`~/.config/mage/USER.md`): your role,
+  preferences and how you like to work, sent to every session in every project. The
+  model keeps it with the new `user_profile` tool, in a turn or in the background review,
+  only from what you actually said, and keeps it under about 300 words. It's sent once
+  per version, not with every message. See it under About you in the Memory panel, where
+  you can remove a fact or open the file. Global memories move into it once. See
+  [Memory and skills](docs/memory-and-skills.md).
+
 ### Your Google AI, X and Meta plans, through their coding CLIs
 
 - **`antigravity`, `grok-build` and `muse` providers** run your own signed-in

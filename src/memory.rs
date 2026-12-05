@@ -331,7 +331,7 @@ pub fn specs() -> Vec<crate::providers::ToolSpec> {
                 "text": {"type": "string", "description": "The fact, self-contained."},
                 "kind": {"type": "string", "enum": KINDS},
                 "reason": {"type": "string", "description": "Why it's worth remembering."},
-                "global": {"type": "boolean", "description": "A personal preference that applies in every project."},
+                "global": {"type": "boolean", "description": "A fact about the user that holds in every project: saved to their profile (prefer `user_profile`)."},
                 "id": {"type": "integer", "description": "Replace this memory's text instead of adding a new one."}
             }, "required": ["text", "kind"]}),
         },
@@ -351,6 +351,7 @@ pub fn specs() -> Vec<crate::providers::ToolSpec> {
                 "reason": {"type": "string", "description": "Why it should go."}
             }, "required": ["id"]}),
         },
+        crate::profile::spec(),
     ]
 }
 

@@ -200,6 +200,12 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## The window (needs a person clicking)
 
+- [ ] **The profile in the Memory panel** (`/memory`). Unit and e2e tests cover saving,
+  the size limit and sending it once per version; the panel itself hasn't been opened.
+  Check: About you lists the facts first; Enter on one offers Remove and Open USER.md;
+  Remove takes it out; Open USER.md opens the file (made if missing); old global
+  memories have moved in and left the list. Also check a long session with real models:
+  the profile reaches the model once and the review fills it only from what you said.
 - [ ] **Interrupting a snapshot in the window**: unit tests cover stopping git, but
   pressing esc twice during a slow snapshot (before the first tool, and after the
   reply) hasn't been tried by a person. Check: in a project with a few gigabytes of

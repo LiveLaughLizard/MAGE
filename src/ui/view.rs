@@ -366,6 +366,8 @@ pub struct MageView {
     pub(super) pending_install: Option<(String, String)>,
     /// The memory the action picker is about.
     pub(super) memory_target: Option<i64>,
+    /// The profile fact (by its text) the Memory panel's actions apply to.
+    pub(super) profile_target: Option<String>,
     /// The learned skill (its SKILL.md) whose actions are open in the Memory panel.
     pub(super) skill_target: Option<std::path::PathBuf>,
     pub(super) extension_target: Option<String>,
@@ -507,6 +509,7 @@ impl MageView {
             git: None,
             pending_install: None,
             memory_target: None,
+            profile_target: None,
             skill_target: None,
             extension_target: None,
             plugin_approval: None,

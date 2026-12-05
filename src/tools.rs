@@ -204,6 +204,7 @@ const READ_ONLY: &[&str] = &[
     "read_mcp_resource",
     "mcp_search",
     "remember",
+    "user_profile",
     "recall",
     "search_notes",
     "forget",
@@ -749,6 +750,7 @@ pub fn title(name: &str, input: &Value) -> String {
                 .unwrap_or("general")
         ),
         "remember" => format!("Remember: {}", arg("text")),
+        "user_profile" => "Update the user profile".to_owned(),
         "search_notes" => format!("Search notes \"{}\"", arg("query")),
         "run_python" => format!("Python: {}", arg("plan")),
         "recall" => format!("Recall \"{}\"", arg("query")),
@@ -1050,6 +1052,25 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
             output
         }
         "remember" | "forget" => memory_tool(name, input, ctx),
+        "user_profile" => {
+            let input = input.clone();
+            let result = tokio::task::spawn_blocking(move || crate::profile::run(&input))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r);
+            if result.is_ok() {
+                crate::learn::wrote_memory(&ctx.session_id);
+            }
+            result.map(|(content, title)| {
+                ToolOutput::ok(
+                    content,
+                    ToolMeta {
+                        title,
+                        ..Default::default()
+                    },
+                )
+            })
+        }
         "skill_manage" => {
             let (input, ctx2) = (input.clone(), ctx.clone());
             tokio::task::spawn_blocking(move || crate::skills::manage(&input, &ctx2))
@@ -2263,7 +2284,21 @@ fn memory_tool(name: &str, input: &Value, ctx: &ToolContext) -> anyhow::Result<T
                     },
                 ));
             }
-            let scope = if global { String::new() } else { project };
+            // A fact about the user everywhere belongs in their profile.
+            if global {
+                let (content, title) = crate::profile::run(
+                    &serde_json::json!({"operations": [{"action": "add", "text": text}]}),
+                )?;
+                crate::learn::wrote_memory(&ctx.session_id);
+                return Ok(ToolOutput::ok(
+                    content,
+                    ToolMeta {
+                        title,
+                        ..Default::default()
+                    },
+                ));
+            }
+            let scope = project;
             let id = memories.add(
                 &scope,
                 kind,
@@ -2275,10 +2310,7 @@ fn memory_tool(name: &str, input: &Value, ctx: &ToolContext) -> anyhow::Result<T
             crate::learn::wrote_memory(&ctx.session_id);
             crate::memory_service::remember(&ctx.config.memory_service, &scope, text);
             Ok(ToolOutput::ok(
-                format!(
-                    "Saved as #{id} ({kind}{}). The user can review it in the Memory panel.",
-                    if global { ", global" } else { "" }
-                ),
+                format!("Saved as #{id} ({kind}). The user can review it in the Memory panel."),
                 ToolMeta {
                     title: format!("Remember: {text}"),
                     ..Default::default()

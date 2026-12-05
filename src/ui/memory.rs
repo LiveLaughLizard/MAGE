@@ -74,12 +74,41 @@ impl MageView {
             .collect()
     }
 
+    /// The user profile's facts, then a way to edit the file.
+    fn profile_items(&self) -> Vec<PickerItem> {
+        let facts = crate::profile::load();
+        if facts.is_empty() {
+            return Vec::new();
+        }
+        let mut items: Vec<PickerItem> = facts
+            .into_iter()
+            .map(|fact| {
+                item(
+                    format!("profile:{fact}"),
+                    fact,
+                    Some("in every project".into()),
+                    Some("About you"),
+                )
+            })
+            .collect();
+        items.push(item(
+            "profile-file".into(),
+            "Open USER.md".into(),
+            Some("Edit the profile yourself; one fact a line".into()),
+            Some("About you"),
+        ));
+        items
+    }
+
     pub(super) fn memory_items(&self) -> Vec<PickerItem> {
+        // Global memories from before the profile become part of it.
+        crate::profile::adopt_global_memories();
         let list = crate::memory::get()
             .list(&self.project())
             .unwrap_or_default();
         let skills = self.learned_skill_items();
-        if list.is_empty() && skills.is_empty() {
+        let profile = self.profile_items();
+        if list.is_empty() && skills.is_empty() && profile.is_empty() {
             return vec![PickerItem {
                 disabled: true,
                 ..item(
@@ -121,12 +150,30 @@ impl MageView {
             )
         });
         // What needs review first: new skills, then memories (new ones lead), then the
-        // skills already kept.
-        new_skills
+        // skills already kept; the profile comes first, since it reaches every session.
+        profile
             .into_iter()
+            .chain(new_skills)
             .chain(memories)
             .chain(old_skills)
             .collect()
+    }
+
+    fn profile_action_items(&self) -> Vec<PickerItem> {
+        vec![
+            item(
+                "profile-remove".into(),
+                "Remove".into(),
+                Some("Take it out of your profile".into()),
+                None,
+            ),
+            item(
+                "profile-file".into(),
+                "Open USER.md".into(),
+                crate::profile::path().map(|p| p.display().to_string()),
+                None,
+            ),
+        ]
     }
 
     fn skill_action_items(&self, path: &std::path::Path) -> Vec<PickerItem> {
@@ -168,6 +215,9 @@ impl MageView {
     pub(super) fn memory_action_items(&self) -> Vec<PickerItem> {
         if let Some(path) = &self.skill_target {
             return self.skill_action_items(path);
+        }
+        if self.profile_target.is_some() {
+            return self.profile_action_items();
         }
         let Some(memory) = self
             .memory_target
@@ -223,6 +273,18 @@ impl MageView {
 
     /// Enter on a memory: what to do with it.
     pub(super) fn open_memory(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.profile_target = None;
+        if id == "profile-file" {
+            self.open_profile_file(cx);
+            return;
+        }
+        if let Some(fact) = id.strip_prefix("profile:") {
+            self.memory_target = None;
+            self.skill_target = None;
+            self.profile_target = Some(fact.to_owned());
+            self.open_picker(PickerKind::MemoryAction, window, cx);
+            return;
+        }
         if let Some(path) = id.strip_prefix("skill:") {
             self.memory_target = None;
             self.skill_target = Some(path.into());
@@ -245,6 +307,21 @@ impl MageView {
     ) {
         if let Some(path) = self.skill_target.take() {
             self.skill_action(&path, action, window, cx);
+            return;
+        }
+        if let Some(fact) = self.profile_target.take() {
+            match action {
+                "profile-remove" => {
+                    if let Err(error) =
+                        crate::profile::change(&[crate::profile::Change::Remove(&fact)])
+                    {
+                        self.show_toast(format!("{error:#}"), true, cx);
+                    }
+                    self.open_picker(PickerKind::Memory, window, cx);
+                }
+                "profile-file" => self.open_profile_file(cx),
+                _ => {}
+            }
             return;
         }
         let Some(id) = self.memory_target.take() else {
@@ -330,6 +407,20 @@ impl MageView {
             self.show_toast(format!("{error:#}"), true, cx);
         }
         self.open_picker(PickerKind::Memory, window, cx);
+    }
+
+    /// Opens USER.md in the user's editor (made if it doesn't exist yet).
+    fn open_profile_file(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = crate::profile::path() else {
+            return;
+        };
+        if !path.exists()
+            && let Err(error) = crate::profile::change(&[])
+        {
+            self.show_toast(format!("{error:#}"), true, cx);
+            return;
+        }
+        cx.open_url(&format!("file://{}", path.display()));
     }
 
     fn archive_skill(&mut self, path: &std::path::Path) -> anyhow::Result<()> {

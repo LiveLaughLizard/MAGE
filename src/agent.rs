@@ -453,6 +453,16 @@ pub(crate) async fn turn_loop(
     added.extend(tools::expand_file_mentions(&prompt, &ctx.cwd));
     // What earlier sessions saved that bears on this request.
     if ctx.memory {
+        // Who the user is, when the conversation doesn't have the current profile.
+        let earlier = history.clone();
+        if let Ok(Some(profile)) = tokio::task::spawn_blocking(move || {
+            crate::profile::adopt_global_memories();
+            crate::profile::reminder(&earlier)
+        })
+        .await
+        {
+            added.push(profile);
+        }
         let project = crate::memory::project_key(&ctx.cwd);
         let asked = prompt.clone();
         let found = tokio::task::spawn_blocking(move || {

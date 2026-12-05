@@ -59,6 +59,7 @@ mod patch;
 mod plugins;
 mod policy;
 mod procs;
+mod profile;
 mod providers;
 mod recall;
 mod recovery;

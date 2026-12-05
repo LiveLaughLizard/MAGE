@@ -2277,3 +2277,28 @@ fn grok_build_signs_in_with_its_saved_token() {
     let sent = env.fake_log("sent");
     assert!(sent.contains("\"methodId\":\"cached_token\""), "{sent}");
 }
+
+#[test]
+fn the_user_profile_is_kept_and_reaches_new_sessions_once() {
+    let env = Env::new("profile");
+    env.run(
+        &steps(json!([["user_profile", {"operations": [{"action": "add", "text": "Prefers short answers."}]}]])),
+        &[],
+    );
+    let saved = std::fs::read_to_string(env.root.join("config/USER.md")).unwrap();
+    assert!(saved.contains("- Prefers short answers."), "{saved}");
+    let count = |text: &str| text.matches("<user_profile>").count();
+    // A new session gets it with its first message.
+    env.run("hello", &[]);
+    let first = env.requests().last().cloned().unwrap();
+    assert_eq!(count(&first), 1, "{first}");
+    assert!(first.contains("Prefers short answers."));
+    // The next turn in that session doesn't get it again.
+    env.run("and again", &["-s", "last"]);
+    let second = env.requests().last().cloned().unwrap();
+    assert_eq!(
+        count(&second),
+        1,
+        "only the copy already in the history: {second}"
+    );
+}

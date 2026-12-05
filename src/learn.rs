@@ -263,7 +263,7 @@ async fn review(
         allowed.push("skill_manage");
     }
     if due.memory {
-        allowed.extend(["remember", "recall"]);
+        allowed.extend(["remember", "recall", "user_profile"]);
     }
     allowed.retain(|t| offered.contains(t));
     let ctx = ToolContext {
@@ -441,6 +441,12 @@ fn note_change(
                 seen.insert(found.name);
             }
         }
+        "user_profile" => {
+            let change = "updated your profile".to_owned();
+            if !changes.contains(&change) {
+                changes.push(change);
+            }
+        }
         "remember" => changes.push(if input.get("id").and_then(Value::as_i64).is_some() {
             "updated a memory".to_owned()
         } else {
@@ -470,17 +476,21 @@ The user's request is done and they have your answer. This message is a private 
 background: the user doesn't see it or your reply. Look back over the conversation above and keep what will make \
 future sessions in this project better.";
 
-const MEMORY_GUIDE: &str = "## Memories
-Save facts that will matter in later sessions with `remember`:
-- what the user prefers or corrected (style, tone, format, workflow), how this project works, decisions and why, \
-gotchas that cost time;
-- only what this conversation actually showed. Don't turn a one-off request into a standing preference unless the \
-user made it general (\"always\", \"from now on\", \"remember\");
+const MEMORY_GUIDE: &str = "## Memories and the user's profile
+Two places, one fact in one of them:
+- **the user's profile** (`user_profile`): who the user is, in every project: their role, preferences, \
+communication and work style, and how they expect you to behave. It's short and reaches every session, so keep it \
+current: replace or remove a fact that changed rather than adding beside it;
+- **memories** (`remember`): facts about this project: how it works, decisions and why, gotchas that cost time, and \
+preferences that hold only here.
+For both:
+- only what this conversation actually showed: something the user said or a tool result you can point to. Never \
+infer the user's traits, skill, role, mood or preferences from the topic or tone, and don't turn a one-off request \
+into a standing preference unless the user made it general (\"always\", \"from now on\", \"remember\");
 - one or two sentences each, written as facts, not as notes to yourself;
-- check the <memory> list and `recall` first: when a memory already covers it, update that one (remember with its \
-id) rather than adding a near-duplicate;
-- `global` only for personal preferences that hold in every project.
-Facts go in memories and procedures in skills; one thing goes in one place, never both.";
+- check the <user_profile> and <memory> lists and `recall` first: when something already covers it, update that \
+rather than adding a near-duplicate.
+Facts go in the profile or memories and procedures in skills; one thing goes in one place, never both.";
 
 const SKILL_GUIDE: &str = "## Skills
 A skill is a reusable procedure for a class of task. Most sessions that took real work teach something; change \

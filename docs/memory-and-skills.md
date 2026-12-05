@@ -39,9 +39,30 @@ preferences, how the project works, decisions and why, and gotchas that cost tim
   delete; ctrl-d twice also deletes.
 - **`/export-memory`** writes `.mage/MEMORY.md` for your team to review and commit.
 
-Memories never cross projects. The exception is "global" preferences, which the model saves
-only for things that apply everywhere. Anything that looks like a credential is refused.
-`memory = false` turns memory off.
+Memories never cross projects; what holds everywhere goes in your profile (below). Anything
+that looks like a credential is refused. `memory = false` turns memory and the profile off.
+
+### Your profile
+
+Beside each project's memories, MAGE keeps a short profile of you that every session in
+every project gets: your role, preferences, how you like answers and how you work, and what
+you expect of it. It's `USER.md` in MAGE's config folder (`~/.config/mage/USER.md`), one
+fact a line.
+
+- **The model keeps it** with the `user_profile` tool, in a turn or in the background
+  review, and only from what you actually said: never guesses about you from the topic or
+  tone, and not a one-off request unless you made it general ("always", "from now on").
+- **It stays short:** at most 1,500 characters (about 300 words), so it's worth sending
+  every time. When it's full, the model replaces or removes facts that matter less.
+- **It's sent once per version:** with a session's first message, after compaction, and
+  after it changes, rather than with every message.
+- **You see it first in the Memory panel**, under About you: Enter on a fact removes it,
+  and **Open USER.md** edits the file. Facts that try to steer or deceive the agent are
+  refused, as with memories.
+- **Global memories** saved before the profile existed move into it once, as far as they
+  fit; the rest stay memories.
+- The Claude Code, Antigravity, Grok Build and Muse Code providers don't get it: those
+  programs keep their own memory.
 
 ### An outside memory service
 
