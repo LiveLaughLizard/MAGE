@@ -219,6 +219,13 @@ pub struct Visualizer {
     last: Instant,
     /// The next frame is scheduled.
     pending: bool,
+    /// What a frame usually costs: how long drawing one keeps the window busy.
+    cost: Duration,
+    /// How long a frame was still in the graphics card's queue when last probed.
+    queued: Duration,
+    /// The next frame is a probe (see [`Self::note_cost`]), and when the next is due.
+    probing: bool,
+    probe_at: Instant,
 }
 
 impl Visualizer {
@@ -233,6 +240,11 @@ impl Visualizer {
             clock: 0.,
             last: Instant::now(),
             pending: false,
+            cost: Duration::ZERO,
+            queued: Duration::ZERO,
+            probing: false,
+            // Soon after it first shows, so a slow card is noticed at once.
+            probe_at: Instant::now() + Duration::from_millis(500),
         }
     }
 
@@ -256,7 +268,17 @@ impl Visualizer {
     /// the scene costs: calm is four frames a second when the computer is quiet and up
     /// to eight when something is flat out, smooth ten to twenty, still one. While the
     /// window isn't the one in front it's never more than two.
-    fn frame_interval(&self, window_active: bool) -> Duration {
+    ///
+    /// Whatever the setting, frames keep far enough apart that drawing them takes no
+    /// more than a twentieth of the window's time (see [`Self::note_cost`]): where a
+    /// frame is slow, say because the graphics card is busy with other work, the scene
+    /// slows down rather than making the window sluggish.
+    fn frame_interval(&mut self, window_active: bool) -> Duration {
+        if self.probing {
+            // Straight after the last frame, to see how long that one is still in the
+            // graphics card's queue.
+            return Duration::ZERO;
+        }
         let liveliest = self.level.iter().copied().fold(0., f32::max);
         let millis = match self.motion {
             Motion::Still => 1000.,
@@ -264,7 +286,29 @@ impl Visualizer {
             Motion::Smooth => 100. - 50. * liveliest,
         };
         let slowest = if window_active { 0. } else { 500. };
-        Duration::from_millis(millis.max(slowest) as u64)
+        let cost = self.cost.max(self.queued).as_secs_f32() * 1000.;
+        let millis = millis.max(slowest).max(cost * 20.).min(5000.);
+        Duration::from_millis(millis as u64)
+    }
+
+    /// Takes in what the frame just drawn cost. Two things are learned. The usual
+    /// cost of a frame is kept as a running figure. And every several seconds one
+    /// frame is drawn straight after another, a probe: a frame is handed to the
+    /// graphics card and finishes later, and the next one drawn has to wait for it, so
+    /// the probe's cost shows how long a frame of the scene holds up whatever the
+    /// window draws next (a keystroke, say). On an idle card that is a few
+    /// milliseconds; on one busy with other work it can be a large part of a second.
+    fn note_cost(&mut self, cost: Duration) {
+        if self.probing {
+            self.probing = false;
+            self.queued = cost;
+            tracing::debug!(queued = ?cost, usual = ?self.cost, "visualizer frame probe");
+            // The slower frames are, the rarer the probes, as they cost a frame too.
+            self.probe_at = Instant::now() + Duration::from_secs(8) + cost * 40;
+        } else {
+            self.cost = (self.cost * 3 + cost) / 4;
+            self.probing = Instant::now() >= self.probe_at;
+        }
     }
 
     fn frame(&self) -> Frame {
@@ -282,9 +326,25 @@ impl Render for Visualizer {
         // Each frame schedules the one after, so the animation ends with the view.
         if !self.pending {
             self.pending = true;
-            let wait = self.frame_interval(window.is_window_active());
+            let started = Instant::now();
+            let window_active = window.is_window_active();
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(wait).await;
+                // This carries on once the window has been drawn, so the time until
+                // then is what this frame cost: how long nothing else in the window
+                // (typing included) could happen.
+                cx.background_executor()
+                    .timer(Duration::from_millis(1))
+                    .await;
+                let cost = started.elapsed();
+                let Ok(wait) = this.update(cx, |visualizer, _| {
+                    visualizer.note_cost(cost);
+                    visualizer.frame_interval(window_active)
+                }) else {
+                    return;
+                };
+                cx.background_executor()
+                    .timer(wait.saturating_sub(cost))
+                    .await;
                 let _ = this.update(cx, |visualizer, cx| {
                     visualizer.pending = false;
                     visualizer.advance();
@@ -1121,6 +1181,41 @@ mod tests {
         defaults.sort();
         defaults.dedup();
         assert_eq!(defaults.len(), Anim::ALL.len());
+    }
+
+    #[test]
+    fn slow_frames_space_the_scene_out() {
+        let mut scene = Visualizer::new();
+        scene.motion = Motion::Smooth;
+        scene.probe_at = Instant::now() + Duration::from_secs(60);
+        // Quick frames: the setting's own pace.
+        for _ in 0..8 {
+            scene.note_cost(Duration::from_millis(1));
+        }
+        assert_eq!(scene.frame_interval(true), Duration::from_millis(100));
+        // Slow ones: a twentieth of the time at most, up to five seconds apart.
+        for _ in 0..40 {
+            scene.note_cost(Duration::from_millis(30));
+        }
+        let wait = scene.frame_interval(true);
+        assert!(wait >= Duration::from_millis(550) && wait <= Duration::from_millis(600));
+        for _ in 0..40 {
+            scene.note_cost(Duration::from_secs(1));
+        }
+        assert_eq!(scene.frame_interval(true), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_probe_frame_comes_at_once_and_its_cost_counts() {
+        let mut scene = Visualizer::new();
+        scene.probe_at = Instant::now();
+        scene.note_cost(Duration::from_millis(1));
+        assert!(scene.probing);
+        assert_eq!(scene.frame_interval(true), Duration::ZERO);
+        // The probe waited 100 ms for the frame before it: frames are slow to finish.
+        scene.note_cost(Duration::from_millis(100));
+        assert!(!scene.probing && scene.probe_at > Instant::now());
+        assert_eq!(scene.frame_interval(true), Duration::from_secs(2));
     }
 
     #[test]
