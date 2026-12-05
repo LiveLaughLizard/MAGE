@@ -3,7 +3,82 @@
 Each release's notes. The release workflow publishes the section for a tag as that
 release's description, so write it before tagging.
 
-## Unreleased
+## v0.4.0
+
+### Updates from the title bar
+
+- **MAGE checks for a newer release when it opens** and, if there is one, shows an
+  **Update available** button with a download arrow beside the window buttons. Nothing
+  is downloaded until you click it. A Linux binary or AppImage then updates itself
+  (signature and checksum checked, as with `mage update`) and offers **Restart to
+  update**. Nix, macOS, Windows and development builds open the release page instead.
+- The check is on by default. Turn it off in Settings → Appearance or with
+  `update_check = false`. Air-gapped builds never check.
+- `mage update` no longer overwrites a development build in `target/`.
+
+### The terminal pane
+
+- **Resize it:** drag the divider at its top, or press `ctrl-up`/`ctrl-down` (one
+  line) and `ctrl-shift-up`/`ctrl-shift-down` (eight lines).
+- **Select, copy and paste:** drag to select, then copy, and paste into it.
+
+### Permissions and background commands
+
+- **YOLO mode runs commands outside the sandbox** (unless the build or your
+  organisation requires the sandbox), so writes outside the project no longer stop to
+  ask.
+- **Switching permission mode applies at once,** to the running turn and its
+  subagents. An approval that's waiting is let through when you switch to YOLO.
+- **Long commands in an approval** show their first four lines; a click shows the rest
+  in a scrolling box.
+- **Background commands in the sidebar** show only their id and a coloured state
+  (running, done, failed); a click opens the whole command and its output.
+- **After the sandbox stops a write** outside the project, the turn ends and the model
+  tells you the command to run yourself. `!command` from the prompt is your own command
+  and runs outside the sandbox.
+- A command still running at its timeout moves to the background instead of being
+  killed, and a command ending in `&` starts as a background command.
+
+### Working in the window
+
+- **Change the project folder** with "change…" beside the location.
+- **A queued message** has a larger, red button to remove it.
+- **Ctrl-enter** while the model writes interrupts the reply and asks again with your
+  note. On an empty prompt it sends queued messages to the running turn.
+- **Compacting** shows "Compacting the conversation…" with its time, whether started by
+  `/compact` or by a full context, and esc twice cancels `/compact`. Compaction also
+  starts when a reply would have too little room left.
+- **Goal turn limit** is a setting (Settings → Agent, `goal_max_turns`, default 10).
+- **The model you picked last** is used for new tabs and the next start.
+- **Kanban boards from a shared server:** Settings → Appearance → Kanban boards switches
+  between this computer's boards and a `mage kanban serve` server, so several MAGE
+  instances share one board.
+
+### Notes for small local models
+
+- **`[notes]`** in the config points MAGE at a folder of markdown notes. The
+  `search_notes` tool searches them by keywords and, with `embed_url`, embeddings, and
+  falls back to keywords when the embeddings server doesn't answer. `run_python` does
+  arithmetic with a plan written first. `assistant = true` swaps the coding prompt for
+  a short one for answering from notes.
+- Local servers get a 64k reply cap by default.
+
+### Fixes
+
+- **The window no longer closes when a command's output pipe closes** (it exited with
+  SIGPIPE while working on some projects).
+- **Opening is fast again** after an interrupted turn: repairing it happens in the
+  background, and undo snapshots leave out build output such as `target/` and
+  `node_modules/`.
+- **Recovery doesn't touch a turn another MAGE window is still running.**
+- **The desktop entry** is no longer pointed at a development build, which can't start
+  outside the dev shell, and the Nix package builds again.
+
+### Project
+
+- The README is a short overview, with the details on pages under `docs/`.
+- A Code of Conduct (based on the Contributor Covenant 3.0, and welcoming AI-written
+  contributions), a security policy and a contributing guide.
 
 ### A quieter window
 

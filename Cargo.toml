@@ -1,6 +1,6 @@
 [package]
 name = "mage"
-version = "0.3.0"
+version = "0.4.0"
 description = "A GPUI coding agent that behaves like a terminal agent CLI"
 license = "MIT"
 repository = "https://github.com/LiveLaughLizard/mage"
