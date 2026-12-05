@@ -5,6 +5,31 @@ release's description, so write it before tagging.
 
 ## Unreleased
 
+### A quieter window
+
+- The prompt's blinking caret no longer redraws the whole window on every frame of the
+  screen: it blinks on a timer, a few redraws a second. An idle window with the prompt
+  focused used a quarter of a processor core on one machine before this.
+
+### The visualizer
+
+- **Scenery that moves with the computer** (`ctrl-x g`, `/visualizer`, or Settings →
+  Visualizer): a strip under the title bar with a mage's tower at night. The orb
+  follows the CPU, the cauldron memory, the aurora the GPU, the stream NVMe drives,
+  the wisps other drives and the comets the network, with each reading shown above.
+- **You choose what moves what:** Settings → Visualizer has a row per part of the
+  scene (any reading, or off), and `/visualizer orb=gpu comets=off` sets them from the
+  prompt.
+- **More scenes:** Generate in Settings → Visualizer (or `/visualizer new`) makes a new
+  scene by chance (a tower, spire, standing stones or great tree; a moon or none;
+  different hills, stars and colours) and lists it under Scene to switch to. Each is a
+  small file in `~/.config/mage/scenes/` to edit, share or delete.
+- **It wears your theme:** every colour comes from the theme in use, your own themes
+  included.
+- **It stays cheap:** one reading a second, and the scene moves four to eight times a
+  second (Motion in its settings: still, calm or smooth; at most twice while the window
+  isn't in front, never while hidden). Linux only for now.
+
 ### Safer file snapshots
 
 - The home folder, folders above it and private folders are no longer snapshotted, and

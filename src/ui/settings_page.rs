@@ -41,6 +41,10 @@ const SECTIONS: &[(&str, &str)] = &[
     ("Providers", "Accounts, keys and servers"),
     ("Agent", "The model and how it works"),
     ("Appearance", "How mage looks"),
+    (
+        "Visualizer",
+        "Scenery that moves with this computer, and what moves what",
+    ),
     ("Permissions", "What runs without asking"),
     ("Sandbox", "Where shell commands run"),
     ("Extensions", "Skills, plugins, MCP servers"),
@@ -133,6 +137,7 @@ impl MageView {
             "reload" | "trust-hooks" | "export-memory" => {
                 self.run_command(key, "", window, cx);
             }
+            "visualizer_new_scene" => self.new_visualizer_scene(None, cx),
             _ => {
                 self.close_settings_page(window, cx);
                 self.run_command(key, "", window, cx);
@@ -189,6 +194,50 @@ impl MageView {
             help: "A bar down the left side to switch between mage and your kanban boards.",
             control: Control::Switch(self.kanban_bar()),
         });
+        if crate::vitals::SUPPORTED {
+            rows.push(Row {
+                key: "visualizer",
+                section: "Visualizer",
+                title: "Visualizer",
+                help: "A strip of scenery under the title bar: a mage's tower at night, in your theme's colours, moving with the processor, memory, graphics card, drives and network. It reads the computer once a second and moves a few times a second (see Motion). ctrl-x g and /visualizer also toggle it.",
+                control: Control::Switch(self.visualizer.is_some()),
+            });
+            rows.push(Row {
+                key: "visualizer_motion",
+                section: "Visualizer",
+                title: "Motion",
+                help: "How often the scene moves. Each move redraws the window, so this is what the visualizer costs: next to nothing on most computers, more where drawing a window is slow.",
+                control: Control::Choices(choices("visualizer_motion")),
+            });
+            rows.push(Row {
+                key: "visualizer_scene",
+                section: "Visualizer",
+                title: "Scene",
+                help: "What the scenery is. Scenes you generate are listed here, and each is a small file in the scenes folder of mage's config that you can edit (/reload shows the change) or delete. They take their colours from the theme too.",
+                control: {
+                    let list = choices("visualizer_scene");
+                    if list.len() <= 4 {
+                        Control::Choices(list)
+                    } else {
+                        Control::List(list)
+                    }
+                },
+            });
+            rows.push(Row {
+                key: "visualizer_new_scene",
+                section: "Visualizer",
+                title: "New scene",
+                help: "Makes a scene by chance (a landmark, a moon, hills, stars, and colours picked from your theme), adds it to the list above and switches to it. /visualizer new does the same; /visualizer new <name> names it.",
+                control: Control::Button("Generate"),
+            });
+            rows.extend(super::visualizer::Anim::ALL.map(|anim| Row {
+                key: anim.setting_key(),
+                section: "Visualizer",
+                title: anim.title(),
+                help: anim.help(),
+                control: Control::Choices(choices(anim.setting_key())),
+            }));
+        }
         rows.extend([
             Row {
                 key: "model",
@@ -696,6 +745,8 @@ impl MageView {
                 )
             });
         let compact = row.help.is_empty();
+        // A long row of choices goes under the text rather than squeezing it.
+        let stacked = matches!(&row.control, Control::Choices(items) if items.len() > 6);
         let control: AnyElement = match &row.control {
             Control::Switch(on) => {
                 let on = *on;
@@ -868,9 +919,13 @@ impl MageView {
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(24.))
+                    .map(|d| {
+                        if stacked {
+                            d.flex_col().items_start().gap(px(10.))
+                        } else {
+                            d.flex_row().items_center().gap(px(24.))
+                        }
+                    })
                     .child(text)
                     .child(control),
             );
@@ -971,6 +1026,7 @@ mod tests {
         // The sections a setting can name are the ones on the left.
         for name in [
             "Appearance",
+            "Visualizer",
             "Agent",
             "Permissions",
             "Sandbox",

@@ -1879,6 +1879,9 @@ impl Render for MageView {
             .on_action(
                 cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &super::ToggleVisualizer, _, cx| this.toggle_visualizer(cx)),
+            )
             .on_action(cx.listener(|this, _: &CycleAgent, _, cx| this.cycle_agent(cx)))
             .on_action(cx.listener(|this, _: &CycleEffort, _, cx| this.cycle_effort(cx)))
             .on_action(cx.listener(|this, _: &CycleRecentModel, _, cx| this.cycle_recent_model(cx)))
@@ -1917,7 +1920,8 @@ impl Render for MageView {
             .on_action(
                 cx.listener(|this, _: &CloseTabArmed, window, cx| this.close_tab_armed(window, cx)),
             )
-            .child(self.render_title_bar(window, cx));
+            .child(self.render_title_bar(window, cx))
+            .children(self.render_visualizer(cx));
         // Below the title bar: the conversation, and the sidebar beside it (or the kanban),
         // with the left bar when it's on.
         let mut body = div().flex_1().min_h_0().flex().flex_row();

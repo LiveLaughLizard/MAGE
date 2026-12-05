@@ -330,6 +330,11 @@ impl MageView {
                     choice("allow", "Allow", now == "allow"),
                 ]
             }
+            Some("visualizer_scene") => self.visualizer_scene_choices(),
+            Some("visualizer_motion") => self.visualizer_motion_choices(),
+            Some(key) => super::visualizer::Anim::from_setting_key(key)
+                .map(|anim| self.visualizer_choices(anim))
+                .unwrap_or_default(),
             _ => Vec::new(),
         }
     }
@@ -447,6 +452,14 @@ impl MageView {
                     self.stop_speaking();
                 }
                 cx.notify();
+            }
+            "visualizer" => self.set_visualizer(value == "on", cx),
+            "visualizer_scene" => self.set_visualizer_scene(value, cx),
+            "visualizer_motion" => self.set_visualizer_motion(value, cx),
+            key if super::visualizer::Anim::from_setting_key(key).is_some() => {
+                if let Some(anim) = super::visualizer::Anim::from_setting_key(key) {
+                    self.set_visualizer_metric(anim, crate::vitals::Metric::parse(value), cx);
+                }
             }
             #[cfg(feature = "kanban")]
             "kanban" => {

@@ -15,6 +15,7 @@
 | `ctrl-tab`, `ctrl-shift-tab`, `ctrl-x 1`–`9` | Next / previous tab, go to tab N |
 | `ctrl-x k` | Skills |
 | `ctrl-x b` | Toggle sidebar |
+| `ctrl-x g` | Toggle the visualizer |
 | `ctrl-x y` | Copy last response |
 | `esc esc` | Interrupt the running turn |
 | `up` / `down` | Prompt history |
@@ -25,7 +26,7 @@
 
 Slash commands: `/connect`, `/new`, `/sessions`, `/models`, `/effort [level]`, `/agents`,
 `/skills`, `/init` (write AGENTS.md), `/reload`, `/copy`, `/rename <title>`,
-`/cd <dir>`, `/sidebar`, `/tab`, `/close`, `/mcp`, `/help`, `/exit`, `/btw <note>`,
+`/cd <dir>`, `/sidebar`, `/visualizer`, `/tab`, `/close`, `/mcp`, `/help`, `/exit`, `/btw <note>`,
 `/learn [what to keep]`, and `/<skill-name> [request]`. To change folders by mouse, click
 the directory at the foot of the sidebar or the start screen ("change…").
 
@@ -141,6 +142,8 @@ The search box at the top finds a setting by name; esc closes the page.
 - **Agent:** the model, Build or Plan, reasoning effort, mode, the explorer model, and
   Claude's server-side compaction and clearing of old tool results.
 - **Appearance:** theme, font, the sidebar and the kanban bar.
+- **Visualizer:** the scenery under the title bar, how often it moves, its scenes, and
+  which reading moves which part.
 - **Permissions:** file edits, shell commands not on the safe list, web fetches.
 - **Sandbox:** the sandbox, and whether commands in it can reach the network.
 - **Extensions:** MCP servers, extensions and plugins, skills.
@@ -236,6 +239,70 @@ don't name sessions.
   open the project, MAGE repairs the unfinished turn: tool calls that never finished are
   marked, and undo can restore the files it changed. It then offers to continue.
   Headless runs repair a session automatically when you continue it with `-s`.
+
+## The visualizer
+
+`ctrl-x g` (or `/visualizer`, or Settings → Visualizer) shows a strip of scenery under
+the title bar that moves with the computer: a mage's tower at night. Each moving part
+follows one reading, shown above the scene with a dot in that part's colour:
+
+| Part | Follows by default | What it does |
+|------|--------------------|--------------|
+| The orb over the tower | CPU (load, with its clock speed) | Pulses faster and glows wider |
+| The cauldron | RAM in use | Glows hotter and bubbles higher |
+| The aurora | GPU (the busiest card, with its clock speed) | Grows taller, brighter and quicker |
+| The stream | NVMe drives (bytes read and written a second) | Its current runs faster |
+| The wisps | Other drives: SATA SSDs and disks | More of them, moving faster |
+| The comets | Network (bytes received and sent a second) | None at rest, a shower when busy |
+
+Which part follows which reading is yours to choose: Settings → Visualizer has a row
+per part (any reading, or off), and `/visualizer orb=gpu comets=off` does the same from
+the prompt (`/visualizer reset` restores the defaults; clicking the scene opens its
+settings). The readings are `cpu`, `ram`, `gpu`, `nvme`, `ssd` and `net`.
+
+The colours all come from the theme in use, your own themes included, so the scene
+always matches the window.
+
+**More scenes.** The tower is built in; **Generate** in Settings → Visualizer (or
+`/visualizer new`, or `/visualizer new <name>` to name it) makes a new scene by chance
+and switches to it: a tower, a spire, standing stones or a great tree somewhere along
+the ground, a moon or none, taller or flatter hills, more or fewer stars and pines.
+Every scene is listed in Settings → Visualizer under **Scene** to switch between
+(`/visualizer scene <name>` does it from the prompt), and the readings and what follows
+what stay as you set them.
+
+A scene is a small file in `~/.config/mage/scenes/<name>.toml`, so you can edit one,
+write your own, ask the model to write one, share it, or delete it; `/reload` shows an
+edit. Everything is optional:
+
+```toml
+seed = 7              # where the stars, pines and wisps fall
+landmark = "henge"    # tower, spire, henge, tree or none
+landmark_at = 0.3     # how far across, 0 (left) to 1 (right)
+moon = "full"         # crescent, full or none
+moon_at = 0.8
+stars = 60            # up to 120
+trees = 6             # up to 40
+hills = 0.8           # how tall the far ridge is, 0 to 1
+ripples = 1.5         # how often the hills rise and fall
+
+[colors]              # each a colour of the theme, by name
+sky = "chip"          # also: land, landmark, stars, moon, windows,
+orb = "secondary"     # cauldron, aurora, aurora_glow, stream, wisps, comets
+```
+
+Colours are the theme's names (`primary`, `secondary`, `success`, `warning`, `error`,
+`chip`, `text`, `muted`, and the rest of a theme file's colours), never fixed colours,
+so a scene follows whatever theme is in use.
+
+It is made to cost little. Readings come once a second from the kernel's own counters
+(and NVIDIA's library for its cards; no `nvidia-smi` is run), on a thread that ends
+when the visualizer is hidden. The scene moves a few times a second, never at the
+screen's full rate: **Motion** in Settings → Visualizer is calm (four to eight times a
+second, the default), smooth (ten to twenty) or still (once a second), and it's at
+most twice a second while the window isn't the one in front. Each move redraws the
+window, which costs next to nothing on most computers and more where drawing a window
+is slow. Linux only for now.
 
 ## Usage analytics
 
