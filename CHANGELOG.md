@@ -5,6 +5,13 @@ release's description, so write it before tagging.
 
 ## Unreleased
 
+### The visualizer can move freely
+
+- **Settings → Visualizer → Animation**: *System resources* has each part of the scene
+  follow its reading, as before; *Free* lets every part drift on its own whatever the
+  computer is doing, and shows all the readings above the scene as plain figures.
+  `/visualizer free` and `/visualizer readings` switch from the prompt.
+
 ### Use your ChatGPT plan
 
 - **Continue with ChatGPT** in Settings → Providers (or `mage providers login chatgpt`)
