@@ -73,11 +73,16 @@ impl Env {
 
     /// `mage run` in this environment (scripted with `prompt`).
     fn command(&self, prompt: &str, extra: &[&str]) -> Command {
+        self.command_with("custom/mock", prompt, extra)
+    }
+
+    /// `mage run` with `model`.
+    fn command_with(&self, model: &str, prompt: &str, extra: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mage"));
         command
             .arg("-C")
             .arg(&self.project)
-            .args(["run", "-m", "custom/mock", "--format", "json"])
+            .args(["run", "-m", model, "--format", "json"])
             .args(extra)
             .arg(prompt)
             .env("MAGE_BASE_URL", mock_url())
@@ -1873,4 +1878,92 @@ fn snapshots_leave_out_secrets_and_the_home_folder() {
     assert!(env.project.join("note.txt").exists());
     assert!(!events.iter().any(|e| e["type"] == "files_changed"));
     assert!(!env.root.join("data/snapshots").exists());
+}
+
+/// A stand-in for the `claude` CLI: it logs its arguments and the first message it's
+/// sent, asks permission to run `touch made.txt`, runs it if allowed, and answers.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+echo "$*" >> "$FAKE_LOG/args"
+read -r first
+echo "$first" >> "$FAKE_LOG/stdin"
+echo '{"type":"system","subtype":"init","session_id":"fake-session"}'
+echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"On it. "}}}'
+echo '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"text","text":"On it. "},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"touch made.txt"}}],"usage":{"input_tokens":5,"output_tokens":7}}}'
+echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch made.txt"},"tool_use_id":"t1"}}'
+read -r answer
+echo "$answer" >> "$FAKE_LOG/answers"
+case "$answer" in
+  *'"allow"'*) touch made.txt; result='(Bash completed with no output)'; error=false;;
+  *) result='denied'; error=true;;
+esac
+echo '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"'"$result"'","is_error":'"$error"'}]}}'
+echo '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m2","content":[{"type":"text","text":"Finished: '"$result"'"}],"usage":{"input_tokens":9,"output_tokens":3}}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Finished","session_id":"fake-session","usage":{"input_tokens":14,"output_tokens":10}}'
+"#;
+
+impl Env {
+    /// Puts the fake `claude` first on PATH; returns the PATH to run with.
+    fn fake_claude(&self) -> String {
+        let bin = self.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("claude");
+        std::fs::write(&program, FAKE_CLAUDE).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        )
+    }
+
+    fn fake_log(&self, name: &str) -> String {
+        std::fs::read_to_string(self.root.join(name)).unwrap_or_default()
+    }
+}
+
+#[test]
+fn claude_code_runs_the_turn_asks_mage_for_permission_and_resumes() {
+    let env = Env::new("claude-code");
+    let path = env.fake_claude();
+    let run = |prompt: &str, extra: &[&str]| {
+        let mut command = env.command_with("claude-code/sonnet", prompt, extra);
+        command.env("PATH", &path).env("FAKE_LOG", &env.root);
+        command.output().unwrap()
+    };
+    // Normal mode, headless: the command needs approval nobody can give.
+    let output = run("make the file", &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        env.fake_log("answers").contains("\"deny\""),
+        "{}",
+        env.fake_log("answers")
+    );
+    assert!(!env.project.join("made.txt").exists());
+
+    // YOLO: allowed, and the turn resumes the same Claude Code session.
+    let output = run("again please", &["-s", "last", "--permission-mode", "auto"]);
+    let events = parse(&String::from_utf8_lossy(&output.stdout));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(env.project.join("made.txt").exists());
+    let results = results(&events);
+    assert!(output_of(&results, "touch made.txt").contains("completed"));
+    let args: Vec<String> = env.fake_log("args").lines().map(str::to_owned).collect();
+    assert!(!args[0].contains("--resume"), "{args:?}");
+    assert!(args[1].contains("--resume fake-session"), "{args:?}");
+    assert!(args[1].contains("--model sonnet"), "{args:?}");
+    // The resumed turn sends only the new message, not the conversation again.
+    let sent: Vec<String> = env.fake_log("stdin").lines().map(str::to_owned).collect();
+    assert!(
+        sent[1].contains("again please") && !sent[1].contains("make the file"),
+        "{sent:?}"
+    );
 }

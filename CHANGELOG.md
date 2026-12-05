@@ -5,6 +5,14 @@ release's description, so write it before tagging.
 
 ## Unreleased
 
+### Your Claude plan, through Claude Code
+
+- **The `claude-code` provider** (`-m claude-code/opus`, `sonnet` or `haiku`) runs your
+  own signed-in Claude Code for each turn, so the usage comes out of your Claude plan.
+  Its tool calls show in MAGE like any other, and when it needs permission MAGE's rules
+  and approval card answer. Each session resumes its Claude Code session, so only your
+  new message is sent. See [Providers](docs/providers.md).
+
 ### Windows
 
 - **No more console window beside MAGE.** It's a windowed program now, and the commands,

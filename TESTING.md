@@ -16,6 +16,13 @@ and how it feels to use.
 
 ## Providers (needs an account or key)
 
+- [ ] **Claude Code provider: the approval card** (`claude-code/*`). Checked headless
+  against the real CLI on 2026-12-04 (reads, a refused command in normal mode, a
+  command allowed in YOLO, resuming the session) and in a window (the transcript
+  showing its tool calls). Still to check by hand in the window: a command that asks
+  shows MAGE's approval card and its answer reaches Claude Code; "allow for this
+  session" stops later asks; a note sent mid-turn (ctrl-enter) reaches it; esc stops
+  it; switching from another model mid-session carries the conversation over.
 - [ ] **OpenAI Responses API** (GPT-5, Codex on api.openai.com). Mock and e2e only.
   Check: a few turns with tool calls and an `apply_patch` edit. The second request
   should carry the first reply's `reasoning` item, `apply_patch` should arrive as a

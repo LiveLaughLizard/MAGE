@@ -214,8 +214,16 @@ pub async fn run_turn(
     // A new session gets a proper name while the first turn runs.
     crate::title::spawn_if_first(&config, &history, &events, &tools.session_id);
     let mut failed = false;
+    // Claude Code runs the whole turn itself, with its own tools.
+    let own_turns = config.endpoint.runs_its_own_turns();
     let mut interrupted = tokio::select! {
-        result = turn_loop(&config, &mut history, &tools, &events) => {
+        result = async {
+            if own_turns {
+                crate::claude_code::run_turn(&config, &mut history, &tools, &events).await
+            } else {
+                turn_loop(&config, &mut history, &tools, &events).await
+            }
+        } => {
             if let Err(error) = result {
                 failed = true;
                 let message = format!("{error:#}");
@@ -295,7 +303,9 @@ pub async fn run_turn(
         seconds: started.elapsed().as_secs_f32(),
     });
     // After the answer is in: look back over the session for what's worth keeping.
-    if !interrupted && !failed {
+    // Not with Claude Code: the review would spend the user's plan on a request whose
+    // tool calls it can't make.
+    if !interrupted && !failed && !own_turns {
         crate::learn::after_turn(&config, &history, &tools, &events);
     }
     history
@@ -1250,7 +1260,7 @@ pub(crate) async fn turn_loop(
 
 /// Checks a tool call against the policy and asks the user when it needs a yes.
 /// `Err` carries the result the model gets instead of running the tool.
-async fn permit(
+pub(crate) async fn permit(
     config: &TurnConfig,
     id: &str,
     name: &str,
@@ -2400,7 +2410,7 @@ pub fn trim_tool_output(
 }
 
 /// Adds text to the history's last user message, or starts one.
-fn inject(history: &mut Vec<Message>, text: &str) {
+pub(crate) fn inject(history: &mut Vec<Message>, text: &str) {
     match history.last_mut() {
         Some(last) if last.role == Role::User => last.parts.push(Part::Text {
             text: text.to_owned(),

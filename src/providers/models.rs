@@ -147,6 +147,10 @@ pub fn builtin(model: &str) -> ModelCaps {
         ("mistral", 128_000),
         ("codestral", 256_000),
         ("llama", 128_000),
+        // Claude Code's names for the newest Claude models.
+        ("opus", 1_000_000),
+        ("sonnet", 1_000_000),
+        ("haiku", 1_000_000),
     ];
     guesses
         .iter()

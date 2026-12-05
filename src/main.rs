@@ -15,6 +15,7 @@ mod batch;
 mod browser;
 mod catalog;
 mod checkpoint;
+mod claude_code;
 mod code_index;
 mod commands;
 mod config;

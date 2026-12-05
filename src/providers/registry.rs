@@ -69,6 +69,7 @@ fn key_source(id: &str, config: &ProviderConfig) -> Option<String> {
             }
         }
         Some("vertex") => Some("Google sign-in (gcloud)".into()),
+        Some("claude-code") => Some("your Claude Code sign-in".into()),
         _ => None,
     }
 }
@@ -114,6 +115,7 @@ pub async fn test_connection(
                 return Ok(format!("Connected: {} models available.", models.len()));
             }
         }
+        Endpoint::ClaudeCode(_) => {}
     }
     let Some(model) = model
         .map(str::to_owned)
@@ -198,6 +200,19 @@ fn builtins() -> Vec<(String, ProviderConfig)> {
         },
     ));
     local_builtins(&mut list);
+    // The user's Claude plan, through their own Claude Code (see `claude_code`). It
+    // never becomes the default model (see `Registry::default_model`).
+    #[cfg(feature = "cloud")]
+    list.push((
+        "claude-code".to_owned(),
+        ProviderConfig {
+            kind: Some("claude-code".into()),
+            name: Some("Claude Code (your Claude plan)".into()),
+            models: strings(&crate::claude_code::MODELS),
+            discover: Some(false),
+            ..Default::default()
+        },
+    ));
     list
 }
 
@@ -549,6 +564,7 @@ fn rotate_keys(endpoint: Endpoint, keys: Vec<String>) -> Endpoint {
             };
             Endpoint::Anthropic(e)
         }
+        other => other,
     }
 }
 
@@ -693,8 +709,15 @@ fn build_one(id: &str, config: &ProviderConfig) -> Result<Endpoint, String> {
                 responses: config.responses,
             }))
         }
+        #[cfg(feature = "cloud")]
+        "claude-code" => crate::claude_code::find()
+            .map(|program| Endpoint::ClaudeCode(crate::claude_code::ClaudeCodeEndpoint { program }))
+            .ok_or_else(|| {
+                "install Claude Code (https://claude.com/claude-code) and sign in to it with `claude`"
+                    .into()
+            }),
         #[cfg(not(feature = "cloud"))]
-        "bedrock" | "vertex" | "azure" => Err(format!(
+        "bedrock" | "vertex" | "azure" | "claude-code" => Err(format!(
             "{kind} isn't available in this build ({})",
             build_flavor()
         )),
@@ -831,11 +854,13 @@ impl Registry {
         Ok((provider, model.to_owned()))
     }
 
-    /// The first model of the first usable provider.
+    /// The first model of the first usable provider. Never Claude Code: having it
+    /// installed shouldn't move MAGE's turns onto the user's Claude plan unasked (the
+    /// model picker remembers it once chosen).
     pub fn default_model(&self) -> Option<String> {
         self.providers
             .iter()
-            .filter(|p| p.available)
+            .filter(|p| p.available && !p.endpoint.runs_its_own_turns())
             .find_map(|p| p.models.first().map(|m| format!("{}/{}", p.id, m.id)))
     }
 
@@ -910,5 +935,35 @@ impl Registry {
             .unwrap_or_default()
             .or(reported)
             .or(super::models::builtin(model))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(feature = "cloud")]
+    #[test]
+    fn claude_code_is_never_the_default_model() {
+        let registry = super::Registry {
+            providers: vec![super::ProviderInfo {
+                id: "claude-code".into(),
+                name: "Claude Code".into(),
+                endpoint: crate::providers::Endpoint::ClaudeCode(
+                    crate::claude_code::ClaudeCodeEndpoint {
+                        program: "claude".into(),
+                    },
+                ),
+                models: vec![super::ModelInfo {
+                    id: "opus".into(),
+                    context: None,
+                }],
+                available: true,
+                discover: false,
+                local: false,
+                note: None,
+                source: None,
+            }],
+            model_overrides: Default::default(),
+        };
+        assert_eq!(registry.default_model(), None);
     }
 }

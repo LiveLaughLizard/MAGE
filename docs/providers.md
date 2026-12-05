@@ -49,8 +49,33 @@ In the connect dialog, pick the plan's Region button:
 | Alibaba Model Studio Coding Plan | `qwen` | `https://coding-intl.dashscope.aliyuncs.com/v1` (China: `https://coding.dashscope.aliyuncs.com/v1`), `sk-sp-` key |
 | MiniMax Coding Plan | `minimax` | the normal MiniMax URL with the plan's key |
 
-Without the dialog, set the provider's `*_BASE_URL` variable to the plan URL. ChatGPT,
-Copilot and Claude subscriptions can't be used; those need an API key.
+Without the dialog, set the provider's `*_BASE_URL` variable to the plan URL. Copilot
+subscriptions can't be used; Claude plans work through Claude Code (below).
+
+### Your Claude plan, through Claude Code
+
+If [Claude Code](https://claude.com/claude-code) is installed and you've signed in to it
+(run `claude` once), the `claude-code` provider uses it: `-m claude-code/opus`,
+`claude-code/sonnet` or `claude-code/haiku`, or pick one in the model picker. MAGE
+never switches to it on its own. MAGE runs your own, unmodified `claude`
+program for each turn (`claude -p`), so usage comes out of your Claude plan under
+Anthropic's terms for Claude Code, and MAGE never sees your Claude sign-in. An
+`ANTHROPIC_API_KEY` in MAGE's environment isn't passed on, so the CLI uses your plan.
+
+How it differs from the other providers:
+
+- **Claude Code does the work.** Its own tools read, edit and run commands, and its
+  steps show in MAGE as usual. MAGE's tools, skills, MCP servers and memory aren't
+  used; Claude Code reads `CLAUDE.md` and its own settings.
+- **Permissions are MAGE's.** When Claude Code needs permission for something, MAGE
+  answers with its rules and approval card, in the permission mode of the moment. MAGE's
+  sandbox doesn't apply to Claude Code's commands, so in normal mode anything not
+  allowed by a rule asks. The Plan agent runs Claude Code in its plan mode.
+- **Context stays in Claude Code.** Each MAGE session keeps its Claude Code session and
+  resumes it (`claude --resume`), so a turn sends only your new message. When there's
+  nothing to resume (the first turn, after switching from another model, after
+  `/compact`), the conversation so far is sent once as context.
+- Costs show as included in the plan; usage limits are Claude Code's.
 
 OpenAI-compatible servers are asked for their model list (`GET /models`). `mage
 providers` shows what's configured and `mage models` lists every usable model.

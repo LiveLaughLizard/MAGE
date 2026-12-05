@@ -254,6 +254,10 @@ pub type EventSink<'a> = &'a mut (dyn FnMut(StreamEvent) + Send);
 pub enum Endpoint {
     Anthropic(anthropic::AnthropicEndpoint),
     OpenAi(openai::OpenAiEndpoint),
+    /// The user's own Claude Code CLI, which runs whole turns itself. Not in
+    /// air-gapped builds.
+    #[cfg_attr(not(feature = "cloud"), allow(dead_code))]
+    ClaudeCode(crate::claude_code::ClaudeCodeEndpoint),
 }
 
 impl Endpoint {
@@ -262,8 +266,13 @@ impl Endpoint {
     pub fn is_first_party_claude(&self) -> bool {
         match self {
             Endpoint::Anthropic(endpoint) => endpoint.first_party(),
-            Endpoint::OpenAi(_) => false,
+            Endpoint::OpenAi(_) | Endpoint::ClaudeCode(_) => false,
         }
+    }
+
+    /// Whether another program runs the turn (with its own tools), not MAGE's loop.
+    pub fn runs_its_own_turns(&self) -> bool {
+        matches!(self, Endpoint::ClaudeCode(_))
     }
 
     /// Whether this endpoint has a "medium" reasoning level. When it does, the
@@ -272,6 +281,8 @@ impl Endpoint {
         match self {
             // Adaptive thinking takes `medium`; older models get a medium budget.
             Endpoint::Anthropic(_) => true,
+            // The CLI picks its own default.
+            Endpoint::ClaudeCode(_) => false,
             Endpoint::OpenAi(endpoint) => match &endpoint.reasoning {
                 openai::ReasoningParam::Effort | openai::ReasoningParam::Nested => true,
                 openai::ReasoningParam::Levels { levels, .. } => {
@@ -297,6 +308,7 @@ impl Endpoint {
         match self {
             Endpoint::Anthropic(endpoint) => format!("anthropic|{}|{model}", endpoint.key()),
             Endpoint::OpenAi(endpoint) => format!("openai|{}|{model}", endpoint.base_url),
+            Endpoint::ClaudeCode(_) => format!("claude-code|{model}"),
         }
     }
 
@@ -307,6 +319,10 @@ impl Endpoint {
         sink: EventSink<'_>,
     ) -> anyhow::Result<Completion> {
         request.effort = self.effective_effort(request.effort);
+        // The CLI takes no tool schemas or raw history, so there's nothing to adapt.
+        if let Endpoint::ClaudeCode(endpoint) = self {
+            return endpoint.complete(request, sink).await;
+        }
         let anthropic_api = matches!(self, Endpoint::Anthropic(_));
         let key = self.adapt_key(request.model);
         let flavor = schema::Flavor::pick(anthropic_api, request.model);
@@ -359,6 +375,7 @@ impl Endpoint {
                 Endpoint::OpenAi(endpoint) => {
                     endpoint.complete(client, attempt, &mut counting).await
                 }
+                Endpoint::ClaudeCode(endpoint) => endpoint.complete(attempt, &mut counting).await,
             };
             match result {
                 Ok(mut completion) => {
