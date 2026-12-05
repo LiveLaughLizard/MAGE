@@ -13,6 +13,16 @@ release's description, so write it before tagging.
   settings; Disconnect (or `mage providers logout chatgpt`) signs out. See
   [Providers](docs/providers.md).
 
+### Your Google AI, X and Meta plans, through their coding CLIs
+
+- **`antigravity`, `grok-build` and `muse` providers** run your own signed-in
+  Antigravity CLI, Grok Build or Muse Code for each turn, the way `claude-code` runs
+  Claude Code: their steps show in MAGE, their permission requests get MAGE's approval
+  card, and sessions resume. Antigravity and Grok Build are spoken to over ACP, Muse Code
+  over its session protocol. Muse Code's Contributor mode (Meta training on your code)
+  is off unless you set `muse_contributor_mode = true`. See
+  [Providers](docs/providers.md).
+
 ### Your Claude plan, through Claude Code
 
 - **The `claude-code` provider** (`-m claude-code/opus`, `sonnet` or `haiku`) runs your

@@ -2101,3 +2101,179 @@ fn chatgpt_sign_in_registers_refreshes_and_answers_with_the_plan() {
     assert!(request.get("max_output_tokens").is_none(), "{request:#}");
     assert_eq!(request["store"], false);
 }
+
+/// A stand-in for an ACP agent (`agy acp`): it logs what it's sent, asks permission
+/// to run `touch made.txt`, runs it if allowed, and answers. A second run resumes.
+const FAKE_ACP: &str = r#"#!/bin/sh
+echo "$*" >> "$FAKE_LOG/args"
+id() { echo "$1" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'; }
+while read -r line; do
+  echo "$line" >> "$FAKE_LOG/sent"
+  n=$(id "$line")
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":'$n',"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[{"id":"cached_token","name":"Saved sign-in"}]}}';;
+    *'"method":"authenticate"'*)
+      echo '{"jsonrpc":"2.0","id":'$n',"result":{}}';;
+    *'"method":"session/new"'*)
+      echo '{"jsonrpc":"2.0","id":'$n',"result":{"sessionId":"acp-1"}}';;
+    *'"method":"session/load"'*)
+      # The replayed history must not show up again.
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"REPLAYED"}}}}'
+      echo '{"jsonrpc":"2.0","id":'$n',"result":{}}';;
+    *'"method":"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"touch made.txt","kind":"execute","status":"pending","rawInput":{"command":"touch made.txt"}}}}'
+      echo '{"jsonrpc":"2.0","id":77,"method":"session/request_permission","params":{"sessionId":"acp-1","toolCall":{"toolCallId":"c1"},"options":[{"optionId":"ok","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}'
+      read -r answer
+      echo "$answer" >> "$FAKE_LOG/answers"
+      case "$answer" in
+        *'"optionId":"ok"'*) touch made.txt; out="made"; st=completed;;
+        *) out="refused"; st=failed;;
+      esac
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"'$st'","content":[{"type":"content","content":{"type":"text","text":"'$out'"}}]}}}'
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Finished: '$out'"}}}}'
+      echo '{"jsonrpc":"2.0","id":'$n',"result":{"stopReason":"end_turn"}}';;
+  esac
+done
+"#;
+
+/// A stand-in for `muse serve`: the same task over Muse Code's session protocol.
+const FAKE_MUSE: &str = r#"#!/bin/sh
+echo "$* contributor=$MUSE_CONTRIBUTOR_MODE" >> "$FAKE_LOG/args"
+id() { echo "$1" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'; }
+while read -r line; do
+  echo "$line" >> "$FAKE_LOG/sent"
+  n=$(id "$line")
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":'$n',"result":{"schema":{"version":1,"fingerprint":"sha256:00"}}}';;
+    *'"method":"session/start"'*|*'"method":"session/resume"'*)
+      echo '{"jsonrpc":"2.0","id":'$n',"result":{"sessionId":"muse-1"}}';;
+    *'"method":"turn/start"'*)
+      echo '{"jsonrpc":"2.0","id":'$n',"result":{"turnId":"t1"}}'
+      echo '{"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"muse-1","item":{"itemId":"i1","kind":"toolCall","tool":"Bash","args":"{\"command\":\"touch made.txt\"}","revision":1,"status":"inProgress"}}}'
+      echo '{"jsonrpc":"2.0","id":900,"method":"approval/request","params":{"sessionId":"muse-1","approvalId":"a1","toolCallId":"i1","toolName":"Bash","rawArgs":"{}","subject":{"kind":"shell","command":"touch made.txt"},"currentRequirementId":{"approvalId":"a1","sourceIndex":0},"availableChoices":[{"choiceId":"allow_once","decision":"approve","scope":"once","label":"Allow"},{"choiceId":"reject","decision":"reject","scope":"once","label":"Reject"}]}}'
+      read -r receipt
+      read -r decision
+      echo "$decision" >> "$FAKE_LOG/answers"
+      case "$decision" in
+        *'"choiceId":"allow_once"'*) touch made.txt; out="made";;
+        *) out="refused";;
+      esac
+      echo '{"jsonrpc":"2.0","method":"item/delta","params":{"itemId":"i1","field":"output","delta":"'$out'"}}'
+      echo '{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"itemId":"i1","kind":"toolCall","tool":"Bash","status":"completed","revision":2}}}'
+      echo '{"jsonrpc":"2.0","method":"item/started","params":{"item":{"itemId":"i2","kind":"agentMessage","revision":1,"text":""}}}'
+      echo '{"jsonrpc":"2.0","method":"item/delta","params":{"itemId":"i2","field":"text","delta":"Finished: '$out'"}}'
+      echo '{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"itemId":"i2","kind":"agentMessage","revision":2,"text":"Finished: '$out'"}}}'
+      echo '{"jsonrpc":"2.0","method":"session/tokenUsage","params":{"usage":{"inputTokens":10,"outputTokens":5,"cachedTokens":0,"reasoningTokens":0}}}'
+      echo '{"jsonrpc":"2.0","method":"turn/completed","params":{"terminal":"completed","turnId":"t1"}}';;
+  esac
+done
+"#;
+
+impl Env {
+    /// Puts a fake program first on PATH; returns the PATH to run with.
+    fn fake_program(&self, name: &str, script: &str) -> String {
+        let bin = self.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join(name);
+        std::fs::write(&program, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        )
+    }
+}
+
+/// Runs a plan CLI's fake twice: refused in normal mode, then allowed in YOLO on a
+/// resumed session. Returns the second run's events.
+fn plan_cli_turns(env: &Env, model: &str, path: &str) -> Vec<Value> {
+    let run = |prompt: &str, extra: &[&str]| {
+        let mut command = env.command_with(model, prompt, extra);
+        command.env("PATH", path).env("FAKE_LOG", &env.root);
+        command.output().unwrap()
+    };
+    let output = run("make the file", &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !env.project.join("made.txt").exists(),
+        "{}",
+        env.fake_log("answers")
+    );
+    let output = run("again please", &["-s", "last", "--permission-mode", "auto"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        env.project.join("made.txt").exists(),
+        "{}",
+        env.fake_log("answers")
+    );
+    parse(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[test]
+fn an_acp_agent_runs_the_turn_asks_mage_for_permission_and_resumes() {
+    let env = Env::new("acp");
+    let path = env.fake_program("agy", FAKE_ACP);
+    let events = plan_cli_turns(&env, "antigravity/default", &path);
+    assert!(output_of(&results(&events), "touch made.txt").contains("made"));
+    let sent = env.fake_log("sent");
+    // The second run loaded the saved session and sent only the new message.
+    assert!(sent.contains("\"method\":\"session/load\""), "{sent}");
+    let second_prompt = sent
+        .lines()
+        .filter(|l| l.contains("session/prompt"))
+        .nth(1)
+        .unwrap();
+    assert!(second_prompt.contains("again please") && !second_prompt.contains("make the file"));
+    let done = events.iter().find(|e| e["type"] == "done").unwrap();
+    assert!(
+        !done["result"].as_str().unwrap_or("").contains("REPLAYED"),
+        "{done}"
+    );
+}
+
+#[test]
+fn muse_code_runs_the_turn_with_contributor_mode_off_and_resumes() {
+    let env = Env::new("muse");
+    let path = env.fake_program("muse", FAKE_MUSE);
+    let events = plan_cli_turns(&env, "muse/default", &path);
+    assert!(output_of(&results(&events), "touch made.txt").contains("made"));
+    let args = env.fake_log("args");
+    assert!(args.lines().all(|l| l == "serve contributor=0"), "{args}");
+    let sent = env.fake_log("sent");
+    assert!(sent.contains("\"method\":\"session/resume\""), "{sent}");
+    assert!(sent.contains("\"method\":\"initialized\""), "{sent}");
+}
+
+#[test]
+fn grok_build_signs_in_with_its_saved_token() {
+    let env = Env::new("grok");
+    let path = env.fake_program("grok", FAKE_ACP);
+    let mut command = env.command_with(
+        "grok-build/default",
+        "make the file",
+        &["--permission-mode", "auto"],
+    );
+    command.env("PATH", &path).env("FAKE_LOG", &env.root);
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(env.project.join("made.txt").exists());
+    assert_eq!(env.fake_log("args").trim(), "--no-auto-update agent stdio");
+    let sent = env.fake_log("sent");
+    assert!(sent.contains("\"methodId\":\"cached_token\""), "{sent}");
+}

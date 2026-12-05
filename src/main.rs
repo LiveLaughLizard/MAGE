@@ -9,6 +9,7 @@
 // window. Run from a terminal, it attaches to that terminal (see `attach_console`).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod acp;
 mod agent;
 mod background;
 mod batch;
@@ -49,6 +50,7 @@ mod media;
 mod memory;
 mod memory_service;
 mod mixture;
+mod muse;
 mod network;
 mod noise;
 mod notes;
@@ -64,6 +66,7 @@ mod remote;
 mod repair;
 mod review;
 mod rg;
+mod rpc;
 mod runtime;
 mod sandbox;
 mod schedule;

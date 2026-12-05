@@ -509,7 +509,7 @@ fn write_kept(ctx: &ToolContext, input: &Value) -> anyhow::Result<String> {
 }
 
 /// How a result shows: shell output in a block, everything else on one line.
-fn result_meta(name: &str, input: &Value, content: &str) -> ToolMeta {
+pub(crate) fn result_meta(name: &str, input: &Value, content: &str) -> ToolMeta {
     let shell = name == "bash";
     ToolMeta {
         kind: if shell {
@@ -549,7 +549,7 @@ fn spawn_error(error: std::io::Error) -> anyhow::Error {
 }
 
 /// The end of the CLI's error output, for a message.
-async fn stderr_tail(stderr: tokio::process::ChildStderr) -> String {
+pub(crate) async fn stderr_tail(stderr: tokio::process::ChildStderr) -> String {
     let mut text = String::new();
     let _ = tokio::io::AsyncReadExt::read_to_string(&mut BufReader::new(stderr), &mut text).await;
     let text = text.trim();

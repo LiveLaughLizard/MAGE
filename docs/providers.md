@@ -49,8 +49,8 @@ In the connect dialog, pick the plan's Region button:
 | Alibaba Model Studio Coding Plan | `qwen` | `https://coding-intl.dashscope.aliyuncs.com/v1` (China: `https://coding.dashscope.aliyuncs.com/v1`), `sk-sp-` key |
 | MiniMax Coding Plan | `minimax` | the normal MiniMax URL with the plan's key |
 
-Without the dialog, set the provider's `*_BASE_URL` variable to the plan URL. ChatGPT and
-Claude plans have their own ways in (below); Copilot subscriptions can't be used.
+Without the dialog, set the provider's `*_BASE_URL` variable to the plan URL. ChatGPT, Claude,
+Google AI, X and Muse plans have their own ways in (below); Copilot subscriptions can't be used.
 
 ### Use your ChatGPT plan
 
@@ -94,6 +94,41 @@ How it differs from the other providers:
   nothing to resume (the first turn, after switching from another model, after
   `/compact`), the conversation so far is sent once as context.
 - Costs show as included in the plan; usage limits are Claude Code's.
+
+### Your Google AI, X or Meta plan, through their coding CLIs
+
+The same way, MAGE can run three other vendors' own coding programs on your plan. Install
+the program and sign in to it once; then pick its provider in the model picker. None of
+them becomes the default model on its own.
+
+| Provider | Program | Your plan | How MAGE talks to it |
+|---|---|---|---|
+| `antigravity` | Antigravity CLI (`agy`), [install](https://antigravity.google/docs/getting-started) | Google AI Pro or Ultra | ACP (`agy acp`) |
+| `grok-build` | Grok Build (`grok`), [install](https://docs.grok.com/build/overview) | The X Subscription | ACP (`grok agent stdio`) |
+| `muse` | Muse Code (`muse`), [install](https://dev.meta.ai/docs/muse-code) | A Muse Code subscription | its session protocol (`muse serve`) |
+
+They work like the Claude Code provider: the program does the work with its own tools,
+its steps show in MAGE, its permission requests get MAGE's rules and approval card (MAGE's
+sandbox doesn't cover them, so in normal mode anything not allowed by a rule asks), and
+each MAGE session resumes the program's session. The model is `default` (the one set in
+the program); MAGE asks for another name or reasoning level where the program offers the
+choice, and says so when it doesn't. API keys in MAGE's environment (`GEMINI_API_KEY`,
+`XAI_API_KEY`, `META_API_KEY`) aren't passed on, so the programs use your plan.
+
+What each vendor's terms say:
+
+- **Antigravity:** its [terms](https://antigravity.google/terms) list running the
+  unmodified program in headless mode or behind another interface over ACP as supported
+  use. (Gemini CLI no longer serves Google AI Pro, Ultra or free accounts; Antigravity CLI
+  replaced it on June 18, 2026.)
+- **Muse Code:** a subscription "works only through the Muse Code CLI while signed in",
+  which is how MAGE uses it. Subscriptions start in **Contributor mode**, where Meta trains
+  on what you send in return for more usage. MAGE turns it off for its sessions; set
+  `muse_contributor_mode = true` to opt in. Don't send confidential code in Contributor
+  mode.
+- **Grok Build:** xAI documents its ACP server for tool integration, and its consumer
+  terms don't restrict it. Those terms give xAI a broad licence to everything you send,
+  your code included, so check the training setting in your Grok account.
 
 OpenAI-compatible servers are asked for their model list (`GET /models`). `mage
 providers` shows what's configured and `mage models` lists every usable model.

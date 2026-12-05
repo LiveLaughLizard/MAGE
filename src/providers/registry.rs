@@ -74,6 +74,7 @@ fn key_source(id: &str, config: &ProviderConfig) -> Option<String> {
         }
         Some("vertex") => Some("Google sign-in (gcloud)".into()),
         Some("claude-code") => Some("your Claude Code sign-in".into()),
+        Some("acp") | Some("muse") => Some("the program's own sign-in".into()),
         _ => None,
     }
 }
@@ -119,7 +120,7 @@ pub async fn test_connection(
                 return Ok(format!("Connected: {} models available.", models.len()));
             }
         }
-        Endpoint::ClaudeCode(_) => {}
+        Endpoint::ClaudeCode(_) | Endpoint::Acp(_) | Endpoint::Muse(_) => {}
     }
     let Some(model) = model
         .map(str::to_owned)
@@ -217,6 +218,27 @@ fn builtins() -> Vec<(String, ProviderConfig)> {
             ..Default::default()
         },
     ));
+    // Other coding CLIs on the user's plan: Antigravity and Grok Build over ACP (see
+    // `acp`), Muse Code over its own protocol (see `muse`). Like Claude Code, never
+    // the default model.
+    #[cfg(feature = "cloud")]
+    for (id, name, kind) in [
+        ("antigravity", "Antigravity (your Google AI plan)", "acp"),
+        ("grok-build", "Grok Build (your X subscription)", "acp"),
+        ("muse", "Muse Code (your Meta plan)", "muse"),
+    ] {
+        list.push((
+            id.to_owned(),
+            ProviderConfig {
+                kind: Some(kind.into()),
+                name: Some(name.into()),
+                // The model set in the program itself; another name is asked for.
+                models: strings(&["default"]),
+                discover: Some(false),
+                ..Default::default()
+            },
+        ));
+    }
     list
 }
 
@@ -740,8 +762,19 @@ fn build_one(id: &str, config: &ProviderConfig) -> Result<Endpoint, String> {
                 "install Claude Code (https://claude.com/claude-code) and sign in to it with `claude`"
                     .into()
             }),
+        #[cfg(feature = "cloud")]
+        "acp" => crate::acp::known(id)
+            .map(Endpoint::Acp)
+            .ok_or_else(|| crate::acp::install_hint(id).into()),
+        #[cfg(feature = "cloud")]
+        "muse" => crate::muse::find()
+            .map(|program| Endpoint::Muse(crate::muse::MuseEndpoint { program }))
+            .ok_or_else(|| {
+                "install Muse Code (https://dev.meta.ai/docs/muse-code) and sign in with `muse`"
+                    .into()
+            }),
         #[cfg(not(feature = "cloud"))]
-        "bedrock" | "vertex" | "azure" | "claude-code" => Err(format!(
+        "bedrock" | "vertex" | "azure" | "claude-code" | "acp" | "muse" => Err(format!(
             "{kind} isn't available in this build ({})",
             build_flavor()
         )),

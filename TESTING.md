@@ -16,6 +16,17 @@ and how it feels to use.
 
 ## Providers (needs an account or key)
 
+- [ ] **Antigravity, Grok Build and Muse Code providers** (`antigravity/`, `grok-build/`,
+  `muse/`). Built from the published protocols (ACP v1; Muse Code's MSP 1.4 docs) and
+  checked only against scripted fakes in the e2e tests: installing the real programs
+  here was blocked. With each program installed and signed in, check: a turn with a tool
+  call shows its steps; a command that asks shows MAGE's approval card and the answer
+  reaches the program; a second turn resumes its session (the program remembers the
+  first); `default` and a named model; esc stops it; a signed-out program says how to
+  sign in. Most likely to differ: how Antigravity names its model and reasoning options
+  (`session/set_config_option`), whether Grok Build sends `session/request_permission`
+  over ACP, and Muse Code's item and approval-choice fields, the `session/start` result's
+  session id, and that `MUSE_CONTRIBUTOR_MODE=0` applies to `muse serve`.
 - [ ] **Sign in with ChatGPT** (`chatgpt/*`). Checked with a fake sign-in server in the
   e2e tests, and on 2026-12-04 that OpenAI's real authorize endpoint takes MAGE's
   request (it goes on to the log-in page). Needs a ChatGPT account: Continue with

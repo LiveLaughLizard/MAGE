@@ -85,6 +85,9 @@ pub struct Config {
     pub learning_skill_steps: Option<u32>,
     /// Turns a goal (`/goal`, `--goal`) may take before it stops (default 10).
     pub goal_max_turns: Option<u32>,
+    /// Let Meta train on what Muse Code is sent, for more plan usage (Muse Code's
+    /// Contributor mode). Off unless set: a coding session sends the project's code.
+    pub muse_contributor_mode: Option<bool>,
     /// Archive skills mage created when unused for this many days; 0 keeps them (default 30).
     pub skill_archive_days: Option<u64>,
     /// Have a model name each new session after its first request (default true).
@@ -401,6 +404,9 @@ impl Config {
         }
         if layer.learning_skill_steps.is_some() {
             self.learning_skill_steps = layer.learning_skill_steps;
+        }
+        if layer.muse_contributor_mode.is_some() {
+            self.muse_contributor_mode = layer.muse_contributor_mode;
         }
         if layer.goal_max_turns.is_some() {
             self.goal_max_turns = layer.goal_max_turns;

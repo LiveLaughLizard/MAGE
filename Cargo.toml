@@ -33,7 +33,7 @@ toml_edit = "0.22"
 # Sessions, checkpoints, memory and the code index (bundled: no system SQLite needed).
 rusqlite = { version = "0.43", features = ["bundled"] }
 dirs = "5"
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "v7"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 # Networking runs on its own tokio runtime; results reach the UI over channels.

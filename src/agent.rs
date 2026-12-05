@@ -214,14 +214,18 @@ pub async fn run_turn(
     // A new session gets a proper name while the first turn runs.
     crate::title::spawn_if_first(&config, &history, &events, &tools.session_id);
     let mut failed = false;
-    // Claude Code runs the whole turn itself, with its own tools.
+    // A coding CLI on the user's plan (Claude Code, an ACP agent, Muse Code) runs the
+    // whole turn itself, with its own tools.
     let own_turns = config.endpoint.runs_its_own_turns();
     let mut interrupted = tokio::select! {
         result = async {
-            if own_turns {
-                crate::claude_code::run_turn(&config, &mut history, &tools, &events).await
-            } else {
-                turn_loop(&config, &mut history, &tools, &events).await
+            match &config.endpoint {
+                Endpoint::ClaudeCode(_) => {
+                    crate::claude_code::run_turn(&config, &mut history, &tools, &events).await
+                }
+                Endpoint::Acp(_) => crate::acp::run_turn(&config, &mut history, &tools, &events).await,
+                Endpoint::Muse(_) => crate::muse::run_turn(&config, &mut history, &tools, &events).await,
+                _ => turn_loop(&config, &mut history, &tools, &events).await,
             }
         } => {
             if let Err(error) = result {
