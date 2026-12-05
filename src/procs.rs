@@ -62,7 +62,7 @@ pub fn stop_tree(pid: u32, gently: bool) {
         if !gently {
             args.push("/F".into());
         }
-        let _ = std::process::Command::new("taskkill")
+        let _ = command("taskkill")
             .args(&args)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
