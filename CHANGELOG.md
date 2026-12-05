@@ -22,6 +22,10 @@ release's description, so write it before tagging.
   Runtime, turns text into its sounds with its own phonemizer, and plays the sound
   itself; espeak-ng, ffplay and Python aren't needed. It's the default speaker where it's
   built in (every release). See [the window](docs/window.md#voice).
+- **Voices ship alongside MAGE where it can't download them:** the air-gapped archives
+  and AppImages and the Nix package include them, and every release has
+  `mage-voices-<version>.tar.gz` to unpack beside `mage` or into `~/.local`. MAGE looks
+  there before downloading.
 
 ### A profile of you
 

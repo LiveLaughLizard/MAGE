@@ -76,6 +76,28 @@ jobs:
             dist/*.zsync
           if-no-files-found: error
 
+  # Kokoro's voices on their own (mage-voices-<version>.tar.gz), for unpacking beside
+  # mage or into ~/.local so it speaks without downloading. The air-gapped downloads
+  # carry them already.
+  voices:
+    name: voices
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Package
+        run: just voices-archive
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mage-voices
+          path: dist/mage-voices-*.tar.gz
+          if-no-files-found: error
+
   build-other:
     name: default (${{ matrix.name }})
     strategy:
@@ -152,7 +174,7 @@ jobs:
 
   release:
     name: Publish the release
-    needs: [build, build-other]
+    needs: [build, build-other, voices]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -199,8 +199,10 @@ Settings → Voice (picking one plays a sample, and **Play sample** plays it aga
 28 American and British English voices, listed best first with their makers' grade;
 `af_heart` is the default. The first time it speaks, MAGE downloads the model (92 MB),
 the voice and an English pronunciation dictionary (about 5 MB) into its data folder,
-from pinned versions checked against their checksums. Builds without `cloud` don't
-download: put the same files in `~/.local/share/mage/kokoro` yourself.
+from pinned versions checked against their checksums. To skip that, each release has
+`mage-voices-<version>.tar.gz` (79 MB, every voice): unpack it into `~/.local` or beside
+`mage`, and MAGE uses it. The air-gapped downloads and the Nix package come with the
+voices already, and builds without `cloud` never download.
 
 Kokoro ([Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M), Apache-2.0) runs in
 ONNX Runtime inside MAGE, and the sound plays through your system's audio. MAGE turns

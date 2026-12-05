@@ -1,5 +1,6 @@
 # The mage package: `nix build` (see flake.nix for the build types).
 { lib
+, fetchurl
 , rustPlatform
 , pkg-config
 , makeWrapper
@@ -47,6 +48,22 @@ let
     alsa-lib
   ];
   cargoToml = lib.importTOML ../Cargo.toml;
+  # Kokoro's model, voices and dictionaries (src/kokoro/files.txt: name, SHA-256,
+  # URL), fetched by Nix so the package speaks without downloading anything. Each is
+  # its own store path, so a new MAGE version doesn't fetch them again.
+  kokoroFiles = map
+    (line:
+      let parts = lib.splitString " " line; in
+      {
+        name = builtins.elemAt parts 0;
+        file = fetchurl {
+          url = builtins.elemAt parts 2;
+          sha256 = builtins.elemAt parts 1;
+        };
+      })
+    (builtins.filter (line: line != "" && !(lib.hasPrefix "#" line))
+      (lib.splitString "\n" (builtins.readFile ../src/kokoro/files.txt)));
+  withKokoro = noDefaultFeatures == false || builtins.elem "kokoro" features;
 in
 rustPlatform.buildRustPackage {
   pname = "mage" + lib.optionalString (flavor != "default") "-${flavor}";
@@ -83,7 +100,12 @@ rustPlatform.buildRustPackage {
     install -Dm644 assets/icon-64.png $out/share/icons/hicolor/64x64/apps/mage.png
     install -Dm644 assets/icon-512.png $out/share/pixmaps/mage.png
     install -Dm644 LICENSE $out/share/licenses/mage/LICENSE
-  '';
+  '' + lib.optionalString withKokoro (''
+    mkdir -p $out/share/mage/kokoro
+    install -m644 packaging/kokoro/LICENSE packaging/kokoro/NOTICE $out/share/mage/kokoro/
+  '' + lib.concatMapStrings (f: ''
+    ln -s ${f.file} $out/share/mage/kokoro/${f.name}
+  '') kokoroFiles);
 
   # Libraries opened by name at runtime must be findable; shell commands get git,
   # ripgrep, bubblewrap (the sandbox fallback on kernels without Landlock) and ffmpeg

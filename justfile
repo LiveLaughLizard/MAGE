@@ -138,8 +138,43 @@ archive flavor="default": notices
     cp -r LICENSE README.md THIRD-PARTY-NOTICES docs "dist/$name/"
     install -Dm644 packaging/mage.desktop "dist/$name/share/applications/mage.desktop"
     install -Dm644 assets/logo.png "dist/$name/share/pixmaps/mage.png"
+    # Air-gapped builds can't download Kokoro's voices later, so they come along.
+    if [ "{{flavor}}" = airgap ]; then
+        just kokoro-files "dist/$name/share/mage/kokoro"
+    fi
     tar -C dist -czf "dist/$name.tar.gz" "$name"
     echo "dist/$name.tar.gz"
+
+# Fetch Kokoro's pinned files (src/kokoro/files.txt) into `dir`, checking each one's
+# SHA-256, with their licence and notice. Files already there and right are kept.
+kokoro-files dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "{{dir}}"
+    cache="target/kokoro-files"
+    mkdir -p "$cache"
+    grep -v '^#' src/kokoro/files.txt | while read -r name sha url; do
+        [ -n "$name" ] || continue
+        if ! echo "$sha  $cache/$name" | sha256sum -c --status 2>/dev/null; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$cache/$name.part" "$url"
+            echo "$sha  $cache/$name.part" | sha256sum -c --quiet
+            mv "$cache/$name.part" "$cache/$name"
+        fi
+        cp "$cache/$name" "{{dir}}/$name"
+    done
+    cp packaging/kokoro/LICENSE packaging/kokoro/NOTICE "{{dir}}/"
+
+# The voices on their own, for unpacking beside mage or into ~/.local:
+# dist/mage-voices-<version>.tar.gz holding share/mage/kokoro.
+voices-archive:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    stage="target/voices-archive"
+    rm -rf "$stage"
+    just kokoro-files "$stage/share/mage/kokoro"
+    mkdir -p dist
+    tar -C "$stage" -czf "dist/mage-voices-{{version}}.tar.gz" share
+    echo "dist/mage-voices-{{version}}.tar.gz"
 
 # Build an AppImage of a built flavor: dist/mage-<version>-<flavor>-<arch>.AppImage.
 # Downloads linuxdeploy on first use; runs without FUSE (extract-and-run).
@@ -159,6 +194,10 @@ appimage flavor="default":
     fi
     appdir="target/AppDir-{{flavor}}"
     rm -rf "$appdir"
+    # Air-gapped builds can't download Kokoro's voices later, so they come along.
+    if [ "{{flavor}}" = airgap ]; then
+        just kokoro-files "$appdir/usr/share/mage/kokoro"
+    fi
     # The window opens these at run time rather than linking them, so name them.
     extra=()
     for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libwayland-client.so.0 libwayland-cursor.so.0 libfontconfig.so.1 libfreetype.so.6; do
