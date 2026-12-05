@@ -5,12 +5,12 @@
 //! scroll bar (wheel, drag the thumb, or click the track).
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Bounds, ClipboardItem, ContentMask, Context,
-    CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    ParentElement as _, Pixels, Point, Render, ScrollWheelEvent, ShapedLine, SharedString, Style,
-    Styled, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, px, size,
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyBinding, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement as _,
+    Pixels, Point, Render, ScrollWheelEvent, ShapedLine, SharedString, Style, Styled, TextRun,
+    UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, px, size,
 };
 use std::ops::Range;
 use std::time::Duration;
@@ -163,7 +163,8 @@ pub enum InputEvent {
     PasteImage(gpui::Image),
 }
 
-const CARET_BLINK: Duration = Duration::from_millis(1100);
+/// How long the caret shows, and then hides, as it blinks.
+const CARET_BLINK: Duration = Duration::from_millis(275);
 
 pub struct TextInput {
     focus_handle: FocusHandle,
@@ -186,6 +187,10 @@ pub struct TextInput {
     last_caret: Option<usize>,
     /// Dragging the scroll bar's thumb: where the drag began and the scroll then.
     thumb_drag: Option<(Pixels, f32)>,
+    /// Whether the blinking caret is in the half of its blink that shows.
+    caret_shown: bool,
+    /// The caret's next blink is scheduled.
+    blink_pending: bool,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -212,6 +217,8 @@ impl TextInput {
             scroll: 0.,
             last_caret: None,
             thumb_drag: None,
+            caret_shown: true,
+            blink_pending: false,
         }
     }
 
@@ -869,7 +876,8 @@ impl EntityInputHandler for TextInput {
 
 struct TextElement {
     input: Entity<TextInput>,
-    blink: Option<f32>,
+    /// Draw the caret (false in the half of its blink that hides it).
+    caret_shown: bool,
 }
 
 struct PrepaintState {
@@ -1078,7 +1086,7 @@ impl Element for TextElement {
                 theme::text(),
             ));
         }
-        let caret = caret.filter(|_| self.blink.is_none_or(|b| (b * 2.0) % 1.0 < 0.5));
+        let caret = caret.filter(|_| self.caret_shown);
         let left = bounds.right() - SCROLLBAR_WIDTH;
         let scrollbar = thumb(bounds.size.height, lines.len(), scroll).map(|(top, height)| {
             (
@@ -1162,24 +1170,31 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let element = TextElement {
+        // The caret blinks on a timer, each blink scheduling the next while the input
+        // has focus. (An animation would redraw the whole window on every frame of the
+        // screen just to flip the caret a few times a second.)
+        let focused = self.focus_handle.is_focused(window);
+        if !focused {
+            // It shows at once when focus comes back.
+            self.caret_shown = true;
+        }
+        if focused && !self.blink_pending {
+            self.blink_pending = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CARET_BLINK).await;
+                let _ = this.update(cx, |input, cx| {
+                    input.blink_pending = false;
+                    input.caret_shown = !input.caret_shown;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let text = TextElement {
             input: cx.entity(),
-            blink: None,
-        };
-        let text: AnyElement = if self.focus_handle.is_focused(window) {
-            element
-                .with_animation(
-                    "caret",
-                    Animation::new(CARET_BLINK).repeat(),
-                    |element, blink| TextElement {
-                        input: element.input,
-                        blink: Some(blink),
-                    },
-                )
-                .into_any_element()
-        } else {
-            element.into_any_element()
-        };
+            caret_shown: !focused || self.caret_shown,
+        }
+        .into_any_element();
 
         let root = div().id("text-input").flex();
         // The prompt is as tall as its rows (up to MAX_ROWS) and never squeezed by what's

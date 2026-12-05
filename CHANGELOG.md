@@ -5,6 +5,12 @@ release's description, so write it before tagging.
 
 ## Unreleased
 
+### A quieter window
+
+- The prompt's blinking caret no longer redraws the whole window on every frame of the
+  screen: it blinks on a timer, a few redraws a second. An idle window with the prompt
+  focused used a quarter of a processor core on one machine before this.
+
 ### Safer file snapshots
 
 - The home folder, folders above it and private folders are no longer snapshotted, and

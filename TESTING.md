@@ -318,6 +318,9 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- 2026-12-04: **The caret blinking on a timer**: an idle window with the prompt focused
+  went from about 27% of one core to about 2% on the same machine (a server whose
+  screen is drawn by one card and shown by another, so each frame costs about 5 ms).
 - 2026-12-04: **Terminal pane resizing, selecting, copy and paste** (Linux, KDE on
   Wayland): the user dragged the divider, resized with ctrl-up/down and
   ctrl-shift-up/down, selected text with the mouse, and copied and pasted in and out of
