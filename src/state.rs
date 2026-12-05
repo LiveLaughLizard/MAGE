@@ -54,6 +54,11 @@ pub struct State {
     /// Chosen in Settings: how often the visualizer moves ("still", "calm", "smooth").
     #[serde(default)]
     pub visualizer_motion: Option<String>,
+    /// Chosen in Settings: what moves the visualizer's scene ("readings": each part
+    /// follows its reading; "free": every part moves on its own, and every reading is
+    /// shown).
+    #[serde(default)]
+    pub visualizer_drive: Option<String>,
 }
 
 /// The state as last loaded or saved by this process. Saves go through the store's

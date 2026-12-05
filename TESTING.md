@@ -410,6 +410,13 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- 2026-12-05: **The visualizer moving freely** (X11, NVIDIA, a test profile): with
+  Animation set to Free every part of the tower scene moves, and the strip shows all six
+  readings (cpu, ram, gpu, nvme, ssd, net) without the coloured dots; the Animation row
+  in Settings → Visualizer shows both choices with Free marked. The commands
+  (`/visualizer free`, `/visualizer readings`, and an assignment switching back) were
+  not typed in the window; unit tests cover the free motion's range and that it shows
+  every part.
 - 2026-12-05: **The icon on a GTK desktop** (Cinnamon on X11): with `mage.png` in
   `~/.local/share/icons/hicolor` but the folder's time older than the session, the
   taskbar showed a blank for MAGE's window; touching the folder made the running panel

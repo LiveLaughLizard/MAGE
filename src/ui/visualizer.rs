@@ -6,6 +6,10 @@
 //! matches the window, user themes included. There can be more scenes than the tower:
 //! see `scene.rs`.
 //!
+//! The parts can also move freely instead (Settings → Visualizer → Animation, or
+//! `/visualizer free`): each one drifts at a pace of its own that has nothing to do
+//! with the computer, and the strip shows every reading as a plain figure.
+//!
 //! It is built to cost next to nothing: readings come once a second from a background
 //! thread; the scene is a few hundred flat shapes, drawn again only a few times a
 //! second (how many is the Motion setting; at most twice while the window isn't in
@@ -204,9 +208,57 @@ impl Motion {
     }
 }
 
+/// What moves the scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Drive {
+    /// Each part follows the reading chosen for it.
+    Readings,
+    /// Every part moves on its own; the readings are only shown.
+    Free,
+}
+
+impl Drive {
+    /// The choice saved in Settings (the readings when there's none).
+    pub(super) fn saved() -> Drive {
+        Drive::parse(
+            crate::state::State::load()
+                .visualizer_drive
+                .as_deref()
+                .unwrap_or(""),
+        )
+        .unwrap_or(Drive::Readings)
+    }
+
+    fn parse(text: &str) -> Option<Drive> {
+        match text {
+            "readings" => Some(Drive::Readings),
+            "free" => Some(Drive::Free),
+            _ => None,
+        }
+    }
+
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Drive::Readings => "readings",
+            Drive::Free => "free",
+        }
+    }
+}
+
+/// How lively part `i` is at `clock` seconds when the scene moves freely: two slow
+/// waves of its own, so the parts rise and settle at different times and the scene
+/// never repeats in step. It stays between about 0.1 and 0.9.
+fn free_level(i: usize, clock: f32) -> f32 {
+    let i = i as f32;
+    let slow = (clock * (0.07 + 0.013 * i) + i * 1.7).sin();
+    let quick = (clock * (0.23 + 0.031 * i) + i * 0.6).sin();
+    (0.5 + 0.28 * slow + 0.12 * quick).clamp(0., 1.)
+}
+
 pub struct Visualizer {
     sampler: Sampler,
     motion: Motion,
+    drive: Drive,
     scene: Rc<Scene>,
     map: Map,
     /// How lively each part is, 0 to 1: the reading it follows, eased so it glides.
@@ -233,6 +285,7 @@ impl Visualizer {
         Visualizer {
             sampler: Sampler::start(),
             motion: Motion::saved(),
+            drive: Drive::saved(),
             scene: Rc::new(saved_scene().0),
             map: saved_map(),
             level: [0.; 6],
@@ -258,7 +311,10 @@ impl Visualizer {
         let sample = self.sampler.latest();
         let ease = 1. - (-dt * 2.5).exp();
         for (i, metric) in self.map.iter().enumerate() {
-            let target = metric.and_then(|m| sample.level(m)).unwrap_or(0.);
+            let target = match self.drive {
+                Drive::Readings => metric.and_then(|m| sample.level(m)).unwrap_or(0.),
+                Drive::Free => free_level(i, self.clock),
+            };
             self.level[i] += (target - self.level[i]) * ease;
             self.phase[i] += dt * (0.12 + 1.9 * self.level[i]);
         }
@@ -313,7 +369,10 @@ impl Visualizer {
 
     fn frame(&self) -> Frame {
         Frame {
-            on: self.map.map(|m| m.is_some()),
+            on: match self.drive {
+                Drive::Readings => self.map.map(|m| m.is_some()),
+                Drive::Free => [true; 6],
+            },
             level: self.level,
             phase: self.phase,
             clock: self.clock,
@@ -356,7 +415,8 @@ impl Render for Visualizer {
         let frame = self.frame();
         let scene = self.scene.clone();
         let sample = self.sampler.latest();
-        // The readings, each with a dot in the colour of the part that follows it.
+        // The readings, each with a dot in the colour of the part that follows it; when
+        // the scene moves freely, every reading, with no dots, as nothing follows them.
         let mut readings = div()
             .absolute()
             .top(px(4.))
@@ -369,10 +429,15 @@ impl Render for Visualizer {
             .text_size(px(11.))
             .line_height(px(14.))
             .text_color(theme::text_soft());
-        for (anim, metric) in Anim::ALL.iter().zip(self.map) {
-            let Some(metric) = metric else {
-                continue;
-            };
+        let shown: Vec<(Option<Hsla>, Metric)> = match self.drive {
+            Drive::Readings => Anim::ALL
+                .iter()
+                .zip(self.map)
+                .filter_map(|(anim, metric)| Some((Some(anim.color(&scene.colors)), metric?)))
+                .collect(),
+            Drive::Free => Metric::ALL.map(|metric| (None, metric)).to_vec(),
+        };
+        for (dot, metric) in shown {
             readings = readings.child(
                 div()
                     .flex_none()
@@ -380,12 +445,7 @@ impl Render for Visualizer {
                     .flex_row()
                     .items_center()
                     .gap(px(5.))
-                    .child(
-                        div()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(anim.color(&scene.colors)),
-                    )
+                    .children(dot.map(|color| div().size(px(6.)).rounded_full().bg(color)))
                     .child(sample.readout(metric)),
             );
         }
@@ -526,6 +586,43 @@ impl MageView {
         cx.notify();
     }
 
+    /// Sets what moves the scene ("readings" or "free"), and remembers it.
+    pub(super) fn set_visualizer_drive(&mut self, value: &str, cx: &mut Context<Self>) {
+        let Some(drive) = Drive::parse(value) else {
+            return;
+        };
+        crate::state::State::update(|s| s.visualizer_drive = Some(drive.id().to_owned()));
+        if let Some(visualizer) = &self.visualizer {
+            visualizer.update(cx, |visualizer, cx| {
+                visualizer.drive = drive;
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    /// What can move the scene, the current choice marked.
+    pub(super) fn visualizer_drive_choices(&self) -> Vec<PickerItem> {
+        let now = Drive::saved();
+        [
+            (
+                Drive::Readings,
+                "System resources: each part moves with the reading chosen for it below",
+            ),
+            (
+                Drive::Free,
+                "Free: every part moves on its own, and every reading is shown above the scene",
+            ),
+        ]
+        .map(|(drive, title)| PickerItem {
+            id: drive.id().into(),
+            title: title.into(),
+            current: drive == now,
+            ..Default::default()
+        })
+        .to_vec()
+    }
+
     /// How often the scene can move, the current choice marked.
     pub(super) fn visualizer_motion_choices(&self) -> Vec<PickerItem> {
         let now = Motion::saved();
@@ -590,8 +687,10 @@ impl MageView {
     }
 
     /// `/visualizer`: no argument toggles it; `on` and `off`; `settings` opens its
-    /// settings; `new [name]` makes a scene; `scene <name>` switches to one;
-    /// `orb=gpu comets=off` assigns measurements; `reset` restores the defaults.
+    /// settings; `new [name]` makes a scene; `scene <name>` switches to one; `free`
+    /// lets the parts move on their own and `readings` has them follow the readings
+    /// again; `orb=gpu comets=off` assigns measurements (and has them followed);
+    /// `reset` restores the defaults.
     pub(super) fn visualizer_command(
         &mut self,
         args: &str,
@@ -610,8 +709,13 @@ impl MageView {
                 self.set_visualizer_scene(name, cx);
                 self.set_visualizer(true, cx);
             }
+            [drive @ ("free" | "readings")] => {
+                self.set_visualizer_drive(drive, cx);
+                self.set_visualizer(true, cx);
+            }
             ["reset"] => {
                 crate::state::State::update(|s| s.visualizer_map.clear());
+                self.set_visualizer_drive(Drive::Readings.id(), cx);
                 self.reload_visualizer_map(cx);
                 self.show_toast("The visualizer is back to its defaults.", false, cx);
             }
@@ -620,6 +724,8 @@ impl MageView {
                     for (anim, metric) in changes {
                         self.set_visualizer_metric(anim, metric, cx);
                     }
+                    // Assigning a reading means wanting it followed.
+                    self.set_visualizer_drive(Drive::Readings.id(), cx);
                     self.set_visualizer(true, cx);
                 }
                 Err(pair) => {
@@ -627,7 +733,7 @@ impl MageView {
                     let metrics = Metric::ALL.map(Metric::id).join(", ");
                     self.show_toast(
                         format!(
-                            "/visualizer {pair}? Write part=reading: the parts are {anims}; the readings are {metrics}, or off."
+                            "/visualizer {pair}? Write part=reading: the parts are {anims}; the readings are {metrics}, or off. /visualizer free lets the parts move on their own."
                         ),
                         true,
                         cx,
@@ -1231,6 +1337,47 @@ mod tests {
         assert_eq!(parse_assignments(&["orb=gpu", "moon=cpu"]), Err("moon=cpu"));
         assert_eq!(parse_assignments(&["orb=fan"]), Err("orb=fan"));
         assert_eq!(parse_assignments(&["orb"]), Err("orb"));
+    }
+
+    #[test]
+    fn free_motion_stays_in_range_and_the_parts_move_apart() {
+        let mut lowest = f32::MAX;
+        let mut highest = f32::MIN;
+        let mut apart = 0.;
+        for step in 0..6000 {
+            let clock = step as f32 * 0.1;
+            let levels: Vec<f32> = (0..6).map(|i| free_level(i, clock)).collect();
+            for level in &levels {
+                lowest = lowest.min(*level);
+                highest = highest.max(*level);
+            }
+            apart += (levels[0] - levels[3]).abs();
+        }
+        // It rises and settles over a wide range, but never stops nor runs flat out.
+        assert!(lowest > 0.05 && lowest < 0.25, "{lowest}");
+        assert!(highest > 0.75 && highest < 0.95, "{highest}");
+        // And the parts aren't in step with one another.
+        assert!(apart / 6000. > 0.1, "{apart}");
+    }
+
+    #[test]
+    fn free_motion_ignores_the_computer_and_shows_every_part() {
+        let mut scene = Visualizer::new();
+        scene.drive = Drive::Free;
+        scene.map = [None; 6];
+        for _ in 0..40 {
+            scene.last = Instant::now() - Duration::from_millis(250);
+            scene.advance();
+        }
+        assert!(scene.frame().on.iter().all(|on| *on));
+        assert!(
+            scene.level.iter().all(|level| *level > 0.05),
+            "{:?}",
+            scene.level
+        );
+        assert_eq!(Drive::parse("free"), Some(Drive::Free));
+        assert_eq!(Drive::parse("readings"), Some(Drive::Readings));
+        assert_eq!(Drive::parse("loud"), None);
     }
 
     #[test]
