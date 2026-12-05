@@ -13,8 +13,15 @@ release's description, so write it before tagging.
   settings; Disconnect (or `mage providers logout chatgpt`) signs out. See
   [Providers](docs/providers.md).
 
-### Natural voices, built in
+### Talk to MAGE, and hear it answer, built in
 
+- **Moonshine hears you**, on this computer with nothing to install: `ctrl-x v` and the
+  hands-free assistant (`/voice on`, "hey MAGE") work out of the box. MAGE records the
+  microphone itself (no ffmpeg), notices when you pause, and runs Moonshine (MIT) in the
+  same ONNX Runtime; its small model listens for the wake word. whisper.cpp and OpenAI
+  stay as choices under Settings → Voice → Heard by.
+- **A voice visualizer**: a glowing ring that moves with the sound pops out in the
+  bottom-right while MAGE listens or speaks, and expands to fill the window.
 - **Kokoro reads answers aloud**, made on this computer with nothing to install: 28
   American and British English voices, picked under Settings → Voice (picking one plays
   a sample). The model (92 MB) and an English pronunciation dictionary download once,
@@ -22,7 +29,7 @@ release's description, so write it before tagging.
   Runtime, turns text into its sounds with its own phonemizer, and plays the sound
   itself; espeak-ng, ffplay and Python aren't needed. It's the default speaker where it's
   built in (every release). See [the window](docs/window.md#voice).
-- **Voices ship alongside MAGE where it can't download them:** the air-gapped archives
+- **The voice models ship alongside MAGE where it can't download them:** the air-gapped archives
   and AppImages and the Nix package include them, and every release has
   `mage-voices-<version>.tar.gz` to unpack beside `mage` or into `~/.local`. MAGE looks
   there before downloading.

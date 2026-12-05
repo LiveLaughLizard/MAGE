@@ -47,7 +47,20 @@ impl MageView {
         self.stop_speaking();
         let stop = Arc::new(AtomicBool::new(false));
         self.voice.listening = Some(stop.clone());
-        self.show_toast("Listening… (ctrl-x v stops)", false, cx);
+        #[cfg(feature = "local-voice")]
+        let first_time = self.ws.config.voice.listener() == "moonshine"
+            && !crate::local_voice::moonshine::ready(crate::local_voice::moonshine::Size::Base);
+        #[cfg(not(feature = "local-voice"))]
+        let first_time = false;
+        self.show_toast(
+            if first_time {
+                "Listening… (ctrl-x v stops). The first time, MAGE downloads its listening model (about 65 MB) while you talk."
+            } else {
+                "Listening… (ctrl-x v stops)"
+            },
+            false,
+            cx,
+        );
         cx.notify();
         let (settings, config) = (self.ws.config.voice.clone(), self.ws.config.clone());
         let task = crate::runtime::spawn(async move {
@@ -199,13 +212,13 @@ impl MageView {
     pub(super) fn say(&mut self, text: String, cx: &mut Context<Self>) {
         self.stop_speaking();
         let (settings, config) = (self.ws.config.voice.clone(), self.ws.config.clone());
-        #[cfg(feature = "kokoro")]
+        #[cfg(feature = "local-voice")]
         if settings.speaker() == "kokoro" {
             let voice = settings
                 .voice
                 .clone()
-                .unwrap_or_else(|| crate::kokoro::DEFAULT_VOICE.into());
-            if !crate::kokoro::ready(&voice) {
+                .unwrap_or_else(|| crate::local_voice::DEFAULT_VOICE.into());
+            if !crate::local_voice::ready(&voice) {
                 self.show_toast(
                     "Downloading the Kokoro voice (about 100 MB, once)…",
                     false,

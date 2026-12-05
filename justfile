@@ -100,21 +100,21 @@ build:
 
 # Build without the Chinese model clouds (Qwen, Kimi, Z.ai, MiniMax, DeepSeek)
 build-no-china:
-    cargo build --release --no-default-features --features cloud,intl,yolo,languages,kanban,kokoro --target-dir target/no-china
+    cargo build --release --no-default-features --features cloud,intl,yolo,languages,kanban,local-voice --target-dir target/no-china
     @echo "Binary: target/no-china/release/mage"
 
 # Build for air-gapped networks: local and self-hosted servers only, no cloud code
 # US services only: no Chinese clouds, nothing based outside the USA.
 build-us:
-    cargo build --release --no-default-features --features cloud,yolo,languages,kanban,kokoro --target-dir target/us
+    cargo build --release --no-default-features --features cloud,yolo,languages,kanban,local-voice --target-dir target/us
 
 build-airgap:
-    cargo build --release --no-default-features --features yolo,languages,kanban,kokoro --target-dir target/airgap
+    cargo build --release --no-default-features --features yolo,languages,kanban,local-voice --target-dir target/airgap
     @echo "Binary: target/airgap/release/mage"
 
 # Build for companies that keep a human in the loop: no YOLO mode, sandbox always on
 build-strict:
-    cargo build --release --no-default-features --features cloud,china,intl,force-sandbox,languages,kanban,kokoro --target-dir target/strict
+    cargo build --release --no-default-features --features cloud,china,intl,force-sandbox,languages,kanban,local-voice --target-dir target/strict
     @echo "Binary: target/strict/release/mage"
 
 # Write THIRD-PARTY-NOTICES: every dependency's license (needs cargo-about)
@@ -140,20 +140,20 @@ archive flavor="default": notices
     install -Dm644 assets/logo.png "dist/$name/share/pixmaps/mage.png"
     # Air-gapped builds can't download Kokoro's voices later, so they come along.
     if [ "{{flavor}}" = airgap ]; then
-        just kokoro-files "dist/$name/share/mage/kokoro"
+        just voice-files "dist/$name/share/mage/voice"
     fi
     tar -C dist -czf "dist/$name.tar.gz" "$name"
     echo "dist/$name.tar.gz"
 
-# Fetch Kokoro's pinned files (src/kokoro/files.txt) into `dir`, checking each one's
+# Fetch Kokoro's pinned files (src/local_voice/files.txt) into `dir`, checking each one's
 # SHA-256, with their licence and notice. Files already there and right are kept.
-kokoro-files dir:
+voice-files dir:
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p "{{dir}}"
-    cache="target/kokoro-files"
+    cache="target/voice-files"
     mkdir -p "$cache"
-    grep -v '^#' src/kokoro/files.txt | while read -r name sha url; do
+    grep -v '^#' src/local_voice/files.txt | while read -r name sha url; do
         [ -n "$name" ] || continue
         if ! echo "$sha  $cache/$name" | sha256sum -c --status 2>/dev/null; then
             curl -fsSL --retry 5 --retry-all-errors -o "$cache/$name.part" "$url"
@@ -162,16 +162,16 @@ kokoro-files dir:
         fi
         cp "$cache/$name" "{{dir}}/$name"
     done
-    cp packaging/kokoro/LICENSE packaging/kokoro/NOTICE "{{dir}}/"
+    cp packaging/voice/LICENSE packaging/voice/LICENSE-moonshine packaging/voice/NOTICE "{{dir}}/"
 
 # The voices on their own, for unpacking beside mage or into ~/.local:
-# dist/mage-voices-<version>.tar.gz holding share/mage/kokoro.
+# dist/mage-voices-<version>.tar.gz holding share/mage/voice.
 voices-archive:
     #!/usr/bin/env bash
     set -euo pipefail
     stage="target/voices-archive"
     rm -rf "$stage"
-    just kokoro-files "$stage/share/mage/kokoro"
+    just voice-files "$stage/share/mage/voice"
     mkdir -p dist
     tar -C "$stage" -czf "dist/mage-voices-{{version}}.tar.gz" share
     echo "dist/mage-voices-{{version}}.tar.gz"
@@ -196,7 +196,7 @@ appimage flavor="default":
     rm -rf "$appdir"
     # Air-gapped builds can't download Kokoro's voices later, so they come along.
     if [ "{{flavor}}" = airgap ]; then
-        just kokoro-files "$appdir/usr/share/mage/kokoro"
+        just voice-files "$appdir/usr/share/mage/voice"
     fi
     # The window opens these at run time rather than linking them, so name them.
     extra=()

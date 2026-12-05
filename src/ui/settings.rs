@@ -347,11 +347,35 @@ impl MageView {
                 ]
             }
             Some("visualizer_scene") => self.visualizer_scene_choices(),
+            Some("voice_listener") => {
+                let current = self.ws.config.voice.listener().to_owned();
+                [
+                    (
+                        cfg!(feature = "local-voice"),
+                        "moonshine",
+                        "Moonshine: hears you on this computer",
+                    ),
+                    (
+                        true,
+                        "whisper",
+                        "whisper.cpp: the whisper-cli program and a model",
+                    ),
+                    (
+                        cfg!(feature = "cloud"),
+                        "openai",
+                        "OpenAI: its transcription, with your OpenAI key",
+                    ),
+                ]
+                .into_iter()
+                .filter(|(offered, _, _)| *offered)
+                .map(|(_, id, title)| choice(id, title, current == id))
+                .collect()
+            }
             Some("voice_speaker") => {
                 let current = self.ws.config.voice.speaker().to_owned();
                 let options = [
                     (
-                        cfg!(feature = "kokoro"),
+                        cfg!(feature = "local-voice"),
                         "kokoro",
                         "Kokoro: natural voices made on this computer",
                     ),
@@ -376,7 +400,7 @@ impl MageView {
                     .map(|(id, title)| choice(id, title, current == id))
                     .collect()
             }
-            #[cfg(feature = "kokoro")]
+            #[cfg(feature = "local-voice")]
             Some("kokoro_voice") => {
                 let current = self
                     .ws
@@ -384,8 +408,8 @@ impl MageView {
                     .voice
                     .voice
                     .clone()
-                    .unwrap_or_else(|| crate::kokoro::DEFAULT_VOICE.into());
-                crate::kokoro::VOICES
+                    .unwrap_or_else(|| crate::local_voice::DEFAULT_VOICE.into());
+                crate::local_voice::VOICES
                     .iter()
                     .map(|v| choice(v.name, &v.label(), current == v.name))
                     .collect()
@@ -505,21 +529,23 @@ impl MageView {
                 }
                 cx.notify();
             }
-            "voice_speaker" | "kokoro_voice" => {
-                let field = if key == "voice_speaker" {
-                    "speak"
-                } else {
-                    "voice"
+            "voice_speaker" | "kokoro_voice" | "voice_listener" => {
+                let field = match key {
+                    "voice_speaker" => "speak",
+                    "voice_listener" => "listen",
+                    _ => "voice",
                 };
                 match crate::config::set_user_value("voice", field, value.into()) {
                     Ok(_) => {
-                        if key == "voice_speaker" {
+                        if key == "voice_listener" {
+                            self.ws.config.voice.listen = Some(value.to_owned());
+                        } else if key == "voice_speaker" {
                             self.ws.config.voice.speak = Some(value.to_owned());
                         } else {
                             self.ws.config.voice.voice = Some(value.to_owned());
                             // Hear the voice just picked.
-                            #[cfg(feature = "kokoro")]
-                            self.say(crate::kokoro::sample(value), cx);
+                            #[cfg(feature = "local-voice")]
+                            self.say(crate::local_voice::sample(value), cx);
                         }
                     }
                     Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),

@@ -13,10 +13,21 @@
 
 pub mod audio;
 pub mod g2p;
+pub mod moonshine;
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+
+/// ONNX Runtime's environment, shared by Kokoro and Moonshine (one per process).
+fn environment() -> anyhow::Result<&'static ort::environment::Environment> {
+    static ENVIRONMENT: OnceLock<ort::environment::Environment> = OnceLock::new();
+    if let Some(env) = ENVIRONMENT.get() {
+        return Ok(env);
+    }
+    let env = ort::environment::init().with_name("mage-voice").build()?;
+    Ok(ENVIRONMENT.get_or_init(|| env))
+}
 
 /// The model's sample rate.
 pub const SAMPLE_RATE: u32 = 24_000;
@@ -134,14 +145,14 @@ pub fn voice(name: &str) -> anyhow::Result<&'static Voice> {
 
 /// Where downloads go (and where files can be put by hand): MAGE's data folder.
 pub fn folder() -> PathBuf {
-    crate::config::data_dir().join("kokoro")
+    crate::config::data_dir().join("voice")
 }
 
-/// Where Kokoro's files may ship with MAGE: `MAGE_KOKORO_DIR`, then `share/mage/kokoro`
+/// Where Kokoro's files may ship with MAGE: `MAGE_VOICE_DIR`, then `share/mage/voice`
 /// beside the program (a release archive) or one level up (an AppImage's `usr/`, the
 /// Nix package, a system install).
 fn shipped() -> Vec<PathBuf> {
-    let mut places: Vec<PathBuf> = std::env::var_os("MAGE_KOKORO_DIR")
+    let mut places: Vec<PathBuf> = std::env::var_os("MAGE_VOICE_DIR")
         .map(PathBuf::from)
         .into_iter()
         .collect();
@@ -150,9 +161,9 @@ fn shipped() -> Vec<PathBuf> {
         .and_then(|exe| exe.canonicalize().ok())
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
     {
-        places.push(dir.join("share/mage/kokoro"));
+        places.push(dir.join("share/mage/voice"));
         if let Some(up) = dir.parent() {
-            places.push(up.join("share/mage/kokoro"));
+            places.push(up.join("share/mage/voice"));
         }
     }
     places
@@ -379,8 +390,8 @@ async fn prepare(voice: &Voice, notify: &(dyn Fn(String) + Sync)) -> anyhow::Res
                 "{} is damaged; delete it to download it again",
                 model.display()
             );
-            let environment = ort::environment::init().with_name("mage-kokoro").build()?;
-            let session = ort::session::Session::builder(&environment)?.commit_from_file(&model)?;
+            let session =
+                ort::session::Session::builder(environment()?)?.commit_from_file(&model)?;
             *loaded = Some(Loaded {
                 session,
                 lexicons: [None, None],
@@ -521,6 +532,11 @@ mod tests {
                 let (sha, url) = pinned(&name).unwrap();
                 assert_eq!(sha.len(), 64, "{name}");
                 assert!(url.starts_with("https://") && url.ends_with(&name), "{url}");
+            }
+        }
+        for size in [moonshine::Size::Base, moonshine::Size::Tiny] {
+            for name in size.files() {
+                assert_eq!(pinned(&name).unwrap().0.len(), 64, "{name}");
             }
         }
         assert!(pinned("nothing.bin").is_err());

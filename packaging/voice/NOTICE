@@ -1,0 +1,25 @@
+MAGE's built-in voice: what these files are
+===========================================
+
+These files are data that MAGE reads to speak and to hear; MAGE itself is MIT
+licensed (see its LICENSE). They're used unchanged.
+
+- model_quantized.onnx and the voices (*.bin): Kokoro-82M v1.0 by hexgrad
+  (https://huggingface.co/hexgrad/Kokoro-82M), in the ONNX export by onnx-community
+  (https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX), revision
+  1939ad2a8e416c0acfeecc08a694d14ef25f2231. Apache License 2.0 (LICENSE).
+
+- us_gold.json, us_silver.json, gb_gold.json, gb_silver.json: the English
+  pronunciation dictionaries of misaki by hexgrad (https://github.com/hexgrad/misaki),
+  commit fba1236595f2d2bf21d414ba6e57d25256afada3. Apache License 2.0 (LICENSE).
+
+- moonshine_base_*.onnx, moonshine_tiny_*.onnx and moonshine_tokenizer.json: the
+  English Moonshine base and tiny models by Moonshine AI
+  (https://github.com/moonshine-ai/moonshine), in the ONNX exports by onnx-community
+  (https://huggingface.co/onnx-community/moonshine-base-ONNX revision
+  b1e9b6aae3c3c7298f10c3798393fdf38e8fbbad, and moonshine-tiny-ONNX revision
+  a6da1241cd305dcd64eab1edbd615f2bb9aabb95), renamed for MAGE. MIT License (LICENSE-moonshine).
+
+Each file's SHA-256 is in MAGE's source, src/local_voice/files.txt. To use these files,
+keep them in share/mage/voice beside the mage program, or in MAGE's data folder
+(~/.local/share/mage/voice on Linux).

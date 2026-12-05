@@ -25,6 +25,8 @@ mod video;
 mod view;
 mod visualizer;
 mod voice;
+#[cfg(feature = "local-voice")]
+mod voice_orb;
 mod welcome;
 
 use crate::workspace::{Selection, Workspace};

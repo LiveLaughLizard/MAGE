@@ -184,49 +184,61 @@ are never attached. MCP resources work the same way, as `@server:uri`.
 
 ## Voice
 
-Talk to MAGE instead of typing, and have it answer aloud:
+Talk to MAGE instead of typing, and have it answer aloud, with nothing to install: it
+hears you with **Moonshine** and speaks with **Kokoro**, both built in and running on
+this computer, so nothing you say or hear is sent anywhere.
 
 - **`ctrl-x v`** (or **talk** on the prompt line) listens until you pause and puts what
-  you said in the prompt, to check and send. Press it again to stop early.
+  you said in the prompt, to check and send. Press it again to stop early. The answer to
+  something you said is read aloud.
 - **`/voice on`** is the hands-free assistant: say the wake word ("hey MAGE"), pause
   for "Listening…", then ask. It sends what it heard, reads the answer aloud and waits
   for the wake word again. `/voice off` (or **voice on** on the prompt line) stops it.
 - **Speak replies** in Settings reads every answer aloud. Esc stops the speech.
+- **The voice visualizer**, a glowing ring that moves with the sound, pops out in the
+  bottom-right corner while MAGE listens (in the theme's main colour) or speaks (its
+  second colour). **⤢** fills the window with it, and **×** closes it until the voice is
+  next used.
 
-Answers are read aloud by **Kokoro**, built into MAGE: natural voices made on this
-computer, with no program to install and nothing sent anywhere. Pick a voice under
-Settings → Voice (picking one plays a sample, and **Play sample** plays it again). It has
-28 American and British English voices, listed best first with their makers' grade;
-`af_heart` is the default. The first time it speaks, MAGE downloads the model (92 MB),
-the voice and an English pronunciation dictionary (about 5 MB) into its data folder,
-from pinned versions checked against their checksums. To skip that, each release has
-`mage-voices-<version>.tar.gz` (79 MB, every voice): unpack it into `~/.local` or beside
-`mage`, and MAGE uses it. The air-gapped downloads and the Nix package come with the
-voices already, and builds without `cloud` never download.
+**Choosing voices.** Settings → Voice has **Heard by** (Moonshine, or whisper.cpp or
+OpenAI), **Spoken by** (Kokoro, or OpenAI, Piper, espeak-ng or macOS's `say`), and
+Kokoro's **Voice**: 28 American and British English voices, listed best first with their
+makers' grade (`af_heart` is the default). Picking one plays a sample; **Play sample**
+plays it again.
 
-Kokoro ([Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M), Apache-2.0) runs in
-ONNX Runtime inside MAGE, and the sound plays through your system's audio. MAGE turns
-text into its sounds itself, with the pronunciation dictionary from
+**The models.** The first time MAGE speaks or listens, it downloads what it needs into
+its data folder, from pinned versions checked against their checksums: Kokoro's model
+(92 MB), a voice and an English pronunciation dictionary (about 5 MB), and Moonshine
+(about 65 MB to hear you, 28 MB for the wake word). To skip that, each release has
+`mage-voices-<version>.tar.gz` with all of them: unpack it into `~/.local` or beside
+`mage`, and MAGE uses it. The air-gapped downloads and the Nix package include them, and
+builds without `cloud` never download.
+
+**How it works.** [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0)
+and [Moonshine](https://github.com/moonshine-ai/moonshine) (MIT) run in ONNX Runtime
+inside MAGE, and sound goes in and out through your system's audio. MAGE turns text into
+Kokoro's sounds itself, with the pronunciation dictionary from
 [misaki](https://github.com/hexgrad/misaki) (Apache-2.0): it reads numbers, years,
 percentages, file paths (`src/main.rs` as "src slash main dot rs"), initials (API) and
-`camelCase` names. Kokoro reads English only for now.
+`camelCase` names. It knows you've finished talking from the pause, and it learns the
+room's own noise as it listens. Both are English only for now. Code in an answer isn't
+read out.
 
-Instead of Kokoro, answers can be read by OpenAI's speech, [Piper](https://github.com/rhasspy/piper),
-espeak-ng or macOS's `say` (each its own program or key). The microphone goes through
-ffmpeg. Speech becomes text with OpenAI's transcription (your OpenAI key) or
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp) on this machine. The wake word
-only listens locally, with whisper.cpp, so nothing leaves the machine until it's heard.
-Code in an answer isn't read out.
+The alternatives each need their own program or key: [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+or OpenAI's transcription to hear you, and OpenAI's speech, [Piper](https://github.com/rhasspy/piper),
+espeak-ng or macOS's `say` to speak. MAGE records the microphone itself unless you name
+one for ffmpeg with `input`.
 
 ```toml
 [voice]                                   # your own config only
+listen = "moonshine"                      # or "whisper", "openai"
 speak = "kokoro"                          # or "piper", "openai", "espeak", "say", "off"
 voice = "af_heart"                        # a Kokoro voice (or a Piper model, OpenAI or espeak voice)
 speed = 1.0                               # Kokoro's speed, 0.5 to 2
-whisper_model = "~/models/ggml-base.en.bin"  # local speech to text (listen = "whisper")
-wake_model = "~/models/ggml-tiny.en.bin"  # small and quick, for the wake word
 # wake_word = "hey mage"; language = "en"
-# input = "pulse:default"                 # ffmpeg's format:device (Windows: "dshow:audio=Microphone")
+# whisper_model = "~/models/ggml-base.en.bin"  # for listen = "whisper"
+# wake_model = "~/models/ggml-tiny.en.bin"     # whisper.cpp for the wake word instead
+# input = "pulse:default"                 # record through ffmpeg (Windows: "dshow:audio=Microphone")
 ```
 
 ## Session titles

@@ -2005,6 +2005,11 @@ impl Render for MageView {
                     .child(text.clone()),
             );
         }
+        // The voice visualizer, over the rest while the voice is in use.
+        #[cfg(feature = "local-voice")]
+        {
+            root = root.child(self.voice_orb.clone());
+        }
         let _ = Agent::Build;
         // Resize edges last, so they sit above everything along the window's border.
         root.children(super::titlebar::resize_handles(window))

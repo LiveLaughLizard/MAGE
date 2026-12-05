@@ -14,8 +14,8 @@ Each archive holds the `mage` binary, `LICENSE`, `README.md` and `docs/`, `THIRD
 desktop entry and the icon. `SHA256SUMS` lists the checksums. Unpack it and put `mage`
 on your PATH. To get a launcher entry, copy `share/` into `~/.local/share/`.
 
-**Voices.** MAGE reads answers aloud with Kokoro, which downloads its voices (about
-100 MB) the first time it speaks. To have them from the start, or on a machine without
+**Voice.** MAGE hears you with Moonshine and reads answers aloud with Kokoro, which
+download their models (about 200 MB together) the first time they're used. To have them from the start, or on a machine without
 internet, unpack `mage-voices-<version>.tar.gz` from the release into `~/.local` (or
 beside `mage`). The air-gapped archives and AppImages, and the Nix package, include them.
 

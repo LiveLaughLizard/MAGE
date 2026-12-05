@@ -283,6 +283,9 @@ pub struct MageView {
     pub(super) stats: Option<super::stats::Stats>,
     /// The visualizer's scene, while it shows.
     pub(super) visualizer: Option<Entity<super::visualizer::Visualizer>>,
+    /// The voice visualizer, which shows itself while the voice is in use.
+    #[cfg(feature = "local-voice")]
+    pub(super) voice_orb: Entity<super::voice_orb::VoiceOrb>,
     /// Listening and speaking.
     pub(super) voice: super::voice::Voice,
     /// The kanban view (made the first time it's shown), and whether it's showing.
@@ -473,6 +476,8 @@ impl MageView {
             terminal: None,
             terminal_open: false,
             stats: None,
+            #[cfg(feature = "local-voice")]
+            voice_orb: cx.new(|_| super::voice_orb::VoiceOrb::new()),
             visualizer: (crate::vitals::SUPPORTED
                 && crate::state::State::load().visualizer.unwrap_or(false))
             .then(|| cx.new(|_| super::visualizer::Visualizer::new())),

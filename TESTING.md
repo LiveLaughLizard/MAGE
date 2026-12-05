@@ -200,12 +200,19 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## The window (needs a person clicking)
 
+- [ ] **Talking to MAGE with Moonshine, and the visualizer.** Checked 2026-12-05: Kokoro
+  speech fed to Moonshine comes back word for word (a unit test), and the visualizer
+  shows in a window, small and expanded (a demo level). Not yet tried with a real
+  microphone: ctrl-x v hears you and stops when you pause; /voice on wakes on "hey MAGE"
+  and ignores other talk; the room's noise doesn't keep it listening forever; the first
+  use downloads Moonshine; the ring moves with your voice and with Kokoro's; ⤢ and ×;
+  macOS and Windows microphones.
 - [ ] **Kokoro speech in the window.** Checked 2026-12-05: the real model speaks through
   MAGE's phonemizer (a unit test, with the files present) and five voices' samples
   rendered to WAV. Not yet heard through MAGE's own player: Settings → Voice → Spoken by
   Kokoro; picking a voice plays its sample; Play sample; Speak replies reads an answer,
   starting before the whole answer is made; esc stops it mid-sentence; the first use
-  shows the download notice and downloads the files (move ~/.local/share/mage/kokoro
+  shows the download notice and downloads the files (move ~/.local/share/mage/voice
   away to see it); on macOS and Windows too. Also: the air-gapped archive and AppImage, and
   the voices archive unpacked into ~/.local, speak without downloading.
 - [ ] **The profile in the Memory panel** (`/memory`). Unit and e2e tests cover saving,

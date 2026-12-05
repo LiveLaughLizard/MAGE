@@ -41,9 +41,9 @@ mod highlight;
 mod hooks;
 #[cfg(feature = "kanban")]
 mod kanban;
-#[cfg(feature = "kokoro")]
-mod kokoro;
 mod learn;
+#[cfg(feature = "local-voice")]
+mod local_voice;
 mod logging;
 mod lsp;
 mod mcp;

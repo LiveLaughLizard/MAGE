@@ -147,7 +147,7 @@ impl MageView {
                 self.run_command(key, "", window, cx);
             }
             "visualizer_new_scene" => self.new_visualizer_scene(None, cx),
-            #[cfg(feature = "kokoro")]
+            #[cfg(feature = "local-voice")]
             "voice_sample" => {
                 let voice = self
                     .ws
@@ -155,8 +155,8 @@ impl MageView {
                     .voice
                     .voice
                     .clone()
-                    .unwrap_or_else(|| crate::kokoro::DEFAULT_VOICE.into());
-                self.say(crate::kokoro::sample(&voice), cx);
+                    .unwrap_or_else(|| crate::local_voice::DEFAULT_VOICE.into());
+                self.say(crate::local_voice::sample(&voice), cx);
             }
             _ => {
                 self.close_settings_page(window, cx);
@@ -421,13 +421,20 @@ impl MageView {
             control: Control::Switch(state.speak_replies.unwrap_or(false)),
         });
         rows.push(Row {
+            key: "voice_listener",
+            section: "Voice",
+            title: "Heard by",
+            help: "What turns your speech into text (ctrl-x v, and the hands-free assistant). Moonshine is built in: it hears you on this computer, with nothing to install (its model, about 65 MB, downloads the first time). whisper.cpp and OpenAI are the alternatives.",
+            control: Control::List(choices("voice_listener")),
+        });
+        rows.push(Row {
             key: "voice_speaker",
             section: "Voice",
             title: "Spoken by",
             help: "What reads answers aloud. Kokoro is built in: natural voices made on this computer, with nothing to install (the model, about 100 MB, downloads the first time). The others need their own program or an OpenAI key.",
             control: Control::List(choices("voice_speaker")),
         });
-        #[cfg(feature = "kokoro")]
+        #[cfg(feature = "local-voice")]
         if self.ws.config.voice.speaker() == "kokoro" {
             rows.push(Row {
                 key: "kokoro_voice",

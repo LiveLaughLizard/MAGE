@@ -110,8 +110,8 @@ similar = "2"
 # AWS SigV4 for Bedrock.
 hmac = "0.12"
 sha2 = "0.10"
-# Kokoro speech (the `kokoro` feature): its model runs in ONNX Runtime, statically linked
-# (MIT), and the sound plays through the system's audio (ALSA, CoreAudio, WASAPI).
+# Built-in voice (the `local-voice` feature): its models run in ONNX Runtime, statically linked
+# (MIT), and sound goes in and out through the system's audio (ALSA, CoreAudio, WASAPI).
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "tls-rustls"] }
 cpal = { version = "0.18", optional = true }
 hex = "0.4"
@@ -147,7 +147,7 @@ lang-c = ["dep:tree-sitter-c"]
 lang-cpp = ["dep:tree-sitter-cpp"]
 lang-java = ["dep:tree-sitter-java"]
 languages = ["lang-rust", "lang-typescript", "lang-javascript", "lang-python", "lang-go", "lang-c", "lang-cpp", "lang-java"]
-default = ["cloud", "china", "intl", "yolo", "languages", "web-ui", "kanban", "kokoro"]
+default = ["cloud", "china", "intl", "yolo", "languages", "web-ui", "kanban", "local-voice"]
 # Hosted providers (Anthropic, OpenAI, Gemini, Bedrock, Vertex AI, Azure, OpenRouter, ...)
 # and the webfetch tool.
 # Its kanban reaches the internet too.
@@ -168,9 +168,9 @@ web-ui = ["dep:axum", "dep:axum-server"]
 # and as `mage run --permission-mode auto`. Leave it out for builds that must keep a
 # human approving risky actions.
 yolo = []
-# Kokoro: natural spoken replies made on this computer (the model and voices download
-# on first use, or come from files you put in place in air-gapped builds).
-kokoro = ["dep:ort", "dep:cpal"]
+# Voice on this computer: Kokoro reads answers aloud and Moonshine hears you (the models
+# ship alongside MAGE or download on first use; see src/local_voice).
+local-voice = ["dep:ort", "dep:cpal"]
 # Always run shell commands in the bubblewrap sandbox; it can't be turned off, and
 # without bwrap shell commands are refused.
 force-sandbox = []

@@ -20,22 +20,22 @@
         no-china = mage pkgs {
           flavor = "no-china";
           noDefaultFeatures = true;
-          features = [ "cloud" "intl" "yolo" "languages" "kanban" "kokoro" ];
+          features = [ "cloud" "intl" "yolo" "languages" "kanban" "local-voice" ];
         };
         us = mage pkgs {
           flavor = "us";
           noDefaultFeatures = true;
-          features = [ "cloud" "yolo" "languages" "kanban" "kokoro" ];
+          features = [ "cloud" "yolo" "languages" "kanban" "local-voice" ];
         };
         airgap = mage pkgs {
           flavor = "airgap";
           noDefaultFeatures = true;
-          features = [ "yolo" "languages" "kanban" "kokoro" ];
+          features = [ "yolo" "languages" "kanban" "local-voice" ];
         };
         strict = mage pkgs {
           flavor = "strict";
           noDefaultFeatures = true;
-          features = [ "cloud" "china" "intl" "force-sandbox" "languages" "kanban" "kokoro" ];
+          features = [ "cloud" "china" "intl" "force-sandbox" "languages" "kanban" "local-voice" ];
         };
       });
 

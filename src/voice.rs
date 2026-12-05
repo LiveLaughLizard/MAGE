@@ -51,11 +51,14 @@ fn expand(path: &str) -> PathBuf {
 }
 
 impl Settings {
-    /// How speech becomes text: "whisper" or "openai".
+    /// How speech becomes text: "moonshine" (built in), "whisper" or "openai".
     pub fn listener(&self) -> &str {
         match self.listen.as_deref() {
             Some(choice) if !choice.is_empty() => choice,
-            _ if self.whisper_model.is_some() || !cfg!(feature = "cloud") => "whisper",
+            _ if self.whisper_model.is_some() => "whisper",
+            // Built in, on this computer: the default wherever it's in the build.
+            _ if cfg!(feature = "local-voice") => "moonshine",
+            _ if !cfg!(feature = "cloud") => "whisper",
             _ => "openai",
         }
     }
@@ -65,7 +68,7 @@ impl Settings {
         match self.speak.as_deref() {
             Some(choice) if !choice.is_empty() => choice,
             // Built in and natural: the default wherever it's in the build.
-            _ if cfg!(feature = "kokoro") => "kokoro",
+            _ if cfg!(feature = "local-voice") => "kokoro",
             _ if cfg!(target_os = "macos") => "say",
             _ if cfg!(feature = "cloud") => "openai",
             _ => "espeak",
@@ -173,6 +176,26 @@ pub fn record(
     stop: Arc<AtomicBool>,
 ) -> anyhow::Result<Option<PathBuf>> {
     let path = scratch("said");
+    // MAGE records the microphone itself unless one is named for ffmpeg.
+    #[cfg(feature = "local-voice")]
+    if settings.input.as_deref().is_none_or(str::is_empty) {
+        use crate::local_voice::audio;
+        let said = audio::record(
+            16_000,
+            audio::Until::Pause {
+                wait: Duration::from_secs(8),
+            },
+            longest,
+            &stop,
+        )?;
+        return Ok(match said {
+            Some(samples) => {
+                std::fs::write(&path, audio::wav(&samples, 16_000))?;
+                Some(path)
+            }
+            None => None,
+        });
+    }
     let mut child = crate::procs::command("ffmpeg")
         .args([
             "-hide_banner",
@@ -243,6 +266,20 @@ pub fn record(
 /// A fixed clip, for listening for the wake word.
 fn clip(settings: &Settings, seconds: f64) -> anyhow::Result<PathBuf> {
     let path = scratch("wake");
+    #[cfg(feature = "local-voice")]
+    if settings.input.as_deref().is_none_or(str::is_empty) {
+        use crate::local_voice::audio;
+        let length = Duration::from_secs_f64(seconds);
+        let samples = audio::record(
+            16_000,
+            audio::Until::Time(length),
+            length + Duration::from_secs(1),
+            &AtomicBool::new(false),
+        )?
+        .unwrap_or_default();
+        std::fs::write(&path, audio::wav(&samples, 16_000))?;
+        return Ok(path);
+    }
     let status = crate::procs::command("ffmpeg")
         .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error"])
         .args(settings.input_args()?)
@@ -357,6 +394,31 @@ fn distance(a: &str, b: &str) -> usize {
 /// Listens in short clips until the wake word is heard (or `stop` is set). Only ever
 /// local: needs whisper.cpp and a model.
 pub fn wait_for_wake_word(settings: &Settings, stop: Arc<AtomicBool>) -> anyhow::Result<bool> {
+    // Built in: Moonshine's small model listens, and only when there's sound.
+    #[cfg(feature = "local-voice")]
+    if settings.listener() == "moonshine" && settings.wake_model.is_none() {
+        use crate::local_voice::{audio, moonshine};
+        crate::runtime::block_on(moonshine::prepare(moonshine::Size::Tiny, &|m| {
+            tracing::info!("{m}")
+        }))?;
+        let word = settings.wake_word();
+        while !stop.load(Ordering::Relaxed) {
+            let said = audio::record(
+                moonshine::SAMPLE_RATE,
+                audio::Until::Pause {
+                    wait: Duration::from_secs(30),
+                },
+                Duration::from_secs(4),
+                &stop,
+            )?;
+            let Some(samples) = said else { continue };
+            let heard = moonshine::transcribe(moonshine::Size::Tiny, &samples)?;
+            if has_wake_word(&heard, &word) {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
     let model = settings
         .wake_model
         .clone()
@@ -407,6 +469,18 @@ pub async fn transcribe(
     wav: &Path,
 ) -> anyhow::Result<String> {
     match settings.listener() {
+        #[cfg(feature = "local-voice")]
+        "moonshine" => {
+            use crate::local_voice::{audio, moonshine};
+            moonshine::prepare(moonshine::Size::Base, &|m| tracing::info!("{m}")).await?;
+            let bytes = tokio::fs::read(wav).await?;
+            tokio::task::spawn_blocking(move || {
+                let (samples, rate) = audio::read_wav(&bytes)?;
+                let samples = audio::resample(&samples, rate, moonshine::SAMPLE_RATE);
+                moonshine::transcribe(moonshine::Size::Base, &samples)
+            })
+            .await?
+        }
         "whisper" => {
             let model = settings.whisper_model.clone().ok_or_else(|| {
                 anyhow::anyhow!("[voice] listen = \"whisper\" needs whisper_model")
@@ -448,7 +522,12 @@ pub async fn transcribe(
         other => {
             let _ = config;
             anyhow::bail!(
-                "[voice] listen = {other:?}: use whisper{}",
+                "[voice] listen = {other:?}: use {}whisper{}",
+                if cfg!(feature = "local-voice") {
+                    "moonshine, "
+                } else {
+                    ""
+                },
                 if cfg!(feature = "cloud") {
                     " or openai"
                 } else {
@@ -513,8 +592,8 @@ pub struct Speaking {
     child: Option<Child>,
     file: Option<PathBuf>,
     /// Kokoro's speech, played by MAGE itself.
-    #[cfg(feature = "kokoro")]
-    queue: Option<crate::kokoro::audio::Queue>,
+    #[cfg(feature = "local-voice")]
+    queue: Option<crate::local_voice::audio::Queue>,
 }
 
 impl Speaking {
@@ -522,7 +601,7 @@ impl Speaking {
         Speaking {
             child: Some(child),
             file,
-            #[cfg(feature = "kokoro")]
+            #[cfg(feature = "local-voice")]
             queue: None,
         }
     }
@@ -533,7 +612,7 @@ impl Speaking {
             let _ = child.wait();
         }
         self.child = None;
-        #[cfg(feature = "kokoro")]
+        #[cfg(feature = "local-voice")]
         if let Some(queue) = &self.queue {
             queue.stop();
         }
@@ -541,7 +620,7 @@ impl Speaking {
 
     /// Whether it's still talking.
     pub fn busy(&mut self) -> bool {
-        #[cfg(feature = "kokoro")]
+        #[cfg(feature = "local-voice")]
         if let Some(queue) = &self.queue {
             return queue.busy();
         }
@@ -584,12 +663,13 @@ pub async fn speak(
     let voice = settings.voice.clone().filter(|v| !v.is_empty());
     match settings.speaker() {
         "off" => Ok(None),
-        #[cfg(feature = "kokoro")]
+        #[cfg(feature = "local-voice")]
         "kokoro" => {
-            let voice = voice.unwrap_or_else(|| crate::kokoro::DEFAULT_VOICE.into());
+            let voice = voice.unwrap_or_else(|| crate::local_voice::DEFAULT_VOICE.into());
             let notify = |message: String| tracing::info!("{message}");
             let queue =
-                crate::kokoro::speak(text, &voice, settings.speed.unwrap_or(1.0), &notify).await?;
+                crate::local_voice::speak(text, &voice, settings.speed.unwrap_or(1.0), &notify)
+                    .await?;
             Ok(Some(Speaking {
                 child: None,
                 file: None,
@@ -679,7 +759,7 @@ pub async fn speak(
             let _ = config;
             anyhow::bail!(
                 "[voice] speak = {other:?}: use {}piper, espeak, say{} or off",
-                if cfg!(feature = "kokoro") {
+                if cfg!(feature = "local-voice") {
                     "kokoro, "
                 } else {
                     ""
@@ -806,7 +886,9 @@ mod tests {
         assert_eq!(local.listener(), "whisper");
         assert_eq!(
             Settings::default().listener(),
-            if cfg!(feature = "cloud") {
+            if cfg!(feature = "local-voice") {
+                "moonshine"
+            } else if cfg!(feature = "cloud") {
                 "openai"
             } else {
                 "whisper"
