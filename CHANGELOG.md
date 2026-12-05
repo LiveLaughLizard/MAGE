@@ -31,6 +31,14 @@ release's description, so write it before tagging.
   and approval card answer. Each session resumes its Claude Code session, so only your
   new message is sent. See [Providers](docs/providers.md).
 
+### The visualizer on a busy graphics card
+
+- **It no longer makes the window stutter when the graphics card is busy.** With the
+  card MAGE draws on flat out on other work (training, a benchmark, a game), each frame
+  of the scene waited its turn there and typing lagged behind it. The scene now times
+  its own frames and keeps them far enough apart to take no more than a twentieth of
+  the window's time, slowing to as little as a frame every five seconds.
+
 ### Windows
 
 - **No more console window beside MAGE.** It's a windowed program now, and the commands,

@@ -363,6 +363,12 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   once there are more than four scenes (it becomes a list) were not tried in the
   window. Check each, and that deleting the scene in use falls back to the tower with
   a note saying so on the next `/reload`.
+- [ ] **The visualizer while the graphics card is busy**: with every card at 95% from
+  other work, the window stuttered and typing lagged (each frame waits its turn on the
+  card). The scene now times its frames and spaces them out; the arithmetic has unit
+  tests, but the load had ended before it could be tried again. Check: saturate the
+  card mage draws on, turn the visualizer on, and type in the prompt; with
+  `MAGE_LOG=debug` the log shows each probe's "visualizer frame probe" figures.
 - [ ] **What the visualizer costs on other machines**: measured on one machine only
   (see Checked). Check on a laptop with integrated graphics and on a machine without
   a graphics card (software rendering): compare mage's processor use over a minute

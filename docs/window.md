@@ -302,7 +302,11 @@ screen's full rate: **Motion** in Settings → Visualizer is calm (four to eight
 second, the default), smooth (ten to twenty) or still (once a second), and it's at
 most twice a second while the window isn't the one in front. Each move redraws the
 window, which costs next to nothing on most computers and more where drawing a window
-is slow. Linux only for now.
+is slow. So the scene times its own frames, and keeps them far enough apart that they
+take no more than a twentieth of the window's time: when the graphics card MAGE draws
+on is busy with other work (training, a benchmark, a game), the scene slows down, to
+as little as a frame every five seconds, rather than making typing sluggish. Linux
+only for now.
 
 ## Usage analytics
 
