@@ -223,6 +223,14 @@ pub enum Until {
 
 /// Records from the default microphone, as `rate` Hz mono. `None` when it ended
 /// with nobody speaking (`Until::Pause`) or was stopped.
+/// Why recording couldn't start, said so a person can fix it: usually no microphone is
+/// plugged in, or the system has its input turned off.
+fn no_microphone(error: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!(
+        "MAGE couldn't open a microphone ({error}). Check that one is plugged in and turned on in your system's sound settings."
+    )
+}
+
 pub fn record(
     rate: u32,
     until: Until,
@@ -232,8 +240,8 @@ pub fn record(
     let host = cpal::default_host();
     let device = host
         .default_input_device()
-        .ok_or_else(|| anyhow::anyhow!("there's no microphone"))?;
-    let supported = device.default_input_config()?;
+        .ok_or_else(|| no_microphone("there isn't one"))?;
+    let supported = device.default_input_config().map_err(no_microphone)?;
     let format = supported.sample_format();
     let config = supported.config();
     let channels = config.channels as usize;
@@ -243,21 +251,23 @@ pub fn record(
     macro_rules! stream {
         ($t:ty) => {{
             let heard = heard.clone();
-            device.build_input_stream::<$t, _, _>(
-                config,
-                move |data: &[$t], _| {
-                    let mono = data.chunks(channels).map(|frame| {
-                        frame
-                            .iter()
-                            .map(|s| cpal::Sample::to_sample::<f32>(*s))
-                            .sum::<f32>()
-                            / channels as f32
-                    });
-                    heard.lock().unwrap_or_else(|e| e.into_inner()).extend(mono);
-                },
-                error,
-                None,
-            )?
+            device
+                .build_input_stream::<$t, _, _>(
+                    config,
+                    move |data: &[$t], _| {
+                        let mono = data.chunks(channels).map(|frame| {
+                            frame
+                                .iter()
+                                .map(|s| cpal::Sample::to_sample::<f32>(*s))
+                                .sum::<f32>()
+                                / channels as f32
+                        });
+                        heard.lock().unwrap_or_else(|e| e.into_inner()).extend(mono);
+                    },
+                    error,
+                    None,
+                )
+                .map_err(no_microphone)?
         }};
     }
     let stream = match format {
@@ -267,7 +277,7 @@ pub fn record(
         cpal::SampleFormat::I32 => stream!(i32),
         other => anyhow::bail!("the microphone gives {other:?} samples, which MAGE can't read"),
     };
-    stream.play()?;
+    stream.play().map_err(no_microphone)?;
     let started = std::time::Instant::now();
     let block = (device_rate as usize / 1000 * 30).max(1);
     let mut read = 0;
