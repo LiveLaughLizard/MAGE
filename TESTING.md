@@ -410,6 +410,12 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- 2026-12-05: **The icon on a GTK desktop** (Cinnamon on X11): with `mage.png` in
+  `~/.local/share/icons/hicolor` but the folder's time older than the session, the
+  taskbar showed a blank for MAGE's window; touching the folder made the running panel
+  show the icon within seconds, with no restart. That the build does the touching
+  itself is covered by `desktop::tests::a_new_icon_touches_the_theme_folder_so_desktops_notice`;
+  it was not tried from a fresh login with no icon installed, nor on GNOME, MATE or Xfce.
 - 2026-12-04: **The visualizer** in a real window (Linux, X11, eight NVIDIA cards, NVMe
   and SATA drives): ctrl-x g shows and hides it; the memory, clock and GPU readings
   match `free`, the kernel's files and `nvidia-smi`; the aurora grew with a card at

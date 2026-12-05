@@ -5,6 +5,14 @@ release's description, so write it before tagging.
 
 ## Unreleased
 
+### The icon in the taskbar and menu
+
+- **MAGE's icon shows up without logging out first.** On desktops built on GTK
+  (Cinnamon, GNOME, MATE, Xfce) the taskbar and the menu showed a blank for MAGE until
+  the next login: the icon was installed, but the desktop only looks at an icon theme
+  again when the time on the theme's folder changes. MAGE now sets it when it installs
+  the icon, and once for an icon an earlier version installed.
+
 ### Use your ChatGPT plan
 
 - **Continue with ChatGPT** in Settings → Providers (or `mage providers login chatgpt`)
