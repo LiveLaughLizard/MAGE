@@ -2,6 +2,36 @@
 //! everything it started (process groups on Unix, `taskkill /T` on Windows), and the
 //! shell that runs commands (bash, or PowerShell on Windows without Git Bash).
 
+/// Windows: start a console program without a console window. The window is a GUI
+/// program with no console of its own, so without this every git, bash or PowerShell
+/// it starts would open a console window of its own.
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// A command for `program` that, on Windows, opens no console window. Every process
+/// mage starts goes through here or [`tokio_command`] (clippy.toml enforces it).
+#[allow(clippy::disallowed_methods)]
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// [`command`] for tokio.
+#[allow(clippy::disallowed_methods)]
+pub fn tokio_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = tokio::process::Command::new(program);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
 /// Puts the command in its own process group, so stopping it stops its children.
 pub fn own_group(command: &mut tokio::process::Command) {
     #[cfg(unix)]
@@ -10,8 +40,9 @@ pub fn own_group(command: &mut tokio::process::Command) {
     }
     #[cfg(windows)]
     {
+        // `creation_flags` replaces the flags, so this keeps CREATE_NO_WINDOW too.
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
 }
 

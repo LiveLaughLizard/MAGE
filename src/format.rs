@@ -256,7 +256,7 @@ async fn run(
         Some(s) if s.forced => return None,
         _ => crate::procs::shell_argv(command),
     };
-    let mut child = tokio::process::Command::new(&argv[0])
+    let mut child = crate::procs::tokio_command(&argv[0])
         .args(&argv[1..])
         .current_dir(cwd)
         .stdin(std::process::Stdio::piped())

@@ -465,14 +465,14 @@ fn fetch_archive(
     let unpacked = work.join("unpacked");
     std::fs::create_dir_all(&unpacked)?;
     let ok = if crate::policy::which("unzip").is_some() {
-        std::process::Command::new("unzip")
+        crate::procs::command("unzip")
             .args(["-q", "-o"])
             .arg(&archive)
             .arg("-d")
             .arg(&unpacked)
             .status()?
     } else {
-        std::process::Command::new("tar")
+        crate::procs::command("tar")
             .arg("-xf")
             .arg(&archive)
             .arg("-C")
@@ -513,7 +513,7 @@ fn fetch_npm(
         }
         _ => package.to_owned(),
     };
-    let mut command = std::process::Command::new("npm");
+    let mut command = crate::procs::command("npm");
     command
         .args(["pack", "--ignore-scripts", "--silent", "--pack-destination"])
         .arg(work)
@@ -537,7 +537,7 @@ fn fetch_npm(
     let tarball = work.join(tarball);
     let unpacked = work.join("unpacked");
     std::fs::create_dir_all(&unpacked)?;
-    let ok = std::process::Command::new("tar")
+    let ok = crate::procs::command("tar")
         .arg("-xzf")
         .arg(&tarball)
         .arg("-C")
@@ -577,7 +577,7 @@ fn fetch_command(
         .unwrap_or(60)
         .clamp(1, 600);
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-    let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "sh" })
+    let mut child = crate::procs::command(if cfg!(windows) { "cmd" } else { "sh" })
         .args(if cfg!(windows) {
             ["/C", command.as_str()]
         } else {

@@ -159,7 +159,7 @@ fn run_snippet(command: &str, sandbox: Option<&crate::policy::Sandbox>, cwd: &Pa
         },
         None => crate::procs::shell_argv(command),
     };
-    let output = std::process::Command::new(&argv[0])
+    let output = crate::procs::command(&argv[0])
         .args(&argv[1..])
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())

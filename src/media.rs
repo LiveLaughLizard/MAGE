@@ -785,7 +785,7 @@ fn save_video(bytes: &[u8], out_dir: &Path, by: &str) -> anyhow::Result<(PathBuf
 
 /// The first frame of a video as PNG bytes (needs ffmpeg).
 pub fn first_frame(path: &Path) -> Option<Vec<u8>> {
-    let output = std::process::Command::new("ffmpeg")
+    let output = crate::procs::command("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
         .args(["-frames:v", "1", "-f", "image2", "-c:v", "png", "-"])

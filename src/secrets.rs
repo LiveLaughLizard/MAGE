@@ -12,7 +12,7 @@
 //! unlocked) and kept for the rest of the process.
 
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 
 static CACHE: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
@@ -118,7 +118,7 @@ fn fetch(reference: &str) -> anyhow::Result<String> {
 /// Runs the password manager's command; its output, or why it failed. It may ask for
 /// the vault to be unlocked, on the terminal or in its own window.
 fn run(program: &str, args: &[String]) -> anyhow::Result<String> {
-    let output = Command::new(program)
+    let output = crate::procs::command(program)
         .args(args)
         .stdin(Stdio::inherit())
         .stderr(Stdio::piped())

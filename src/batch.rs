@@ -156,7 +156,7 @@ fn run_one(job: &Job, options: &Options) -> anyhow::Result<Value> {
         .as_ref()
         .map_or(options.project.as_path(), |w| w.dir());
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mage"));
-    let mut child = std::process::Command::new(exe)
+    let mut child = crate::procs::command(exe)
         .arg("-C")
         .arg(dir)
         .args([
@@ -222,7 +222,7 @@ fn run_one(job: &Job, options: &Options) -> anyhow::Result<Value> {
     if let Some(id) = done["session"].as_str() {
         // A separate `mage export` reads the session as the run left it.
         let file = options.out.join(format!("{}.json", job.id));
-        let exported = std::process::Command::new(
+        let exported = crate::procs::command(
             std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mage")),
         )
         .arg("-C")

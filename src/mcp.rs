@@ -845,7 +845,7 @@ async fn start_stdio(
     command: &str,
     config: &McpServerConfig,
 ) -> anyhow::Result<Client> {
-    let mut cmd = tokio::process::Command::new(command);
+    let mut cmd = crate::procs::tokio_command(command);
     cmd.args(&config.args).envs(&config.env);
     if let Some(dir) = &config.cwd {
         cmd.current_dir(config::expand_home(dir));

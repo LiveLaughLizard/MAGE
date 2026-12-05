@@ -140,7 +140,7 @@ fn run_locked_down(
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let error = std::process::Command::new(&program[0])
+        let error = crate::procs::command(&program[0])
             .args(&program[1..])
             .exec();
         fail(&format!("couldn't run {}: {error}", program[0]));
@@ -345,7 +345,7 @@ mod seatbelt_tests {
             .join(format!(".mage-sb-test-{}", std::process::id()));
         let run = |command: &str| {
             let argv = seatbelt_command(command, std::slice::from_ref(&root), &[], false);
-            std::process::Command::new(&argv[0])
+            crate::procs::command(&argv[0])
                 .args(&argv[1..])
                 .status()
                 .unwrap()

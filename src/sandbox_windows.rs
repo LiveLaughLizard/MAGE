@@ -605,7 +605,7 @@ fn labelled_low(sddl: &str) -> bool {
 /// Runs icacls (in System32, whatever PATH says).
 fn icacls(args: &[&OsStr]) -> io::Result<()> {
     let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let output = std::process::Command::new(PathBuf::from(system).join("System32\\icacls.exe"))
+    let output = crate::procs::command(PathBuf::from(system).join("System32\\icacls.exe"))
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()?;
@@ -788,7 +788,7 @@ fn launch(token: &Handle, temp: Option<&Path>, program: &[String]) -> io::Result
             null(),
             null(),
             1,
-            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | crate::procs::CREATE_NO_WINDOW,
             environment.as_ptr().cast(),
             null(),
             &startup,
@@ -849,7 +849,7 @@ fn probe(dir: &Path) -> io::Result<bool> {
     let Some(argv) = super::command(&command, std::slice::from_ref(&inside), &[], true) else {
         return Ok(false);
     };
-    let mut child = std::process::Command::new(&argv[0])
+    let mut child = crate::procs::command(&argv[0])
         .args(&argv[1..])
         .current_dir(&inside)
         .stdin(std::process::Stdio::null())

@@ -1773,7 +1773,7 @@ impl Drop for Worktree {
 }
 
 fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let output = std::process::Command::new("git")
+    let output = crate::procs::command("git")
         .arg("-C")
         .arg(dir)
         .args([

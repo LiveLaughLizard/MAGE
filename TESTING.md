@@ -350,6 +350,9 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   archive on a real Mac.
 - [ ] **Windows**: CI builds only. Git Bash and PowerShell, `taskkill` process cleanup,
   the window, and the release zip.
+- [ ] **Windows without a console window** (unreleased): opening `mage.exe` shows only
+  MAGE's window, and running commands, git, the terminal pane, voice and video flash no
+  console windows. From a terminal, `mage --version` and `mage run "hi"` still print.
 - [ ] **Self-update with a real signed release**: needs the release signing secret set
   in GitHub Actions.
 

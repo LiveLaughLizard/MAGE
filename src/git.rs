@@ -68,7 +68,7 @@ pub async fn run_in(
     };
     let output = tokio::time::timeout(
         Duration::from_secs(30),
-        tokio::process::Command::new(&argv[0])
+        crate::procs::tokio_command(&argv[0])
             .args(&argv[1..])
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")

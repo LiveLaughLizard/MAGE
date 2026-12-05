@@ -8,6 +8,8 @@
 //! Anthropic Messages API (`/v1/messages`). The first reply in a turn thinks, then
 //! calls `bash` with the user's text when it starts with `run:`, or `list` otherwise;
 //! once a tool result arrives it answers with a summary of it.
+// Test tooling starts processes directly; only mage itself must avoid console windows.
+#![allow(clippy::disallowed_methods)]
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

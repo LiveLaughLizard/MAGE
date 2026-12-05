@@ -5,6 +5,8 @@
 //! Prompts script the mock: `steps: [["tool", {args}], ...]` makes one tool call per
 //! model request, then an answer quoting the last result. A step that is itself a list
 //! of calls makes them together.
+// Tests start processes directly; only mage itself must avoid console windows.
+#![allow(clippy::disallowed_methods)]
 #![cfg(all(unix, feature = "yolo"))]
 
 #[allow(dead_code)]

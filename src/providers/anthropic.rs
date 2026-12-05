@@ -88,7 +88,7 @@ async fn aws_profile_credentials(profile: &str) -> anyhow::Result<AwsKeys> {
     {
         return Ok(keys.clone());
     }
-    let keys = match tokio::process::Command::new("aws")
+    let keys = match crate::procs::tokio_command("aws")
         .args(["configure", "export-credentials", "--profile", profile, "--format", "process"])
         .output()
         .await
@@ -844,7 +844,7 @@ pub async fn google_access_token() -> anyhow::Result<String> {
     {
         return Ok(token);
     }
-    let output = tokio::process::Command::new("gcloud")
+    let output = crate::procs::tokio_command("gcloud")
         .args(["auth", "print-access-token"])
         .output()
         .await

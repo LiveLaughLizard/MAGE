@@ -1,0 +1,6 @@
+# Processes are started through crate::procs, which keeps them from opening a console
+# window on Windows.
+disallowed-methods = [
+    { path = "std::process::Command::new", reason = "use crate::procs::command, which opens no console window on Windows" },
+    { path = "tokio::process::Command::new", reason = "use crate::procs::tokio_command, which opens no console window on Windows" },
+]

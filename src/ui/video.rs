@@ -10,7 +10,7 @@ use gpui::{
 };
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 
 /// The box a video is drawn in.
@@ -80,7 +80,7 @@ impl VideoPlayer {
             return;
         }
         let Some((w, h)) = self.size else { return };
-        let video = Command::new("ffmpeg")
+        let video = crate::procs::command("ffmpeg")
             .args(["-v", "error", "-re", "-i"])
             .arg(&self.path)
             .args([
@@ -105,7 +105,7 @@ impl VideoPlayer {
             }
         };
         // Sound, if ffplay is there; the video plays without it otherwise.
-        let audio = Command::new("ffplay")
+        let audio = crate::procs::command("ffplay")
             .args(["-v", "error", "-nodisp", "-autoexit", "-vn"])
             .arg(&self.path)
             .stdin(Stdio::null())
@@ -158,7 +158,7 @@ impl VideoPlayer {
 
 /// The video's width and height, from ffprobe.
 fn probe(path: &std::path::Path) -> Result<(u32, u32), String> {
-    let output = Command::new("ffprobe")
+    let output = crate::procs::command("ffprobe")
         .args([
             "-v",
             "error",
@@ -195,7 +195,7 @@ fn fit(w: u32, h: u32) -> (u32, u32) {
 
 /// The first frame, decoded at `w`×`h`.
 fn decode_one(path: &std::path::Path, w: u32, h: u32) -> Result<Arc<RenderImage>, String> {
-    let output = Command::new("ffmpeg")
+    let output = crate::procs::command("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
         .args([

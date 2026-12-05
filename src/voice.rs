@@ -20,7 +20,7 @@
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -167,7 +167,7 @@ pub fn record(
     stop: Arc<AtomicBool>,
 ) -> anyhow::Result<Option<PathBuf>> {
     let path = scratch("said");
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::procs::command("ffmpeg")
         .args([
             "-hide_banner",
             "-nostdin",
@@ -237,7 +237,7 @@ pub fn record(
 /// A fixed clip, for listening for the wake word.
 fn clip(settings: &Settings, seconds: f64) -> anyhow::Result<PathBuf> {
     let path = scratch("wake");
-    let status = Command::new("ffmpeg")
+    let status = crate::procs::command("ffmpeg")
         .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error"])
         .args(settings.input_args()?)
         .args(["-ac", "1", "-ar", "16000", "-t"])
@@ -263,7 +263,7 @@ fn whisper(model: &str, wav: &Path, language: Option<&str>) -> anyhow::Result<St
         "the whisper model {} isn't there",
         model.display()
     );
-    let mut command = Command::new("whisper-cli");
+    let mut command = crate::procs::command("whisper-cli");
     command
         .arg("-m")
         .arg(&model)
@@ -533,7 +533,7 @@ impl Drop for Speaking {
 }
 
 fn play(file: PathBuf) -> anyhow::Result<Speaking> {
-    let child = Command::new("ffplay")
+    let child = crate::procs::command("ffplay")
         .args(["-nodisp", "-autoexit", "-loglevel", "quiet"])
         .arg(&file)
         .stdin(Stdio::null())
@@ -562,7 +562,7 @@ pub async fn speak(
     match settings.speaker() {
         "off" => Ok(None),
         "say" => {
-            let mut command = Command::new("say");
+            let mut command = crate::procs::command("say");
             if let Some(voice) = &voice {
                 command.args(["-v", voice]);
             }
@@ -573,7 +573,7 @@ pub async fn speak(
             }))
         }
         "espeak" => {
-            let mut command = Command::new("espeak-ng");
+            let mut command = crate::procs::command("espeak-ng");
             if let Some(voice) = &voice {
                 command.args(["-v", voice]);
             }
@@ -598,7 +598,7 @@ pub async fn speak(
             let file = scratch("say");
             let (text, out) = (text.to_owned(), file.clone());
             tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-                let mut child = Command::new("piper")
+                let mut child = crate::procs::command("piper")
                     .arg("--model")
                     .arg(expand(&model))
                     .arg("--output_file")

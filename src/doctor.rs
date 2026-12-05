@@ -131,7 +131,7 @@ pub fn run(workspace: &mut Workspace, selection: &Selection) -> i32 {
     } else {
         let root = crate::context::project_root(&workspace.cwd);
         let works = crate::policy::sandboxed("true", &sandbox, &root).is_some_and(|argv| {
-            std::process::Command::new(&argv[0])
+            crate::procs::command(&argv[0])
                 .args(&argv[1..])
                 .current_dir(&root)
                 .status()
@@ -248,7 +248,7 @@ fn tempfile_in(dir: &std::path::Path) -> std::io::Result<()> {
 
 /// The monospace font the window will use, via fontconfig.
 fn font() -> Option<String> {
-    let output = std::process::Command::new("fc-list")
+    let output = crate::procs::command("fc-list")
         .args([":spacing=mono", "family"])
         .output()
         .ok()?;

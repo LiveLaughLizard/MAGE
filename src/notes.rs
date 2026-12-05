@@ -766,7 +766,7 @@ mod tests {
             "printf %s {}",
             command.trim_start_matches("python3 -I -c ")
         ));
-        let out = std::process::Command::new(&argv[0])
+        let out = crate::procs::command(&argv[0])
             .args(&argv[1..])
             .output()
             .unwrap();

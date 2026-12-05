@@ -299,7 +299,7 @@ async fn install(http: &reqwest::Client, release: &Release) -> anyhow::Result<St
             std::fs::create_dir_all(&dir)?;
             let archive = dir.join(&name);
             std::fs::write(&archive, &bytes)?;
-            let status = std::process::Command::new("tar")
+            let status = crate::procs::command("tar")
                 .args(["-xzf"])
                 .arg(&archive)
                 .arg("-C")

@@ -612,7 +612,7 @@ impl ProvidersDialog {
         let install = sign_in.install_url;
         let program = args[0].clone();
         let task = crate::runtime::spawn(async move {
-            tokio::process::Command::new(&args[0])
+            crate::procs::tokio_command(&args[0])
                 .args(&args[1..])
                 .stdin(std::process::Stdio::null())
                 .output()

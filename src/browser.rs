@@ -176,7 +176,7 @@ async fn connect(settings: &Settings) -> anyhow::Result<Cdp> {
             })?;
             let profile = crate::config::data_dir().join("browser-profile");
             std::fs::create_dir_all(&profile)?;
-            let mut child = tokio::process::Command::new(&binary)
+            let mut child = crate::procs::tokio_command(&binary)
                 .args([
                     "--headless=new",
                     "--remote-debugging-port=0",

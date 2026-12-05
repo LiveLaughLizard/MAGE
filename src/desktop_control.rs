@@ -21,7 +21,7 @@
 use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -79,7 +79,7 @@ fn backend(settings: &Settings) -> String {
 
 /// Runs `program` with `args`; its output, or what went wrong.
 fn run(program: &str, args: &[String]) -> anyhow::Result<Vec<u8>> {
-    let output = Command::new(program)
+    let output = crate::procs::command(program)
         .args(args)
         .stdin(Stdio::null())
         .output()

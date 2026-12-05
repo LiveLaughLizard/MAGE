@@ -592,7 +592,7 @@ async fn run_command(
         }
         None => crate::procs::shell_argv(command),
     };
-    let mut child = tokio::process::Command::new(&argv[0])
+    let mut child = crate::procs::tokio_command(&argv[0])
         .args(&argv[1..])
         .current_dir(cwd)
         .env("MAGE_PROJECT_DIR", cwd)

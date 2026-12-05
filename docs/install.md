@@ -27,6 +27,10 @@ there's also `…-app.zip`, a `MAGE.app` with the icon for the Dock and Applicat
 shell commands run under `sandbox-exec`. On Windows they run in Git Bash when it's
 installed, else PowerShell. Windows has no working sandbox yet: commands outside the safe
 list ask first unless your rules allow them (see [Permissions and the sandbox](permissions.md)).
+On Windows `mage.exe` is a windowed program, so it opens no console window. Commands
+such as `mage run` still print to the terminal you start them from, but cmd and
+PowerShell don't wait for them to finish: use `start /wait mage run ...` in cmd, or pipe
+the output (`mage run ... | Out-Default`) in PowerShell.
 
 The binary needs the usual desktop libraries: Wayland or X11 (`libxkbcommon`), Vulkan
 (`libvulkan1`), fontconfig and freetype.

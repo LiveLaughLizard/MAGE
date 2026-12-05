@@ -5,6 +5,9 @@
 // A refused tool call is returned as `Err(ToolOutput)`; it carries images now and
 // is bigger than clippy likes, but it is made once per call, so the size is no cost.
 #![allow(clippy::result_large_err)]
+// On Windows mage is a windowed program, so opening it doesn't also open a console
+// window. Run from a terminal, it attaches to that terminal (see `attach_console`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod agent;
 mod background;
@@ -776,7 +779,26 @@ fn set_sigpipe(default: bool) {
     }
 }
 
+/// Windows: a windowed program starts with no console, so `mage --version` or `mage run`
+/// typed in a terminal would print nothing. When output isn't already going to a pipe
+/// or file, use the console of the terminal that started mage, if there is one.
+#[cfg(windows)]
+fn attach_console() {
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+    };
+    // SAFETY: plain Win32 calls with constant arguments.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out.is_null() || out == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    attach_console();
     // The sandbox helper (mage runs itself to lock a command down) skips everything else.
     let raw: Vec<String> = std::env::args().collect();
     if raw.get(1).map(String::as_str) == Some(sandbox::HELPER) {
@@ -1026,7 +1048,7 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
                     let hub = workspace.mcp.clone();
                     runtime::block_on(hub.sign_in(name, |url| {
                         println!("Open this link to sign in to {name}:\n\n  {url}\n");
-                        let _ = std::process::Command::new("xdg-open")
+                        let _ = crate::procs::command("xdg-open")
                             .arg(&url)
                             .stdout(std::process::Stdio::null())
                             .stderr(std::process::Stdio::null())

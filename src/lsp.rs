@@ -143,7 +143,7 @@ impl Client {
             std::fs::File::create(crate::config::data_dir().join(format!("lsp-{}.log", spec.name)))
                 .map(std::process::Stdio::from)
                 .unwrap_or_else(|_| std::process::Stdio::null());
-        let mut child = tokio::process::Command::new(&argv[0])
+        let mut child = crate::procs::tokio_command(&argv[0])
             .args(&argv[1..])
             .current_dir(root)
             .stdin(std::process::Stdio::piped())

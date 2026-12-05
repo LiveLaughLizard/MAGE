@@ -1487,7 +1487,7 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
             },
         ));
     }
-    let mut cmd = tokio::process::Command::new(&argv[0]);
+    let mut cmd = crate::procs::tokio_command(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(&workdir)
         .stdin(std::process::Stdio::null())

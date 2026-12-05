@@ -280,7 +280,7 @@ fn claim(id: &str, occurrence: i64) -> bool {
 /// The command that runs a job: a headless turn in its project, titled for the job.
 pub fn command(job: &Job, late: bool) -> std::process::Command {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mage"));
-    let mut command = std::process::Command::new(exe);
+    let mut command = crate::procs::command(exe);
     command.arg("-C").arg(&job.project).arg("run");
     if let Some(model) = &job.model {
         command.args(["-m", model]);

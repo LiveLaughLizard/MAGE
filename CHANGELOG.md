@@ -3,6 +3,16 @@
 Each release's notes. The release workflow publishes the section for a tag as that
 release's description, so write it before tagging.
 
+## Unreleased
+
+### Windows
+
+- **No more console window beside MAGE.** It's a windowed program now, and the commands,
+  git and other programs it starts don't open console windows either. Run from a
+  terminal, `mage run` and the other commands still print there, but cmd and PowerShell
+  don't wait for them; use `start /wait mage ...` in cmd, or
+  `mage ... | Out-Default` in PowerShell, to wait.
+
 ## v0.4.0
 
 ### Updates from the title bar

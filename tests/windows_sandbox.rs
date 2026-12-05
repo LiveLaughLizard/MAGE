@@ -1,6 +1,8 @@
 //! The Windows sandbox, through the real helper (`mage __sandbox-exec`): commands
 //! write inside the shared folder and nowhere else, Git Bash runs in it (beside an
 //! open one too), and `--no-network` is refused because Windows can't honour it.
+// Tests start processes directly; only mage itself must avoid console windows.
+#![allow(clippy::disallowed_methods)]
 #![cfg(windows)]
 
 use std::path::{Path, PathBuf};

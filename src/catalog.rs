@@ -318,7 +318,7 @@ impl Drop for Scratch {
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let output = std::process::Command::new("git")
+    let output = crate::procs::command("git")
         .current_dir(dir)
         // Never prompt for credentials; check symlinks out as plain files.
         .env("GIT_TERMINAL_PROMPT", "0")

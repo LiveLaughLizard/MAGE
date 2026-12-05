@@ -638,7 +638,7 @@ impl MageView {
         self.show_toast(format!("Installing {name}\u{2026}"), false, cx);
         let cwd = self.ws.cwd.clone();
         let task = crate::runtime::spawn(async move {
-            tokio::process::Command::new("bash")
+            crate::procs::tokio_command("bash")
                 .args(["-c", &command])
                 .current_dir(&cwd)
                 .stdin(std::process::Stdio::null())
@@ -1571,7 +1571,7 @@ impl MageView {
                             job.id,
                             if ok { "finished" } else { "failed" }
                         );
-                        let _ = std::process::Command::new("notify-send")
+                        let _ = crate::procs::command("notify-send")
                             .args(["--app-name=mage", &heading, &summary])
                             .stdin(std::process::Stdio::null())
                             .stdout(std::process::Stdio::null())
@@ -1909,9 +1909,7 @@ impl MageView {
         );
         let task = crate::runtime::spawn(async move {
             tokio::task::spawn_blocking(move || {
-                let status = std::process::Command::new(&argv[0])
-                    .args(&argv[1..])
-                    .status();
+                let status = crate::procs::command(&argv[0]).args(&argv[1..]).status();
                 let text = std::fs::read_to_string(&path);
                 let _ = std::fs::remove_file(&path);
                 (status.map(|s| s.success()), text, argv[0].clone())
@@ -3653,7 +3651,7 @@ impl MageView {
         if !self.window_active {
             // Best effort: a desktop notification when mage isn't in front.
             let summary = crate::tools::title(&request.tool, &request.input);
-            let _ = std::process::Command::new("notify-send")
+            let _ = crate::procs::command("notify-send")
                 .args([
                     "--app-name=mage",
                     if request.tool == "question" {
@@ -4169,7 +4167,7 @@ impl MageView {
                     return;
                 };
                 // The same arguments (the project, the model), in the new version.
-                match std::process::Command::new(&program)
+                match crate::procs::command(&program)
                     .args(std::env::args_os().skip(1))
                     .spawn()
                 {

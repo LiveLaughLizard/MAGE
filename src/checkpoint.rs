@@ -199,7 +199,7 @@ impl Snapshots {
         };
         if !snapshots.git_dir.join("HEAD").exists() {
             std::fs::create_dir_all(&snapshots.git_dir).ok()?;
-            let ok = Command::new("git")
+            let ok = crate::procs::command("git")
                 .args(["init", "-q", "--bare"])
                 .arg(&snapshots.git_dir)
                 .status()
@@ -238,7 +238,7 @@ impl Snapshots {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new("git");
+        let mut command = crate::procs::command("git");
         command
             .arg("--git-dir")
             .arg(&self.git_dir)

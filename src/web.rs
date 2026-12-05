@@ -292,7 +292,7 @@ async fn start_turn(
         return (StatusCode::BAD_REQUEST, "empty prompt").into_response();
     }
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mage"));
-    let mut command = tokio::process::Command::new(exe);
+    let mut command = crate::procs::tokio_command(exe);
     command.arg("-C").arg(&shared.project).args([
         "run",
         "--format",
