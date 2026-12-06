@@ -415,6 +415,7 @@ impl MageView {
                     .collect()
             }
             Some("visualizer_motion") => self.visualizer_motion_choices(),
+            Some("visualizer_drive") => self.visualizer_drive_choices(),
             Some(key) => super::visualizer::Anim::from_setting_key(key)
                 .map(|anim| self.visualizer_choices(anim))
                 .unwrap_or_default(),
@@ -574,6 +575,7 @@ impl MageView {
             "visualizer" => self.set_visualizer(value == "on", cx),
             "visualizer_scene" => self.set_visualizer_scene(value, cx),
             "visualizer_motion" => self.set_visualizer_motion(value, cx),
+            "visualizer_drive" => self.set_visualizer_drive(value, cx),
             key if super::visualizer::Anim::from_setting_key(key).is_some() => {
                 if let Some(anim) = super::visualizer::Anim::from_setting_key(key) {
                     self.set_visualizer_metric(anim, crate::vitals::Metric::parse(value), cx);

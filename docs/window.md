@@ -290,6 +290,13 @@ per part (any reading, or off), and `/visualizer orb=gpu comets=off` does the sa
 the prompt (`/visualizer reset` restores the defaults; clicking the scene opens its
 settings). The readings are `cpu`, `ram`, `gpu`, `nvme`, `ssd` and `net`.
 
+**Or let it move freely.** Settings → Visualizer → **Animation** chooses what moves the
+scene: **System resources** (the parts follow the readings, as above) or **Free**: every
+part drifts on its own, at a pace that has nothing to do with the computer, and the strip
+shows every reading as a plain figure instead. `/visualizer free` and
+`/visualizer readings` switch from the prompt; assigning a reading
+(`/visualizer orb=gpu`) or `/visualizer reset` goes back to following the readings.
+
 The colours all come from the theme in use, your own themes included, so the scene
 always matches the window.
 

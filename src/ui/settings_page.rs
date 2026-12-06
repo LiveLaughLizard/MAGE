@@ -223,6 +223,13 @@ impl MageView {
                 control: Control::Switch(self.visualizer.is_some()),
             });
             rows.push(Row {
+                key: "visualizer_drive",
+                section: "Visualizer",
+                title: "Animation",
+                help: "What moves the scene: the computer's readings, each part following the one chosen for it below, or nothing at all, every part drifting on its own while all the readings are shown. /visualizer free and /visualizer readings switch too.",
+                control: Control::Choices(choices("visualizer_drive")),
+            });
+            rows.push(Row {
                 key: "visualizer_motion",
                 section: "Visualizer",
                 title: "Motion",

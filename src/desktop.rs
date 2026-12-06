@@ -33,8 +33,15 @@ pub fn integrate() {
 
 fn install(data: &Path, exe: Option<&Path>, system_entry: &dyn Fn() -> bool) -> anyhow::Result<()> {
     let icons = data.join("icons/hicolor");
-    write_if_changed(&icons.join("512x512/apps/mage.png"), ICON_512)?;
-    write_if_changed(&icons.join("64x64/apps/mage.png"), ICON_64)?;
+    let icon = icons.join("64x64/apps/mage.png");
+    let large = write_if_changed(&icons.join("512x512/apps/mage.png"), ICON_512)?;
+    let small = write_if_changed(&icon, ICON_64)?;
+    // Also when the icon is newer than the theme folder: an earlier version installed
+    // it without saying so.
+    let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    if large || small || modified(&icons) < modified(&icon) {
+        announce_icons(&icons);
+    }
 
     let entry = data.join("applications/mage.desktop");
     let ours = std::fs::read_to_string(&entry).map(|t| t.contains(MARKER));
@@ -47,7 +54,22 @@ fn install(data: &Path, exe: Option<&Path>, system_entry: &dyn Fn() -> bool) -> 
     let Some(exe) = exe.and_then(launchable) else {
         return Ok(());
     };
-    write_if_changed(&entry, desktop_entry(&exe).as_bytes())
+    write_if_changed(&entry, desktop_entry(&exe).as_bytes())?;
+    Ok(())
+}
+
+/// Tells running desktops that the icon theme at `theme` has a new icon. GTK (and so
+/// Cinnamon, GNOME, MATE and Xfce) only looks at a theme again when the time on the
+/// theme's own folder changes, and a file written two folders down doesn't change it:
+/// until then the taskbar and the menu show a blank where the icon belongs. The same
+/// time also tells GTK that an `icon-theme.cache` there is out of date. It does no harm
+/// if it fails.
+fn announce_icons(theme: &Path) {
+    let touched =
+        std::fs::File::open(theme).and_then(|dir| dir.set_modified(std::time::SystemTime::now()));
+    if let Err(error) = touched {
+        tracing::debug!("desktop integration: icon theme folder not touched: {error}");
+    }
 }
 
 /// What a desktop entry should run for the binary at `exe`, or `None` when it shouldn't
@@ -106,9 +128,10 @@ fn system_entry_exists() -> impl Fn() -> bool {
     }
 }
 
-fn write_if_changed(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+/// Writes the file unless it already holds `bytes`. Returns whether it wrote.
+fn write_if_changed(path: &Path, bytes: &[u8]) -> anyhow::Result<bool> {
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
-        return Ok(());
+        return Ok(false);
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -116,7 +139,7 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let staged = path.with_extension("mage-tmp");
     std::fs::write(&staged, bytes)?;
     std::fs::rename(&staged, path)?;
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -158,6 +181,41 @@ mod tests {
         install(&other, Some(exe), &|| true).unwrap();
         assert!(!other.join("applications/mage.desktop").exists());
         assert!(other.join("icons/hicolor/64x64/apps/mage.png").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_new_icon_touches_the_theme_folder_so_desktops_notice() {
+        let root = std::env::temp_dir().join(format!("mage-desktop-{}", uuid::Uuid::new_v4()));
+        let theme = root.join("icons/hicolor");
+        // The theme is already there, last changed long ago, as when another app's icon
+        // was installed before the desktop started.
+        std::fs::create_dir_all(theme.join("64x64/apps")).unwrap();
+        let long_ago =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let set = |time| {
+            let dir = std::fs::File::open(&theme).unwrap();
+            dir.set_modified(time).unwrap();
+        };
+        let modified = || std::fs::metadata(&theme).unwrap().modified().unwrap();
+        set(long_ago);
+        std::fs::create_dir_all(theme.join("512x512/apps")).unwrap();
+        set(long_ago);
+        assert_eq!(modified(), long_ago);
+
+        install(&root, None, &|| false).unwrap();
+        assert!(modified() > long_ago);
+
+        // Nothing new to install: the folder is left alone.
+        let announced = modified();
+        install(&root, None, &|| false).unwrap();
+        assert_eq!(modified(), announced);
+
+        // An icon an earlier version installed without touching the folder is announced.
+        set(long_ago);
+        install(&root, None, &|| false).unwrap();
+        assert!(modified() > long_ago);
         let _ = std::fs::remove_dir_all(&root);
     }
 
