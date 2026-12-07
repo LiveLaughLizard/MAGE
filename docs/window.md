@@ -300,13 +300,20 @@ shows every reading as a plain figure instead. `/visualizer free` and
 The colours all come from the theme in use, your own themes included, so the scene
 always matches the window.
 
-**More scenes.** The tower is built in; **Generate** in Settings → Visualizer (or
-`/visualizer new`, or `/visualizer new <name>` to name it) makes a new scene by chance
-and switches to it: a tower, a spire, standing stones or a great tree somewhere along
-the ground, a moon or none, taller or flatter hills, more or fewer stars and pines.
-Every scene is listed in Settings → Visualizer under **Scene** to switch between
-(`/visualizer scene <name>` does it from the prompt), and the readings and what follows
-what stay as you set them.
+**More scenes.** The tower is built in. **Shuffle** under **New scene** in Settings →
+Visualizer shows a scene made by chance, with a picture of it right there: a tower, a
+spire, standing stones or a great tree somewhere along the ground, a moon or none,
+taller or flatter hills, more or fewer stars and pines. Shuffle again for another;
+**Keep** adds the one you like to your scenes and switches to it, and **Discard** goes
+back to the one you had. Every scene is listed under **Scene** to switch between, and
+the readings and what follows what stay as you set them. **Delete this scene** (shown
+while one of yours is in use) takes it off the list and goes back to the tower; its
+file moves to `scenes/deleted/`, so moving it back brings it back.
+
+From the prompt: `/visualizer try` shows a new scene, `/visualizer keep [name]` keeps
+it, `/visualizer discard` goes back, `/visualizer scene <name>` switches,
+`/visualizer delete [name]` deletes (the one in use without a name), and
+`/visualizer new [name]` makes a scene and keeps it in one go.
 
 A scene is a small file in `~/.config/mage/scenes/<name>.toml`, so you can edit one,
 write your own, ask the model to write one, share it, or delete it; `/reload` shows an
@@ -334,16 +341,20 @@ so a scene follows whatever theme is in use.
 
 It is made to cost little. Readings come once a second from the kernel's own counters
 (and NVIDIA's library for its cards; no `nvidia-smi` is run), on a thread that ends
-when the visualizer is hidden. The scene moves a few times a second, never at the
-screen's full rate: **Motion** in Settings → Visualizer is calm (four to eight times a
-second, the default), smooth (ten to twenty) or still (once a second), and it's at
-most twice a second while the window isn't the one in front. Each move redraws the
-window, which costs next to nothing on most computers and more where drawing a window
-is slow. So the scene times its own frames, and keeps them far enough apart that they
-take no more than a twentieth of the window's time: when the graphics card MAGE draws
-on is busy with other work (training, a benchmark, a game), the scene slows down, to
-as little as a frame every five seconds, rather than making typing sluggish. Linux
-only for now.
+when the visualizer is hidden. **Motion** in Settings → Visualizer is how often the
+scene moves: calm (four to eight times a second, the default), smooth (ten to twenty),
+still (once a second), or fluid, with every picture the screen shows (sixty times a
+second on most screens), for motion with no steps in it. It's at most twice a second
+while the window isn't the one in front. Each move redraws the window, which costs
+next to nothing on most computers and more where drawing a window is slow; fluid is
+the most work, about a quarter of a processor core where a frame costs 5 ms.
+
+The scene times its own frames, and keeps them far enough apart that they take no more
+than a twentieth of the window's time (a quarter at fluid): when the graphics card MAGE
+draws on is busy with other work (training, a benchmark, a game), the scene slows down,
+to as little as a frame every five seconds, rather than making typing sluggish. So on
+a computer with several cards, fluid motion needs the one MAGE draws on (the first) to
+be free: put long-running work on the others. Linux only for now.
 
 ## Usage analytics
 

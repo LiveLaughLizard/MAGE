@@ -390,6 +390,9 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   tests, but the load had ended before it could be tried again. Check: saturate the
   card mage draws on, turn the visualizer on, and type in the prompt; with
   `MAGE_LOG=debug` the log shows each probe's "visualizer frame probe" figures.
+- [ ] **Fluid motion on a free graphics card**: not measured while the card MAGE draws
+  on was free. Check that it looks smooth at the screen's rate and what it costs (it
+  should be near the old caret's 25–30% of a core where a frame costs 5 ms).
 - [ ] **What the visualizer costs on other machines**: measured on one machine only
   (see Checked). Check on a laptop with integrated graphics and on a machine without
   a graphics card (software rendering): compare mage's processor use over a minute
@@ -410,6 +413,18 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- 2026-12-06: **New scenes and deleting them** (X11, a test profile, scripted clicks):
+  Shuffle under New scene showed a scene made by chance with its picture in the row,
+  and Shuffle, Keep and Discard under it; Shuffle again gave another; Keep wrote
+  `hollow-spire.toml`, listed it under Scene and selected it; Delete this scene then
+  moved the file to `scenes/deleted/` and went back to the tower. Discard and the
+  prompt commands (`try`, `keep <name>`, `discard`, `delete <name>`) were not tried in
+  the window.
+- 2026-12-06: **Fluid motion on a busy card** (X11, the first of eight NVIDIA cards at
+  87% from other work): fluid drew about 5 frames a second against smooth's 1.2,
+  because each frame waited behind the other work, and used about 35% of a core.
+  Rendered on the processor instead (llvmpipe), fluid reached 12 frames a second at
+  nearly four cores.
 - 2026-12-05: **The visualizer moving freely** (X11, NVIDIA, a test profile): with
   Animation set to Free every part of the tower scene moves, and the strip shows all six
   readings (cpu, ram, gpu, nvme, ssd, net) without the coloured dots; the Animation row

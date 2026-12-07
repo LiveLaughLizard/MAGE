@@ -26,6 +26,12 @@ enum Control {
     Button(&'static str),
     /// Nothing to change: a fact (a shortcut's keys).
     Info(&'static str),
+    /// A picture of a visualizer scene under the text, and buttons under it (each a
+    /// key for `settings_button` and its label).
+    ScenePreview(
+        std::rc::Rc<super::scene::Scene>,
+        Vec<(&'static str, &'static str)>,
+    ),
     /// A one-line text field, and a button that applies what's typed (enter does too).
     #[cfg_attr(not(feature = "kanban"), allow(dead_code))]
     Text(Entity<TextInput>, &'static str),
@@ -146,7 +152,10 @@ impl MageView {
             "reload" | "trust-hooks" | "export-memory" => {
                 self.run_command(key, "", window, cx);
             }
-            "visualizer_new_scene" => self.new_visualizer_scene(None, cx),
+            "visualizer_new_scene" | "visualizer_shuffle_scene" => self.try_visualizer_scene(cx),
+            "visualizer_keep_scene" => self.keep_visualizer_trial(None, cx),
+            "visualizer_discard_scene" => self.discard_visualizer_trial(cx),
+            "visualizer_delete_scene" => self.delete_visualizer_scene(None, cx),
             #[cfg(feature = "local-voice")]
             "voice_sample" => {
                 let voice = self
@@ -240,7 +249,7 @@ impl MageView {
                 key: "visualizer_scene",
                 section: "Visualizer",
                 title: "Scene",
-                help: "What the scenery is. Scenes you generate are listed here, and each is a small file in the scenes folder of mage's config that you can edit (/reload shows the change) or delete. They take their colours from the theme too.",
+                help: "What the scenery is: the built-in tower, or one of yours. New scene below makes more; each is a small file in the scenes folder of mage's config that you can edit (/reload shows the change). They take their colours from the theme too.",
                 control: {
                     let list = choices("visualizer_scene");
                     if list.len() <= 4 {
@@ -250,13 +259,39 @@ impl MageView {
                     }
                 },
             });
-            rows.push(Row {
-                key: "visualizer_new_scene",
-                section: "Visualizer",
-                title: "New scene",
-                help: "Makes a scene by chance (a landmark, a moon, hills, stars, and colours picked from your theme), adds it to the list above and switches to it. /visualizer new does the same; /visualizer new <name> names it.",
-                control: Control::Button("Generate"),
-            });
+            if let Some(trial) = self.visualizer_trial_scene(cx) {
+                rows.push(Row {
+                    key: "visualizer_new_scene",
+                    section: "Visualizer",
+                    title: "New scene",
+                    help: "Made by chance and not kept yet. Shuffle for another; Keep adds it to your scenes above and switches to it; Discard goes back. /visualizer keep <name> keeps it under a name.",
+                    control: Control::ScenePreview(
+                        trial,
+                        vec![
+                            ("visualizer_shuffle_scene", "Shuffle"),
+                            ("visualizer_keep_scene", "Keep"),
+                            ("visualizer_discard_scene", "Discard"),
+                        ],
+                    ),
+                });
+            } else {
+                rows.push(Row {
+                    key: "visualizer_new_scene",
+                    section: "Visualizer",
+                    title: "New scene",
+                    help: "Shows a scene made by chance (a landmark, a moon, hills, stars, and colours picked from your theme) without keeping it: shuffle until you like one, then keep it. /visualizer try does the same.",
+                    control: Control::Button("Shuffle"),
+                });
+                if self.visualizer_user_scene().is_some() {
+                    rows.push(Row {
+                        key: "visualizer_delete_scene",
+                        section: "Visualizer",
+                        title: "Delete this scene",
+                        help: "Takes the scene in use off the list and goes back to the tower. Its file moves to the deleted folder among the scenes, so you can bring it back. /visualizer delete <name> deletes any of yours.",
+                        control: Control::Button("Delete"),
+                    });
+                }
+            }
             rows.extend(super::visualizer::Anim::ALL.map(|anim| Row {
                 key: anim.setting_key(),
                 section: "Visualizer",
@@ -835,7 +870,8 @@ impl MageView {
             });
         let compact = row.help.is_empty();
         // A long row of choices goes under the text rather than squeezing it.
-        let stacked = matches!(&row.control, Control::Choices(items) if items.len() > 6);
+        let stacked = matches!(&row.control, Control::Choices(items) if items.len() > 6)
+            || matches!(&row.control, Control::ScenePreview(..));
         let control: AnyElement = match &row.control {
             Control::Switch(on) => {
                 let on = *on;
@@ -968,6 +1004,40 @@ impl MageView {
                         })),
                 )
                 .into_any_element(),
+            Control::ScenePreview(scene, buttons) => {
+                let mut bar = div().flex().flex_row().gap(px(8.));
+                for (button, label) in buttons.iter().copied() {
+                    bar = bar.child(
+                        div()
+                            .id(SharedString::from(format!("setting-{button}")))
+                            .px(px(14.))
+                            .py(px(5.))
+                            .cursor_pointer()
+                            .bg(theme::selected_bg())
+                            .text_color(theme::text())
+                            .hover(|d| d.bg(theme::raised_high()))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.settings_button(button, window, cx)
+                            })),
+                    );
+                }
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(84.))
+                            .border_1()
+                            .border_color(theme::border())
+                            .child(super::visualizer::scene_preview(scene.clone())),
+                    )
+                    .child(bar)
+                    .into_any_element()
+            }
             Control::Info(text) => div()
                 .flex_none()
                 .px(px(8.))

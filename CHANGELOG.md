@@ -5,6 +5,19 @@ release's description, so write it before tagging.
 
 ## Unreleased
 
+### Fluid motion, and easier scenes
+
+- **Motion: fluid** in Settings → Visualizer moves the scene with every picture the
+  screen shows, sixty times a second on most, so there are no steps in it. It is the
+  most work, and slows down like the others when the graphics card is busy.
+- **Trying scenes**: Shuffle under New scene shows a scene made by chance with a
+  picture of it in Settings, without keeping it. Shuffle again for another, Keep it, or
+  Discard it. `/visualizer try`, `/visualizer keep [name]` and `/visualizer discard`
+  from the prompt.
+- **Deleting scenes**: Delete this scene, shown while one of yours is in use, or
+  `/visualizer delete [name]`. The file moves to `scenes/deleted/`, so it can be
+  brought back.
+
 ### The visualizer can move freely
 
 - **Settings → Visualizer → Animation**: *System resources* has each part of the scene
