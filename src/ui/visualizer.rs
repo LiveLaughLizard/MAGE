@@ -187,6 +187,8 @@ pub(super) enum Motion {
     Still,
     Calm,
     Smooth,
+    /// As often as the screen shows a new picture.
+    Fluid,
 }
 
 impl Motion {
@@ -195,6 +197,7 @@ impl Motion {
         match crate::state::State::load().visualizer_motion.as_deref() {
             Some("still") => Motion::Still,
             Some("smooth") => Motion::Smooth,
+            Some("fluid") => Motion::Fluid,
             _ => Motion::Calm,
         }
     }
@@ -204,6 +207,7 @@ impl Motion {
             Motion::Still => "still",
             Motion::Calm => "calm",
             Motion::Smooth => "smooth",
+            Motion::Fluid => "fluid",
         }
     }
 }
@@ -260,6 +264,9 @@ pub struct Visualizer {
     motion: Motion,
     drive: Drive,
     scene: Rc<Scene>,
+    /// While a scene made by chance is being tried (and not kept yet), the number it
+    /// was made from.
+    trial: Option<u64>,
     map: Map,
     /// How lively each part is, 0 to 1: the reading it follows, eased so it glides.
     level: [f32; 6],
@@ -287,6 +294,7 @@ impl Visualizer {
             motion: Motion::saved(),
             drive: Drive::saved(),
             scene: Rc::new(saved_scene().0),
+            trial: None,
             map: saved_map(),
             level: [0.; 6],
             phase: [0.; 6],
@@ -322,13 +330,16 @@ impl Visualizer {
 
     /// How long until the next frame. Every frame redraws the window, so this is what
     /// the scene costs: calm is four frames a second when the computer is quiet and up
-    /// to eight when something is flat out, smooth ten to twenty, still one. While the
-    /// window isn't the one in front it's never more than two.
+    /// to eight when something is flat out, smooth ten to twenty, still one, and fluid
+    /// no wait at all, so a frame is drawn each time the screen shows a new picture
+    /// (sixty times a second on most screens). While the window isn't the one in front
+    /// it's never more than two.
     ///
     /// Whatever the setting, frames keep far enough apart that drawing them takes no
-    /// more than a twentieth of the window's time (see [`Self::note_cost`]): where a
-    /// frame is slow, say because the graphics card is busy with other work, the scene
-    /// slows down rather than making the window sluggish.
+    /// more than a twentieth of the window's time, or a quarter at fluid, which asks
+    /// for the motion over the cost (see [`Self::note_cost`]): where a frame is slow,
+    /// say because the graphics card is busy with other work, the scene slows down
+    /// rather than making the window sluggish.
     fn frame_interval(&mut self, window_active: bool) -> Duration {
         if self.probing {
             // Straight after the last frame, to see how long that one is still in the
@@ -340,10 +351,16 @@ impl Visualizer {
             Motion::Still => 1000.,
             Motion::Calm => 250. - 125. * liveliest,
             Motion::Smooth => 100. - 50. * liveliest,
+            Motion::Fluid => 0.,
         };
         let slowest = if window_active { 0. } else { 500. };
+        let budget = if self.motion == Motion::Fluid {
+            4.
+        } else {
+            20.
+        };
         let cost = self.cost.max(self.queued).as_secs_f32() * 1000.;
-        let millis = millis.max(slowest).max(cost * 20.).min(5000.);
+        let millis = millis.max(slowest).max(cost * budget).min(5000.);
         Duration::from_millis(millis as u64)
     }
 
@@ -526,6 +543,7 @@ impl MageView {
         let (scene, error) = saved_scene();
         visualizer.update(cx, |visualizer, cx| {
             visualizer.scene = Rc::new(scene);
+            visualizer.trial = None;
             cx.notify();
         });
         if let Some(error) = error {
@@ -574,7 +592,104 @@ impl MageView {
         }
     }
 
-    /// Sets how often the scene moves ("still", "calm" or "smooth"), and remembers it.
+    /// Shows a scene made by chance, without keeping it: another try replaces it,
+    /// [`Self::keep_visualizer_trial`] keeps it, and choosing a scene goes back.
+    pub(super) fn try_visualizer_scene(&mut self, cx: &mut Context<Self>) {
+        self.set_visualizer(true, cx);
+        let Some(visualizer) = &self.visualizer else {
+            return;
+        };
+        let dice = uuid::Uuid::new_v4().as_u128() as u64;
+        visualizer.update(cx, |visualizer, cx| {
+            visualizer.scene = Rc::new(Scene::generate(dice));
+            visualizer.trial = Some(dice);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// The scene made by chance that is showing and not kept yet, if there is one.
+    pub(super) fn visualizer_trial_scene(&self, cx: &gpui::App) -> Option<Rc<Scene>> {
+        let visualizer = self.visualizer.as_ref()?.read(cx);
+        visualizer.trial.map(|_| visualizer.scene.clone())
+    }
+
+    /// Adds the scene being tried to the user's scenes (as `name`, or a name of its
+    /// own) and switches to it.
+    pub(super) fn keep_visualizer_trial(&mut self, name: Option<&str>, cx: &mut Context<Self>) {
+        let Some(dice) = self.visualizer.as_ref().and_then(|v| v.read(cx).trial) else {
+            self.show_toast(
+                "There's no new scene to keep: Shuffle (or /visualizer try) shows one.",
+                true,
+                cx,
+            );
+            return;
+        };
+        match scene::save_new(&Scene::generate(dice), name, dice) {
+            Ok((name, path)) => {
+                self.set_visualizer_scene(&name, cx);
+                self.show_toast(
+                    format!(
+                        "Kept as {name}, with your other scenes in Settings → Visualizer; edit {} to change it.",
+                        path.display()
+                    ),
+                    false,
+                    cx,
+                );
+            }
+            Err(error) => self.show_toast(format!("Couldn't keep the scene: {error:#}"), true, cx),
+        }
+    }
+
+    /// Stops trying a scene and goes back to the chosen one.
+    pub(super) fn discard_visualizer_trial(&mut self, cx: &mut Context<Self>) {
+        self.reload_visualizer_scene(cx);
+    }
+
+    /// The scene in use, when it's one of the user's (the built-in one can't be
+    /// deleted).
+    pub(super) fn visualizer_user_scene(&self) -> Option<String> {
+        let name = saved_scene_name();
+        (name != scene::BUILT_IN && scene::user_scenes().contains(&name)).then_some(name)
+    }
+
+    /// Deletes the user's scene `name` (the one in use when `None`): its file moves to
+    /// the deleted folder among the scenes, to bring back by moving it back. When it
+    /// was in use, the tower takes its place.
+    pub(super) fn delete_visualizer_scene(&mut self, name: Option<&str>, cx: &mut Context<Self>) {
+        let Some(name) = name
+            .map(str::to_owned)
+            .or_else(|| self.visualizer_user_scene())
+        else {
+            self.show_toast(
+                "The tower is built in and can't be deleted; choose one of your scenes first.",
+                true,
+                cx,
+            );
+            return;
+        };
+        match scene::delete(&name) {
+            Ok(moved) => {
+                if saved_scene_name() == name {
+                    crate::state::State::update(|s| s.visualizer_scene = None);
+                    self.reload_visualizer_scene(cx);
+                }
+                self.show_toast(
+                    format!(
+                        "Deleted {name}. To bring it back, move {} back into the scenes folder.",
+                        moved.display()
+                    ),
+                    false,
+                    cx,
+                );
+            }
+            Err(error) => self.show_toast(format!("Couldn't delete {name}: {error:#}"), true, cx),
+        }
+        cx.notify();
+    }
+
+    /// Sets how often the scene moves ("still", "calm", "smooth" or "fluid"), and
+    /// remembers it.
     pub(super) fn set_visualizer_motion(&mut self, value: &str, cx: &mut Context<Self>) {
         crate::state::State::update(|s| s.visualizer_motion = Some(value.to_owned()));
         if let Some(visualizer) = &self.visualizer {
@@ -637,7 +752,11 @@ impl MageView {
             ),
             (
                 Motion::Smooth,
-                "Smooth: ten to twenty times a second; the best looking, and the most work",
+                "Smooth: ten to twenty times a second",
+            ),
+            (
+                Motion::Fluid,
+                "Fluid: with every picture the screen shows, sixty times a second on most; the most work, and best with a graphics card that isn't busy",
             ),
         ]
         .map(|(motion, title)| PickerItem {
@@ -687,7 +806,9 @@ impl MageView {
     }
 
     /// `/visualizer`: no argument toggles it; `on` and `off`; `settings` opens its
-    /// settings; `new [name]` makes a scene; `scene <name>` switches to one; `free`
+    /// settings; `new [name]` makes a scene and keeps it; `try` shows one made by
+    /// chance, `keep [name]` keeps it and `discard` goes back; `delete [name]` deletes
+    /// one (the one in use without a name); `scene <name>` switches to one; `free`
     /// lets the parts move on their own and `readings` has them follow the readings
     /// again; `orb=gpu comets=off` assigns measurements (and has them followed);
     /// `reset` restores the defaults.
@@ -705,6 +826,12 @@ impl MageView {
             ["settings"] => self.open_visualizer_settings(window, cx),
             ["new"] => self.new_visualizer_scene(None, cx),
             ["new", name] => self.new_visualizer_scene(Some(name), cx),
+            ["try" | "shuffle"] => self.try_visualizer_scene(cx),
+            ["keep"] => self.keep_visualizer_trial(None, cx),
+            ["keep", name] => self.keep_visualizer_trial(Some(name), cx),
+            ["discard"] => self.discard_visualizer_trial(cx),
+            ["delete" | "remove"] => self.delete_visualizer_scene(None, cx),
+            ["delete" | "remove", name] => self.delete_visualizer_scene(Some(name), cx),
             ["scene", name] => {
                 self.set_visualizer_scene(name, cx);
                 self.set_visualizer(true, cx);
@@ -784,6 +911,22 @@ fn parse_assignments<'a>(pairs: &[&'a str]) -> Result<Vec<(Anim, Option<Metric>)
             Ok((Anim::parse(anim).ok_or(*pair)?, metric))
         })
         .collect()
+}
+
+/// A still picture of `scene`, every part shown half lively: the preview in Settings
+/// of a scene being tried.
+pub(super) fn scene_preview(scene: Rc<Scene>) -> impl IntoElement {
+    let frame = Frame {
+        on: [true; 6],
+        level: [0.5; 6],
+        phase: [0.3, 1.1, 2.0, 0.7, 1.6, 2.4],
+        clock: 12.,
+    };
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| paint(bounds, &frame, &scene, window),
+    )
+    .size_full()
 }
 
 /// What one frame draws from.
@@ -1337,6 +1480,31 @@ mod tests {
         assert_eq!(parse_assignments(&["orb=gpu", "moon=cpu"]), Err("moon=cpu"));
         assert_eq!(parse_assignments(&["orb=fan"]), Err("orb=fan"));
         assert_eq!(parse_assignments(&["orb"]), Err("orb"));
+    }
+
+    #[test]
+    fn fluid_motion_draws_with_every_picture_unless_frames_are_slow() {
+        let mut scene = Visualizer::new();
+        scene.motion = Motion::Fluid;
+        scene.probe_at = Instant::now() + Duration::from_secs(60);
+        for _ in 0..8 {
+            scene.note_cost(Duration::from_millis(1));
+        }
+        // A frame costs 1 ms: a quarter of the window's time allows one every 4 ms,
+        // so the screen's own pace is what sets it.
+        assert!(scene.frame_interval(true) <= Duration::from_millis(4));
+        // Slow frames: a quarter of the time at most.
+        for _ in 0..40 {
+            scene.note_cost(Duration::from_millis(20));
+        }
+        let wait = scene.frame_interval(true);
+        assert!(
+            wait >= Duration::from_millis(75) && wait <= Duration::from_millis(80),
+            "{wait:?}"
+        );
+        // Behind other windows, twice a second at most, as for every setting.
+        scene.cost = Duration::ZERO;
+        assert_eq!(scene.frame_interval(false), Duration::from_millis(500));
     }
 
     #[test]

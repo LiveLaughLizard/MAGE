@@ -327,6 +327,38 @@ pub(super) fn user_scenes() -> Vec<String> {
     names
 }
 
+/// Deletes the user's scene `name` by moving its file into the `deleted` folder among
+/// the scenes (as `name-2.toml` and so on when that name is taken there), so it can be
+/// brought back. Returns where it went.
+pub(super) fn delete(name: &str) -> anyhow::Result<PathBuf> {
+    if !valid_name(name) {
+        anyhow::bail!("there's no scene of yours called {name}");
+    }
+    let dir = dir().ok_or_else(|| anyhow::anyhow!("no config directory"))?;
+    delete_in(&dir, name)
+}
+
+fn delete_in(dir: &std::path::Path, name: &str) -> anyhow::Result<PathBuf> {
+    let from = dir.join(format!("{name}.toml"));
+    if !from.is_file() {
+        anyhow::bail!("there's no scene of yours called {name}");
+    }
+    let bin = dir.join("deleted");
+    std::fs::create_dir_all(&bin)?;
+    let to = (1..)
+        .map(|n| {
+            bin.join(if n == 1 {
+                format!("{name}.toml")
+            } else {
+                format!("{name}-{n}.toml")
+            })
+        })
+        .find(|candidate| !candidate.exists())
+        .unwrap_or_else(|| bin.join(format!("{name}.toml")));
+    std::fs::rename(&from, &to)?;
+    Ok(to)
+}
+
 /// Writes `scene` as the file for `name` (or, when `name` is `None`, for a suggested
 /// name not yet taken), and returns the name and the file. A scene that exists is
 /// never overwritten.
@@ -371,6 +403,24 @@ pub(super) fn save_new(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_a_scene_moves_it_aside_and_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("mage-scenes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ember-henge.toml"), "stars = 10\n").unwrap();
+        let first = delete_in(&dir, "ember-henge").unwrap();
+        assert_eq!(first, dir.join("deleted/ember-henge.toml"));
+        assert!(!dir.join("ember-henge.toml").exists());
+        // The same name again: the first one deleted is kept too.
+        std::fs::write(dir.join("ember-henge.toml"), "stars = 20\n").unwrap();
+        let second = delete_in(&dir, "ember-henge").unwrap();
+        assert_eq!(second, dir.join("deleted/ember-henge-2.toml"));
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "stars = 10\n");
+        // A scene that isn't there.
+        assert!(delete_in(&dir, "ember-henge").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_scene_file_sets_what_it_names_and_keeps_the_rest() {
