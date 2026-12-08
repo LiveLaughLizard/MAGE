@@ -108,19 +108,36 @@ compiled out entirely: no code, endpoints or hostnames for them are in the binar
 | Build | Command | Contains |
 |---|---|---|
 | Full (default) | `cargo build --release` or `just build` | All providers |
-| No Chinese services | `cargo build --release --no-default-features --features cloud,intl,yolo,languages` or `just build-no-china` | Everything except Qwen, Kimi, Z.ai (models and web search), MiniMax and DeepSeek |
-| US services only | `cargo build --release --no-default-features --features cloud,yolo,languages` or `just build-us` | As above, and without services based elsewhere (Mistral) |
-| Air-gapped | `cargo build --release --no-default-features --features yolo,languages` or `just build-airgap` | Only Ollama, LM Studio and self-hosted OpenAI- or Anthropic-compatible servers you configure; no `webfetch` tool |
+| No Chinese services | `cargo build --release --no-default-features --features cloud,intl,yolo,languages,kanban,local-voice,visualizer` or `just build-no-china` | Everything except Qwen, Kimi, Z.ai (models and web search), MiniMax and DeepSeek |
+| US services only | `cargo build --release --no-default-features --features cloud,yolo,languages,kanban,local-voice,visualizer` or `just build-us` | As above, and without services based elsewhere (Mistral) |
+| Air-gapped | `cargo build --release --no-default-features --features yolo,languages,kanban,local-voice,visualizer` or `just build-airgap` | Only Ollama, LM Studio and self-hosted OpenAI- or Anthropic-compatible servers you configure; no `webfetch` tool |
 | Strict | `just build-strict` | All providers, no YOLO mode, sandbox always on |
 
 The features are `cloud` (hosted providers and `webfetch`), `china` (the Chinese
 model clouds and Z.ai's web search; it requires `cloud`), `intl` (services based outside
-the USA and China: Mistral; it requires `cloud`), `yolo` (YOLO mode), `force-sandbox` and `languages`
-(the tree-sitter grammars). `mage providers` and the home screen show which
+the USA and China: Mistral; it requires `cloud`), `yolo` (YOLO mode), `force-sandbox`,
+`languages` (the tree-sitter grammars), `kanban`, `web-ui`, `voice`, `local-voice` and
+`visualizer`. `mage providers` and the home screen show which
 build is running. An air-gapped build never reaches out on its own: no web tools,
 browser, update check, or plugin and extension downloads (install those from a local
 copy). It still uses whatever you configure (a provider's `base_url`, an MCP server's
 `url`, an HTTP hook), so point those only at servers inside your network.
+
+**Leaving out the voice or the visualizer.** Each build type above can drop them by
+leaving their features off the list:
+
+- `voice`: talking to MAGE (`ctrl-x v`, `/voice`, reading answers aloud) and Settings →
+  Voice. Without it the build has no voice at all, and `[voice]` in the config is
+  ignored.
+- `local-voice`: Kokoro and Moonshine built in (it includes `voice`). With `voice` but
+  without this, MAGE speaks and listens only through programs and services you set up
+  (whisper.cpp, Piper, OpenAI and so on), and ONNX Runtime and the audio library aren't
+  compiled in.
+- `visualizer`: the scenery under the title bar (`ctrl-x g`, `/visualizer`, Settings →
+  Visualizer).
+
+For example, the full build without either:
+`cargo build --release --no-default-features --features cloud,china,intl,yolo,languages,web-ui,kanban`.
 
 The Chinese providers switch region (international or China mainland, plus Z.ai's
 Coding Plan) with buttons in the Providers dialog. A key only works in the region

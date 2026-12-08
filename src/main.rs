@@ -85,7 +85,9 @@ mod transfer;
 mod ui;
 mod update;
 mod usage;
+#[cfg(feature = "visualizer")]
 mod vitals;
+#[cfg(feature = "voice")]
 mod voice;
 #[cfg(feature = "web-ui")]
 mod web;

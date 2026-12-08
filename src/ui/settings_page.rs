@@ -26,6 +26,7 @@ enum Control {
     Button(&'static str),
     /// Nothing to change: a fact (a shortcut's keys).
     Info(&'static str),
+    #[cfg(feature = "visualizer")]
     /// A picture of a visualizer scene under the text, and buttons under it (each a
     /// key for `settings_button` and its label).
     ScenePreview(
@@ -50,6 +51,7 @@ const SECTIONS: &[(&str, &str)] = &[
     ("Providers", "Accounts, keys and servers"),
     ("Agent", "The model and how it works"),
     ("Appearance", "How mage looks"),
+    #[cfg(feature = "visualizer")]
     (
         "Visualizer",
         "Scenery that moves with this computer, and what moves what",
@@ -58,6 +60,7 @@ const SECTIONS: &[(&str, &str)] = &[
     ("Sandbox", "Where shell commands run"),
     ("Extensions", "Skills, plugins, MCP servers"),
     ("Project", "This project's files and memory"),
+    #[cfg(feature = "voice")]
     ("Voice", "Talking and listening"),
     ("Access", "Other ways in"),
     ("Usage", "What mage has spent"),
@@ -152,9 +155,13 @@ impl MageView {
             "reload" | "trust-hooks" | "export-memory" => {
                 self.run_command(key, "", window, cx);
             }
+            #[cfg(feature = "visualizer")]
             "visualizer_new_scene" | "visualizer_shuffle_scene" => self.try_visualizer_scene(cx),
+            #[cfg(feature = "visualizer")]
             "visualizer_keep_scene" => self.keep_visualizer_trial(None, cx),
+            #[cfg(feature = "visualizer")]
             "visualizer_discard_scene" => self.discard_visualizer_trial(cx),
+            #[cfg(feature = "visualizer")]
             "visualizer_delete_scene" => self.delete_visualizer_scene(None, cx),
             #[cfg(feature = "local-voice")]
             "voice_sample" => {
@@ -176,6 +183,7 @@ impl MageView {
 
     fn settings_rows(&self, window: &Window, cx: &gpui::App) -> Vec<Row> {
         let sandbox = crate::policy::Sandbox::resolve(&self.ws.config.permissions);
+        #[cfg(feature = "voice")]
         let state = crate::state::State::load();
         let choices = |key: &str| self.setting_choices(key, cx);
         let mut rows = vec![
@@ -223,6 +231,7 @@ impl MageView {
             help: "A bar down the left side to switch between mage and your kanban boards.",
             control: Control::Switch(self.kanban_bar()),
         });
+        #[cfg(feature = "visualizer")]
         if crate::vitals::SUPPORTED {
             rows.push(Row {
                 key: "visualizer",
@@ -455,6 +464,7 @@ impl MageView {
             help: "Whether sandboxed commands can reach the network (to install packages, say).",
             control: Control::Switch(sandbox.network),
         });
+        #[cfg(feature = "voice")]
         rows.push(Row {
             key: "speak_replies",
             section: "Voice",
@@ -462,6 +472,7 @@ impl MageView {
             help: "Reads every answer aloud. ctrl-x v talks to mage; /voice on starts the hands-free assistant. [voice] in the config picks the voices.",
             control: Control::Switch(state.speak_replies.unwrap_or(false)),
         });
+        #[cfg(feature = "voice")]
         rows.push(Row {
             key: "voice_listener",
             section: "Voice",
@@ -469,6 +480,7 @@ impl MageView {
             help: "What turns your speech into text (ctrl-x v, and the hands-free assistant). Moonshine is built in: it hears you on this computer, with nothing to install (its model, about 65 MB, downloads the first time). whisper.cpp and OpenAI are the alternatives.",
             control: Control::List(choices("voice_listener")),
         });
+        #[cfg(feature = "voice")]
         rows.push(Row {
             key: "voice_speaker",
             section: "Voice",
@@ -493,6 +505,7 @@ impl MageView {
                 control: Control::Button("Play sample"),
             });
         }
+        #[cfg(feature = "voice")]
         rows.push(Row {
             key: "voice_assistant",
             section: "Voice",
@@ -870,8 +883,12 @@ impl MageView {
             });
         let compact = row.help.is_empty();
         // A long row of choices goes under the text rather than squeezing it.
-        let stacked = matches!(&row.control, Control::Choices(items) if items.len() > 6)
-            || matches!(&row.control, Control::ScenePreview(..));
+        let stacked = match &row.control {
+            Control::Choices(items) => items.len() > 6,
+            #[cfg(feature = "visualizer")]
+            Control::ScenePreview(..) => true,
+            _ => false,
+        };
         let control: AnyElement = match &row.control {
             Control::Switch(on) => {
                 let on = *on;
@@ -906,6 +923,7 @@ impl MageView {
                         "sandbox" | "network" | "server_compaction" | "clear_tool_results"
                         | "learning" | "update_check" => this.toggle_setting(key, cx),
                         "sidebar" => this.toggle_sidebar(window, cx),
+                        #[cfg(feature = "voice")]
                         "voice_assistant" => {
                             this.voice_command(if on { "off" } else { "on" }, window, cx)
                         }
@@ -1004,6 +1022,7 @@ impl MageView {
                         })),
                 )
                 .into_any_element(),
+            #[cfg(feature = "visualizer")]
             Control::ScenePreview(scene, buttons) => {
                 let mut bar = div().flex().flex_row().gap(px(8.));
                 for (button, label) in buttons.iter().copied() {
@@ -1215,10 +1234,12 @@ mod tests {
         // The sections a setting can name are the ones on the left.
         for name in [
             "Appearance",
+            #[cfg(feature = "visualizer")]
             "Visualizer",
             "Agent",
             "Permissions",
             "Sandbox",
+            #[cfg(feature = "voice")]
             "Voice",
             "Access",
         ] {

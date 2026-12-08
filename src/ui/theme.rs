@@ -269,9 +269,11 @@ macro_rules! colors {
         $( pub fn $name() -> Hsla { c(p().$name) } )*
 
         /// The colours a visualizer scene can name.
+        #[cfg(feature = "visualizer")]
         pub const COLOR_NAMES: &[&str] = &[$(stringify!($name)),*];
 
         /// The colour called `name` in the theme in use.
+        #[cfg(feature = "visualizer")]
         pub fn color_named(name: &str) -> Option<Hsla> {
             match name {
                 $(stringify!($name) => Some($name()),)*

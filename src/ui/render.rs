@@ -232,33 +232,37 @@ impl MageView {
             );
 
         // Talking: click to say a prompt (ctrl-x v); what the assistant is doing.
-        let listening = self.voice.listening.is_some();
-        meta = meta
-            .child(div().text_color(theme::muted()).child("·"))
-            .child(
-                div()
-                    .id("meta-voice")
-                    .cursor_pointer()
-                    .hover(|d| d.underline())
-                    .text_color(if listening {
-                        theme::error()
-                    } else {
-                        theme::muted()
-                    })
-                    .child(if listening { "listening…" } else { "talk" })
-                    .on_click(cx.listener(|this, _, window, cx| this.listen(window, cx))),
-            );
-        if self.voice.assistant.is_some() {
-            meta = meta.child(
-                div()
-                    .id("meta-voice-on")
-                    .cursor_pointer()
-                    .text_color(theme::success())
-                    .child("voice on")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.voice_command("off", window, cx)),
-                    ),
-            );
+        #[cfg(feature = "voice")]
+        {
+            let listening = self.voice.listening.is_some();
+            meta = meta
+                .child(div().text_color(theme::muted()).child("·"))
+                .child(
+                    div()
+                        .id("meta-voice")
+                        .cursor_pointer()
+                        .hover(|d| d.underline())
+                        .text_color(if listening {
+                            theme::error()
+                        } else {
+                            theme::muted()
+                        })
+                        .child(if listening { "listening…" } else { "talk" })
+                        .on_click(cx.listener(|this, _, window, cx| this.listen(window, cx))),
+                );
+            if self.voice.assistant.is_some() {
+                meta =
+                    meta.child(
+                        div()
+                            .id("meta-voice-on")
+                            .cursor_pointer()
+                            .text_color(theme::success())
+                            .child("voice on")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.voice_command("off", window, cx)
+                            })),
+                    );
+            }
         }
 
         // The permission mode, when it isn't the normal one.
@@ -1879,9 +1883,6 @@ impl Render for MageView {
             .on_action(
                 cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &super::ToggleVisualizer, _, cx| this.toggle_visualizer(cx)),
-            )
             .on_action(cx.listener(|this, _: &CycleAgent, _, cx| this.cycle_agent(cx)))
             .on_action(cx.listener(|this, _: &CycleEffort, _, cx| this.cycle_effort(cx)))
             .on_action(cx.listener(|this, _: &CycleRecentModel, _, cx| this.cycle_recent_model(cx)))
@@ -1895,7 +1896,6 @@ impl Render for MageView {
                 }),
             )
             .on_action(cx.listener(|this, _: &CopyLast, _, cx| this.copy_last(cx)))
-            .on_action(cx.listener(|this, _: &Listen, window, cx| this.listen(window, cx)))
             .on_action(cx.listener(|this, _: &super::OpenEditor, _, cx| this.open_editor(cx)))
             .on_action(cx.listener(|this, _: &super::StashPrompt, _, cx| this.stash_prompt("", cx)))
             .on_action(cx.listener(|this, _: &super::ToggleTerminal, window, cx| {
@@ -1920,8 +1920,21 @@ impl Render for MageView {
             .on_action(
                 cx.listener(|this, _: &CloseTabArmed, window, cx| this.close_tab_armed(window, cx)),
             )
-            .child(self.render_title_bar(window, cx))
-            .children(self.render_visualizer(cx));
+            .child(self.render_title_bar(window, cx));
+        #[cfg(feature = "voice")]
+        {
+            root =
+                root.on_action(cx.listener(|this, _: &Listen, window, cx| this.listen(window, cx)));
+        }
+        // The scenery, under the title bar.
+        #[cfg(feature = "visualizer")]
+        {
+            root = root
+                .on_action(cx.listener(|this, _: &super::ToggleVisualizer, _, cx| {
+                    this.toggle_visualizer(cx)
+                }))
+                .children(self.render_visualizer(cx));
+        }
         // Below the title bar: the conversation, and the sidebar beside it (or the kanban),
         // with the left bar when it's on, and the terminal pane on the side it's docked to.
         let terminal = self

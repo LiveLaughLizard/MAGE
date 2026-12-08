@@ -116,6 +116,7 @@ pub struct Config {
     pub notes: crate::notes::Settings,
     /// An outside memory service (`[memory_service]`, from the user's own config only).
     pub memory_service: crate::memory_service::Settings,
+    #[cfg(feature = "voice")]
     /// Talking to mage (`[voice]`, from the user's own config only).
     pub voice: crate::voice::Settings,
     /// The `desktop` tool (`[desktop]`, from the user's own config only).
@@ -287,7 +288,10 @@ impl Config {
                 // A project doesn't choose where commands run, or where memories go.
                 layer.shell = Default::default();
                 layer.memory_service = Default::default();
-                layer.voice = Default::default();
+                #[cfg(feature = "voice")]
+                {
+                    layer.voice = Default::default();
+                }
                 layer.desktop = Default::default();
             }
             config.overlay(layer);
@@ -432,6 +436,7 @@ impl Config {
         if layer.memory_service.name().is_some() {
             self.memory_service = layer.memory_service;
         }
+        #[cfg(feature = "voice")]
         if layer.voice != Default::default() {
             self.voice = layer.voice;
         }

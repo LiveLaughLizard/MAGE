@@ -75,6 +75,7 @@ impl MageView {
             },
             false,
         ));
+        #[cfg(feature = "voice")]
         items.push(item(
             "speak_replies",
             "Speak replies (read every answer aloud; [voice] in the config picks the voice)",
@@ -346,7 +347,9 @@ impl MageView {
                     choice("allow", "Allow", now == "allow"),
                 ]
             }
+            #[cfg(feature = "visualizer")]
             Some("visualizer_scene") => self.visualizer_scene_choices(),
+            #[cfg(feature = "voice")]
             Some("voice_listener") => {
                 let current = self.ws.config.voice.listener().to_owned();
                 [
@@ -371,6 +374,7 @@ impl MageView {
                 .map(|(_, id, title)| choice(id, title, current == id))
                 .collect()
             }
+            #[cfg(feature = "voice")]
             Some("voice_speaker") => {
                 let current = self.ws.config.voice.speaker().to_owned();
                 let options = [
@@ -414,8 +418,11 @@ impl MageView {
                     .map(|v| choice(v.name, &v.label(), current == v.name))
                     .collect()
             }
+            #[cfg(feature = "visualizer")]
             Some("visualizer_motion") => self.visualizer_motion_choices(),
+            #[cfg(feature = "visualizer")]
             Some("visualizer_drive") => self.visualizer_drive_choices(),
+            #[cfg(feature = "visualizer")]
             Some(key) => super::visualizer::Anim::from_setting_key(key)
                 .map(|anim| self.visualizer_choices(anim))
                 .unwrap_or_default(),
@@ -530,6 +537,7 @@ impl MageView {
                 }
                 cx.notify();
             }
+            #[cfg(feature = "voice")]
             "voice_speaker" | "kokoro_voice" | "voice_listener" => {
                 let field = match key {
                     "voice_speaker" => "speak",
@@ -564,6 +572,7 @@ impl MageView {
                 crate::state::State::update(|s| s.theme = Some(value.to_owned()));
                 cx.refresh_windows();
             }
+            #[cfg(feature = "voice")]
             "speak_replies" => {
                 let on = value == "on";
                 crate::state::State::update(|s| s.speak_replies = Some(on));
@@ -572,10 +581,15 @@ impl MageView {
                 }
                 cx.notify();
             }
+            #[cfg(feature = "visualizer")]
             "visualizer" => self.set_visualizer(value == "on", cx),
+            #[cfg(feature = "visualizer")]
             "visualizer_scene" => self.set_visualizer_scene(value, cx),
+            #[cfg(feature = "visualizer")]
             "visualizer_motion" => self.set_visualizer_motion(value, cx),
+            #[cfg(feature = "visualizer")]
             "visualizer_drive" => self.set_visualizer_drive(value, cx),
+            #[cfg(feature = "visualizer")]
             key if super::visualizer::Anim::from_setting_key(key).is_some() => {
                 if let Some(anim) = super::visualizer::Anim::from_setting_key(key) {
                     self.set_visualizer_metric(anim, crate::vitals::Metric::parse(value), cx);

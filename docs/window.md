@@ -205,6 +205,9 @@ this computer, so nothing you say or hear is sent anywhere.
   second colour). **⤢** fills the window with it, and **×** closes it until the voice is
   next used.
 
+Builds made without the `voice` feature have none of this (see
+[build types](install.md#build-types)).
+
 **Choosing voices.** Settings → Voice has **Heard by** (Moonshine, or whisper.cpp or
 OpenAI), **Spoken by** (Kokoro, or OpenAI, Piper, espeak-ng or macOS's `say`), and
 Kokoro's **Voice**: 28 American and British English voices, listed best first with their
@@ -276,6 +279,9 @@ don't name sessions.
   Headless runs repair a session automatically when you continue it with `-s`.
 
 ## The visualizer
+
+It's left out of builds made without the `visualizer` feature (see
+[build types](install.md#build-types)).
 
 `ctrl-x g` (or `/visualizer`, or Settings → Visualizer) shows a strip of scenery under
 the title bar that moves with the computer: a mage's tower at night. Each moving part

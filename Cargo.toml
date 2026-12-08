@@ -147,7 +147,7 @@ lang-c = ["dep:tree-sitter-c"]
 lang-cpp = ["dep:tree-sitter-cpp"]
 lang-java = ["dep:tree-sitter-java"]
 languages = ["lang-rust", "lang-typescript", "lang-javascript", "lang-python", "lang-go", "lang-c", "lang-cpp", "lang-java"]
-default = ["cloud", "china", "intl", "yolo", "languages", "web-ui", "kanban", "local-voice"]
+default = ["cloud", "china", "intl", "yolo", "languages", "web-ui", "kanban", "voice", "local-voice", "visualizer"]
 # Hosted providers (Anthropic, OpenAI, Gemini, Bedrock, Vertex AI, Azure, OpenRouter, ...)
 # and the webfetch tool.
 # Its kanban reaches the internet too.
@@ -168,9 +168,15 @@ web-ui = ["dep:axum", "dep:axum-server"]
 # and as `mage run --permission-mode auto`. Leave it out for builds that must keep a
 # human approving risky actions.
 yolo = []
+# Talking to MAGE: ctrl-x v, the hands-free assistant (/voice), reading answers aloud
+# and Settings → Voice. Without it, a build has no voice at all.
+voice = []
 # Voice on this computer: Kokoro reads answers aloud and Moonshine hears you (the models
 # ship alongside MAGE or download on first use; see src/local_voice).
-local-voice = ["dep:ort", "dep:cpal"]
+local-voice = ["voice", "dep:ort", "dep:cpal"]
+# The scenery under the title bar that moves with this computer (ctrl-x g, /visualizer,
+# Settings → Visualizer).
+visualizer = []
 # Always run shell commands in the bubblewrap sandbox; it can't be turned off, and
 # without bwrap shell commands are refused.
 force-sandbox = []

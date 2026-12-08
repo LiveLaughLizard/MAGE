@@ -12,6 +12,7 @@ mod memory;
 mod picker;
 mod providers;
 pub mod render;
+#[cfg(feature = "visualizer")]
 mod scene;
 mod select;
 mod settings;
@@ -23,7 +24,9 @@ mod titlebar;
 mod undo;
 mod video;
 mod view;
+#[cfg(feature = "visualizer")]
 mod visualizer;
+#[cfg(feature = "voice")]
 mod voice;
 #[cfg(feature = "local-voice")]
 mod voice_orb;
@@ -110,11 +113,13 @@ pub(crate) const KEYMAP: &[(&str, &str)] = &[
     ("alt-1-5", "Open a recent session (start screen)"),
     ("ctrl-x k", "Skills"),
     ("ctrl-x b", "Toggle sidebar"),
+    #[cfg(feature = "visualizer")]
     (
         "ctrl-x g",
         "Visualizer: scenery that moves with this computer",
     ),
     ("ctrl-x y", "Copy last response"),
+    #[cfg(feature = "voice")]
     ("ctrl-x v", "Talk: say a prompt (again to stop)"),
     ("ctrl-x o", "Write the prompt in your editor ($EDITOR)"),
     ("ctrl-`", "Terminal pane: open, focus, hide"),
@@ -178,8 +183,10 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-4", OpenRecent4, ws),
         KeyBinding::new("alt-5", OpenRecent5, ws),
         KeyBinding::new("ctrl-x b", ToggleSidebar, ws),
+        #[cfg(feature = "visualizer")]
         KeyBinding::new("ctrl-x g", ToggleVisualizer, ws),
         KeyBinding::new("ctrl-x y", CopyLast, ws),
+        #[cfg(feature = "voice")]
         KeyBinding::new("ctrl-x v", Listen, ws),
         KeyBinding::new("ctrl-x q", Quit, ws),
         KeyBinding::new("ctrl-x o", OpenEditor, ws),

@@ -5,6 +5,13 @@ release's description, so write it before tagging.
 
 ## Unreleased
 
+### Builds without the voice or the visualizer
+
+- Two new Cargo features, both on by default: `voice` (talking to MAGE, reading answers
+  aloud, Settings → Voice) and `visualizer` (the scenery under the title bar). Leave
+  either off a build and its code, settings, commands and keys aren't in it.
+  `local-voice` now includes `voice`. See [build types](docs/install.md#build-types).
+
 ### The terminal docks to any side
 
 - The terminal pane's **⋯** button (top right) moves it to the top, bottom, left or
