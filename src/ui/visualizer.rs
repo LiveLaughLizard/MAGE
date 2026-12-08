@@ -1457,6 +1457,8 @@ mod tests {
     #[test]
     fn a_probe_frame_comes_at_once_and_its_cost_counts() {
         let mut scene = Visualizer::new();
+        // The default pace, whatever is saved in Settings on this computer.
+        scene.motion = Motion::Calm;
         scene.probe_at = Instant::now();
         scene.note_cost(Duration::from_millis(1));
         assert!(scene.probing);
