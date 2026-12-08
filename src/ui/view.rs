@@ -1709,7 +1709,11 @@ impl MageView {
         }
         if self.terminal.as_ref().is_none_or(|t| t.read(cx).exited) {
             let cwd = self.ws.cwd.clone();
-            self.terminal = Some(cx.new(|cx| super::terminal::TerminalPane::new(&cwd, cx)));
+            let pane = cx.new(|cx| super::terminal::TerminalPane::new(&cwd, cx));
+            // Docked to another side, it's laid out again.
+            cx.subscribe(&pane, |_, _, _: &super::terminal::Docked, cx| cx.notify())
+                .detach();
+            self.terminal = Some(pane);
         }
         self.terminal_open = true;
         if let Some(terminal) = &self.terminal {

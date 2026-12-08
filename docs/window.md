@@ -107,14 +107,19 @@ tab.
 
 ### Terminal pane
 
-**`` ctrl-` ``** opens a terminal at the bottom of the window: your shell, in the project
+**`` ctrl-` ``** opens a terminal in the window (at the bottom, at first): your shell, in the project
 directory, with colors, full-screen programs and scrollback (the mouse wheel). While it
 has focus every key goes to the shell (ctrl-c, esc, tab, ctrl-d) except MAGE's ctrl-x
 chords and the pane's own keys below; `` ctrl-` `` again hides it (the shell keeps
 running) and goes back to the prompt.
 
-- **Resize** by dragging the divider along its top edge, or with **ctrl-up/down** (a
-  line at a time) and **ctrl-shift-up/down** (eight lines). The height is remembered.
+- **Move it** to the top, bottom, left or right of the window with the **⋯** button at
+  its top right. Left or right, it stands beside the conversation, the whole height of
+  the window. The side is remembered.
+- **Resize** by dragging the divider on its inner edge (the one facing the
+  conversation), or with **ctrl-up/down** (a line at a time) and **ctrl-shift-up/down**
+  (eight lines); up makes it bigger, taller or wider. Its height (top or bottom) and
+  width (left or right) are remembered.
 - **Select** text with the mouse (double-click for a word, triple-click for a line,
   shift-click to extend). **ctrl-shift-c** copies it; **ctrl-shift-v** or
   **shift-insert** pastes (cmd-c and cmd-v on macOS). On Linux, selecting also fills

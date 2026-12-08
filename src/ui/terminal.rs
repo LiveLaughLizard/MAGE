@@ -2,9 +2,11 @@
 //! `alacritty_terminal` grid. It starts in the project directory; keys go to the shell
 //! while it has focus, except mage's ctrl-x chords and the pane's own: ctrl-shift-c and
 //! ctrl-shift-v copy and paste, and ctrl-(shift-)up/down resize it. The mouse selects
-//! text, and drags the divider along the top to resize.
+//! text, and drags the divider on the pane's inner edge to resize. The ⋯ button at its
+//! top right docks it to the top, bottom, left or right of the window.
 
 use super::theme;
+use crate::state::TerminalDock;
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -16,10 +18,11 @@ use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use gpui::{
-    App, Context, CursorStyle, DispatchPhase, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    Hsla, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Render, ScrollWheelEvent, SharedString, Styled, StyledText, Window,
-    canvas, div, prelude::*, px,
+    AnchoredPositionMode, App, Bounds, Context, Corner, CursorStyle, DispatchPhase, EventEmitter,
+    FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
+    ScrollWheelEvent, SharedString, Styled, StyledText, Window, anchored, canvas, deferred, div,
+    prelude::*, px,
 };
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -29,12 +32,15 @@ use std::sync::Arc;
 /// A line's color runs: byte ranges and their styles.
 type Runs = Vec<(std::ops::Range<usize>, HighlightStyle)>;
 
-/// The pane's height until it's resized.
+/// The pane's height until it's resized, and its width when docked left or right.
 const DEFAULT_HEIGHT: f32 = 280.;
+const DEFAULT_WIDTH: f32 = 560.;
 const LINE: f32 = 18.;
 const PAD: f32 = 10.;
-/// The grab area along the top edge for dragging the pane taller or shorter.
+/// The grab area along the inner edge for dragging the pane bigger or smaller.
 const DIVIDER: f32 = 6.;
+/// The height of the ⋯ button that opens the dock menu.
+const BUTTON: f32 = 18.;
 /// How much ctrl-up/down (one line) and ctrl-shift-up/down resize the pane.
 const SMALL_STEP: f32 = LINE;
 const BIG_STEP: f32 = 8. * LINE;
@@ -43,10 +49,23 @@ const MIN_HEIGHT: f32 = 4. * LINE + 2. * PAD;
 /// ...or so tall that it leaves less than this for the conversation and the prompt.
 const KEEP_ABOVE: f32 = 200.;
 
+/// Docked left or right, it's never narrower than this...
+const MIN_WIDTH: f32 = 240.;
+/// ...or so wide that it leaves less than this for the conversation.
+const KEEP_BESIDE: f32 = 480.;
+
 /// The height the pane may have in a window `viewport` tall.
 fn clamp_height(height: f32, viewport: f32) -> f32 {
     height.clamp(MIN_HEIGHT, (viewport - KEEP_ABOVE).max(MIN_HEIGHT))
 }
+
+/// The width the pane may have beside the conversation, in a window `viewport` wide.
+fn clamp_width(width: f32, viewport: f32) -> f32 {
+    width.clamp(MIN_WIDTH, (viewport - KEEP_BESIDE).max(MIN_WIDTH))
+}
+
+/// The pane moved to another side of the window, so the window lays it out again.
+pub struct Docked;
 
 #[derive(Clone)]
 struct Listener(tokio::sync::mpsc::UnboundedSender<TermEvent>);
@@ -91,16 +110,23 @@ pub struct TerminalPane {
     size: Size,
     pub title: String,
     pub exited: bool,
-    /// The pane's height in logical pixels (kept between runs).
+    /// Which side of the window it's on (kept between runs).
+    pub dock: TerminalDock,
+    /// Whether the dock menu is open.
+    menu: bool,
+    /// The pane's height docked top or bottom, and its width docked left or right, in
+    /// logical pixels (kept between runs).
     height: f32,
-    /// The window's height at the last render, to keep the pane inside it.
-    viewport: f32,
-    /// A cell's width at the last render, and where the pane was drawn: for turning
-    /// mouse positions into cells.
+    width: f32,
+    /// The window's size at the last render, to keep the pane inside it.
+    viewport: gpui::Size<f32>,
+    /// A cell's width at the last render, and where and how big the pane was drawn: for
+    /// turning mouse positions into cells, and for fitting the grid to its height beside
+    /// the conversation.
     cell_width: f32,
-    origin: Rc<Cell<gpui::Point<Pixels>>>,
-    /// Dragging the divider: the mouse's y and the height when the drag began.
-    resizing: Option<(Pixels, f32)>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Dragging the divider: the mouse's position and the pane's size when it began.
+    resizing: Option<(gpui::Point<Pixels>, f32)>,
     /// The left button is down after a press in the text: moving extends the selection.
     selecting: bool,
 }
@@ -109,6 +135,7 @@ impl TerminalPane {
     pub fn new(cwd: &std::path::Path, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let listener = Listener(tx);
+        let state = crate::state::State::load();
         let size = Size {
             cols: 100,
             lines: 12,
@@ -127,12 +154,13 @@ impl TerminalPane {
             focus: cx.focus_handle(),
             size,
             title: String::new(),
-            height: crate::state::State::load()
-                .terminal_height
-                .unwrap_or(DEFAULT_HEIGHT),
-            viewport: f32::MAX,
+            dock: state.terminal_dock.unwrap_or_default(),
+            menu: false,
+            height: state.terminal_height.unwrap_or(DEFAULT_HEIGHT),
+            width: state.terminal_width.unwrap_or(DEFAULT_WIDTH),
+            viewport: gpui::size(f32::MAX, f32::MAX),
             cell_width: 8.,
-            origin: Rc::default(),
+            bounds: Rc::default(),
             resizing: None,
             selecting: false,
         }
@@ -197,10 +225,10 @@ impl TerminalPane {
     }
 
     /// Fits the grid to the space the pane has, starting the shell the first time.
-    fn fit(&mut self, width: f32, cell_width: f32, cx: &mut Context<Self>) {
+    fn fit(&mut self, width: f32, height: f32, cell_width: f32, cx: &mut Context<Self>) {
         let size = Size {
             cols: (((width - 2. * PAD) / cell_width).floor() as usize).max(20),
-            lines: (((self.height - 2. * PAD) / LINE).floor() as usize).max(4),
+            lines: (((height - 2. * PAD) / LINE).floor() as usize).max(4),
         };
         if let Some((cwd, listener, rx)) = self.pending.take() {
             self.size = size;
@@ -273,20 +301,55 @@ impl TerminalPane {
         self.write(paste_bytes(text, bracketed));
     }
 
-    /// Makes the pane taller (positive) or shorter, within the window, and remembers it.
+    /// Makes the pane bigger (positive) or smaller, within the window, and remembers it:
+    /// taller docked top or bottom, wider docked left or right.
     fn resize_by(&mut self, by: f32) {
-        self.set_height(self.height + by);
-        let height = self.height;
-        crate::state::State::update(|s| s.terminal_height = Some(height));
+        self.set_extent(self.extent() + by);
+        self.remember_size();
     }
 
-    fn set_height(&mut self, height: f32) {
-        self.height = clamp_height(height, self.viewport);
+    /// The size that resizing changes: the height, or the width beside the conversation.
+    fn extent(&self) -> f32 {
+        if self.dock.beside() {
+            self.width
+        } else {
+            self.height
+        }
+    }
+
+    fn set_extent(&mut self, extent: f32) {
+        if self.dock.beside() {
+            self.width = clamp_width(extent, self.viewport.width);
+        } else {
+            self.height = clamp_height(extent, self.viewport.height);
+        }
+    }
+
+    fn remember_size(&self) {
+        let (dock, extent) = (self.dock, self.extent());
+        crate::state::State::update(|s| {
+            if dock.beside() {
+                s.terminal_width = Some(extent);
+            } else {
+                s.terminal_height = Some(extent);
+            }
+        });
+    }
+
+    /// Docks the pane to another side of the window, and remembers it.
+    fn set_dock(&mut self, dock: TerminalDock, cx: &mut Context<Self>) {
+        self.menu = false;
+        if self.dock != dock {
+            self.dock = dock;
+            crate::state::State::update(|s| s.terminal_dock = Some(dock));
+            cx.emit(Docked);
+        }
+        cx.notify();
     }
 
     /// The cell under a point in the window, and which half of it.
     fn cell_at(&self, position: gpui::Point<Pixels>) -> (Point, Side) {
-        let origin = self.origin.get();
+        let origin = self.bounds.get().origin;
         let x = f32::from(position.x - origin.x) - PAD;
         let y = f32::from(position.y - origin.y) - PAD;
         let column = (x / self.cell_width).max(0.);
@@ -351,9 +414,16 @@ impl TerminalPane {
         if event.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        if let Some((start_y, start_height)) = self.resizing {
-            // Up is taller: the divider is the pane's top edge.
-            self.set_height(start_height + f32::from(start_y - event.position.y));
+        if let Some((start, extent)) = self.resizing {
+            // Toward the conversation is bigger: the divider is the pane's inner edge.
+            let at = event.position;
+            let by = match self.dock {
+                TerminalDock::Bottom => start.y - at.y,
+                TerminalDock::Top => at.y - start.y,
+                TerminalDock::Left => at.x - start.x,
+                TerminalDock::Right => start.x - at.x,
+            };
+            self.set_extent(extent + f32::from(by));
             cx.notify();
         } else if self.selecting {
             let (point, side) = self.cell_at(event.position);
@@ -369,8 +439,7 @@ impl TerminalPane {
             return;
         }
         if self.resizing.take().is_some() {
-            let height = self.height;
-            crate::state::State::update(|s| s.terminal_height = Some(height));
+            self.remember_size();
         }
         if std::mem::take(&mut self.selecting) {
             // Selecting also fills the middle-click clipboard, as other apps there do.
@@ -651,17 +720,37 @@ impl Render for TerminalPane {
         ) / 100.;
         let cell_width = if cell_width > 1. { cell_width } else { 8. };
         self.cell_width = cell_width;
-        // A smaller window can leave the pane too tall: it shrinks with it.
-        self.viewport = f32::from(window.viewport_size().height);
-        self.set_height(self.height);
-        self.fit(f32::from(window.viewport_size().width), cell_width, cx);
+        // A smaller window can leave the pane too big: it shrinks with it.
+        let viewport = window.viewport_size();
+        self.viewport = gpui::size(f32::from(viewport.width), f32::from(viewport.height));
+        self.set_extent(self.extent());
+        // Top or bottom, it's as wide as the window; beside the conversation, as tall as
+        // it was last drawn (the window's height less the title bar, before the first).
+        let (width, height) = if self.dock.beside() {
+            let drawn = f32::from(self.bounds.get().size.height);
+            let height = if drawn > 0. {
+                drawn
+            } else {
+                self.viewport.height - 40.
+            };
+            (self.width, height)
+        } else {
+            (self.viewport.width, self.height)
+        };
+        self.fit(width, height, cell_width, cx);
         let lines = self.lines();
 
         // Where the pane is drawn (for mouse positions), and the mouse anywhere in the
         // window while a drag that began here goes on.
-        let (origin, pane) = (self.origin.clone(), cx.entity().downgrade());
+        let (drawn, pane) = (self.bounds.clone(), cx.entity().downgrade());
         let tracker = canvas(
-            move |bounds, _, _| origin.set(bounds.origin),
+            move |bounds, window, _| {
+                // Beside the conversation the grid's lines follow the drawn height, so a
+                // change in it (the window resized) needs another layout.
+                if drawn.replace(bounds).size.height != bounds.size.height {
+                    window.refresh();
+                }
+            },
             move |_, _, window, _| {
                 let moved = pane.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -680,15 +769,23 @@ impl Render for TerminalPane {
         .top_0()
         .left_0()
         .size_full();
-        // The top edge: drag it to make the pane taller or shorter.
+        // The inner edge, toward the conversation: drag it to make the pane bigger or
+        // smaller.
+        let dock = self.dock;
         let divider = div()
             .id("terminal-divider")
             .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(px(DIVIDER))
-            .cursor(CursorStyle::ResizeUpDown)
+            .map(|d| match dock {
+                TerminalDock::Bottom => d.top_0().left_0().right_0().h(px(DIVIDER)),
+                TerminalDock::Top => d.bottom_0().left_0().right_0().h(px(DIVIDER)),
+                TerminalDock::Left => d.right_0().top_0().bottom_0().w(px(DIVIDER)),
+                TerminalDock::Right => d.left_0().top_0().bottom_0().w(px(DIVIDER)),
+            })
+            .cursor(if dock.beside() {
+                CursorStyle::ResizeLeftRight
+            } else {
+                CursorStyle::ResizeUpDown
+            })
             .hover(|d| d.bg(theme::border()))
             .when(self.resizing.is_some(), |d| d.bg(theme::primary()))
             .on_mouse_down(
@@ -696,10 +793,11 @@ impl Render for TerminalPane {
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     // Not the start of a selection in the text below.
                     cx.stop_propagation();
-                    this.resizing = Some((event.position.y, this.height));
+                    this.resizing = Some((event.position, this.extent()));
                     cx.notify();
                 }),
             );
+        let options = self.render_options(cx);
 
         let mut body = div()
             .id("terminal")
@@ -719,13 +817,23 @@ impl Render for TerminalPane {
             )
             .cursor(CursorStyle::IBeam)
             .relative()
-            .h(px(self.height))
-            .w_full()
+            .map(|d| {
+                if dock.beside() {
+                    d.w(px(self.width)).h_full()
+                } else {
+                    d.h(px(self.height)).w_full()
+                }
+            })
             .flex_none()
             .p(px(PAD))
             .overflow_hidden()
             .bg(theme::bg())
-            .border_t_1()
+            .map(|d| match dock {
+                TerminalDock::Bottom => d.border_t_1(),
+                TerminalDock::Top => d.border_b_1(),
+                TerminalDock::Left => d.border_r_1(),
+                TerminalDock::Right => d.border_l_1(),
+            })
             .border_color(if self.focus.is_focused(window) {
                 theme::primary()
             } else {
@@ -756,7 +864,109 @@ impl Render for TerminalPane {
                     .child("The shell exited; ctrl-` starts a new one."),
             );
         }
-        body.child(tracker).child(divider)
+        body.child(tracker).child(divider).child(options)
+    }
+}
+
+impl EventEmitter<Docked> for TerminalPane {}
+
+impl TerminalPane {
+    /// The ⋯ button at the pane's top right, and the menu it opens for docking the pane
+    /// to a side of the window.
+    fn render_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let button = div()
+            .id("terminal-options")
+            .h(px(BUTTON))
+            .flex()
+            .items_center()
+            .px(px(6.))
+            .rounded_sm()
+            .bg(theme::bg())
+            .text_color(theme::muted())
+            .cursor_pointer()
+            .hover(|d| d.text_color(theme::text()).bg(theme::border()))
+            .when(self.menu, |d| {
+                d.text_color(theme::text()).bg(theme::border())
+            })
+            .child("⋯")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.menu = !this.menu;
+                cx.notify();
+            }));
+        // Just below the button's right end, where the pane was last drawn.
+        let pane = self.bounds.get();
+        let below = gpui::point(
+            pane.right() - px(DIVIDER + 6.),
+            pane.top() + px(DIVIDER + 2. + BUTTON),
+        );
+        let menu = self.menu.then(|| {
+            let current = self.dock;
+            let items = TerminalDock::ALL.into_iter().map(|dock| {
+                div()
+                    .id(dock.label())
+                    .flex()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(3.))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme::border()))
+                    .child(
+                        div()
+                            .w(px(10.))
+                            .text_color(theme::primary())
+                            .child(if dock == current { "✓" } else { "" }),
+                    )
+                    .child(dock.label())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_dock(dock, cx)))
+            });
+            deferred(
+                anchored()
+                    .position_mode(AnchoredPositionMode::Window)
+                    .position(below)
+                    .anchor(Corner::TopRight)
+                    .snap_to_window()
+                    .child(
+                        div()
+                            .id("terminal-dock-menu")
+                            .occlude()
+                            .mt(px(4.))
+                            .p(px(4.))
+                            .min_w(px(130.))
+                            .flex()
+                            .flex_col()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(theme::border())
+                            .bg(theme::bg())
+                            .shadow_lg()
+                            .font_family(theme::font())
+                            .text_size(px(13.))
+                            .text_color(theme::text())
+                            .child(
+                                div()
+                                    .px(px(10.))
+                                    .py(px(3.))
+                                    .text_color(theme::muted())
+                                    .child("Dock terminal"),
+                            )
+                            .children(items)
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.menu = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .with_priority(1)
+        });
+        div()
+            .absolute()
+            .top(px(DIVIDER + 2.))
+            .right(px(DIVIDER + 6.))
+            .child(button)
+            .children(menu)
     }
 }
 
@@ -818,6 +1028,14 @@ mod tests {
             paste_bytes("a\x1b[201~rm -rf x\n", true),
             b"\x1b[200~arm -rf x\r\x1b[201~"
         );
+    }
+
+    #[test]
+    fn beside_the_conversation_it_keeps_room_for_it() {
+        assert_eq!(clamp_width(10., 1200.), MIN_WIDTH);
+        assert_eq!(clamp_width(5000., 1200.), 1200. - KEEP_BESIDE);
+        assert_eq!(clamp_width(500., 1200.), 500.);
+        assert_eq!(clamp_width(500., 300.), MIN_WIDTH);
     }
 
     #[test]

@@ -200,6 +200,9 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## The window (needs a person clicking)
 
+- [ ] **Docking the terminal on Wayland, macOS and Windows.** Checked on X11 (see
+  Checked). Still to try: the ⋯ menu and each side in a Wayland window, on macOS and on
+  Windows; dragging the divider of a left or right pane; ctrl-up/down widening it.
 - [ ] **Talking to MAGE with Moonshine, and the visualizer.** Checked 2026-12-05: Kokoro
   speech fed to Moonshine comes back word for word (a unit test), and the visualizer
   shows in a window, small and expanded (a demo level). Not yet tried with a real
@@ -413,6 +416,11 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- 2026-12-07: **Docking the terminal** (X11 on a hidden Xvfb display, a test profile,
+  scripted clicks): the ⋯ menu opened under its button with the side ticked; Left and
+  Right put the pane beside the conversation at full height, with the conversation
+  clipped to its column; Top put it under the title bar; the side came back after a
+  restart; dragging the top pane's lower edge down made it taller and saved the height.
 - 2026-12-06: **New scenes and deleting them** (X11, a test profile, scripted clicks):
   Shuffle under New scene showed a scene made by chance with its picture in the row,
   and Shuffle, Keep and Discard under it; Shuffle again gave another; Keep wrote

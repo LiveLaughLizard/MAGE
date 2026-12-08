@@ -1923,11 +1923,24 @@ impl Render for MageView {
             .child(self.render_title_bar(window, cx))
             .children(self.render_visualizer(cx));
         // Below the title bar: the conversation, and the sidebar beside it (or the kanban),
-        // with the left bar when it's on.
+        // with the left bar when it's on, and the terminal pane on the side it's docked to.
+        let terminal = self
+            .terminal
+            .clone()
+            .filter(|_| self.terminal_open)
+            .map(|t| (t.read(cx).dock, t));
+        let docked = |side: crate::state::TerminalDock| {
+            terminal
+                .as_ref()
+                .filter(|(dock, _)| *dock == side)
+                .map(|(_, t)| t.clone())
+        };
+        use crate::state::TerminalDock as Dock;
         let mut body = div().flex_1().min_h_0().flex().flex_row();
         if self.kanban_bar() {
             body = body.child(self.render_app_bar(cx));
         }
+        body = body.children(docked(Dock::Left));
         #[cfg(feature = "kanban")]
         let kanban = self.showing_kanban.then(|| self.kanban.clone()).flatten();
         #[cfg(not(feature = "kanban"))]
@@ -1936,18 +1949,25 @@ impl Render for MageView {
             #[cfg(feature = "kanban")]
             Some(view) => body = body.child(div().flex_1().min_w_0().h_full().child(view)),
             _ => {
-                body = body.child(div().flex_1().min_w_0().h_full().child(main));
+                // Clipped, so with the terminal docked beside it nothing spills over it.
+                body = body.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(main),
+                );
                 if sidebar {
                     body = body.child(self.render_sidebar(cx));
                 }
             }
         }
-        root = root.child(body);
-        if self.terminal_open
-            && let Some(terminal) = &self.terminal
-        {
-            root = root.child(terminal.clone());
-        }
+        body = body.children(docked(Dock::Right));
+        root = root
+            .children(docked(Dock::Top))
+            .child(body)
+            .children(docked(Dock::Bottom));
 
         if let Some((picker, _)) = &self.picker {
             root = root.child(

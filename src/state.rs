@@ -41,6 +41,12 @@ pub struct State {
     /// The terminal pane's height in logical pixels, as last dragged or resized.
     #[serde(default)]
     pub terminal_height: Option<f32>,
+    /// Which side of the window the terminal pane is docked to, from its options menu.
+    #[serde(default)]
+    pub terminal_dock: Option<TerminalDock>,
+    /// The terminal pane's width in logical pixels when it's docked left or right.
+    #[serde(default)]
+    pub terminal_width: Option<f32>,
     /// Toggled with ctrl-x g, /visualizer or Settings: the scenery under the title bar.
     #[serde(default)]
     pub visualizer: Option<bool>,
@@ -93,5 +99,34 @@ impl State {
         if state != before {
             state.save();
         }
+    }
+}
+
+/// Where the terminal pane sits in the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalDock {
+    Top,
+    #[default]
+    Bottom,
+    Left,
+    Right,
+}
+
+impl TerminalDock {
+    pub const ALL: [TerminalDock; 4] = [Self::Top, Self::Bottom, Self::Left, Self::Right];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Top => "Top",
+            Self::Bottom => "Bottom",
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+
+    /// Whether the pane stands beside the conversation (so its width is what resizes).
+    pub fn beside(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
     }
 }

@@ -5,6 +5,13 @@ release's description, so write it before tagging.
 
 ## Unreleased
 
+### The terminal docks to any side
+
+- The terminal pane's **⋯** button (top right) moves it to the top, bottom, left or
+  right of the window. Left or right it stands beside the conversation, full height,
+  and resizes by its width. MAGE remembers the side and both sizes. See
+  [the window](docs/window.md#terminal-pane).
+
 ### Fluid motion, and easier scenes
 
 - **Motion: fluid** in Settings → Visualizer moves the scene with every picture the
