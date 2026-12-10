@@ -33,6 +33,10 @@ enum Control {
         std::rc::Rc<super::scene::Scene>,
         Vec<(&'static str, &'static str)>,
     ),
+    /// Things to tick, under a header for each category (with the first item's
+    /// description beside it); a click ticks or unticks one (its id is the value given to
+    /// `set_setting`).
+    Checklist(Vec<PickerItem>),
     /// A one-line text field, and a button that applies what's typed (enter does too).
     #[cfg_attr(not(feature = "kanban"), allow(dead_code))]
     Text(Entity<TextInput>, &'static str),
@@ -83,6 +87,17 @@ fn short(item: &PickerItem) -> String {
         .unwrap_or(&item.title)
         .trim()
         .to_owned()
+}
+
+/// Whether a row of choices would leave too little room beside it for the setting's
+/// name and help, so it goes under them instead: more than six, or labels about 300
+/// pixels wide in all (a character is about 8, and each button's padding 20).
+fn choices_crowd(items: &[PickerItem]) -> bool {
+    let width: usize = items
+        .iter()
+        .map(|i| short(i).chars().count() * 8 + 20)
+        .sum();
+    items.len() > 6 || width > 300
 }
 
 /// What a choice means: its description, or the part of its title after a colon.
@@ -376,6 +391,33 @@ impl MageView {
                 help: "The model explore subagents use to search the code. Auto picks a smaller, faster one from the main model's provider.",
                 control: Control::List(choices("explorer_model")),
             },
+        ]);
+        rows.push(Row {
+            key: "pool",
+            section: "Agent",
+            title: "Spread agents across servers",
+            help: "When two or more of your servers run the same model, each new agent starts on the one with the least work and stays there, so it keeps its cache. Your own conversation counts as one. Off: agents use the model they ask for.",
+            control: Control::Switch(self.ws.config.pool.on()),
+        });
+        if self.ws.config.pool.on() {
+            rows.extend([
+                Row {
+                    key: "pool_servers",
+                    section: "Agent",
+                    title: "Servers in the pool (advanced)",
+                    help: "Which servers agents may go to. Ticking or unticking one below chooses by hand.",
+                    control: Control::Choices(choices("pool_servers")),
+                },
+                Row {
+                    key: "pool_members",
+                    section: "Agent",
+                    title: "Servers",
+                    help: "Automatic: agents only move between servers whose model has the same name. Ticked by hand: any ticked server stands in for any other, so tick only servers that run the same model.",
+                    control: Control::Checklist(choices("pool_members")),
+                },
+            ]);
+        }
+        rows.extend([
             Row {
                 key: "learning",
                 section: "Agent",
@@ -884,7 +926,8 @@ impl MageView {
         let compact = row.help.is_empty();
         // A long row of choices goes under the text rather than squeezing it.
         let stacked = match &row.control {
-            Control::Choices(items) => items.len() > 6,
+            Control::Choices(items) => choices_crowd(items),
+            Control::Checklist(_) => true,
             #[cfg(feature = "visualizer")]
             Control::ScenePreview(..) => true,
             _ => false,
@@ -921,7 +964,7 @@ impl MageView {
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| match key {
                         "sandbox" | "network" | "server_compaction" | "clear_tool_results"
-                        | "learning" | "update_check" => this.toggle_setting(key, cx),
+                        | "learning" | "update_check" | "pool" => this.toggle_setting(key, cx),
                         "sidebar" => this.toggle_sidebar(window, cx),
                         #[cfg(feature = "voice")]
                         "voice_assistant" => {
@@ -1056,6 +1099,105 @@ impl MageView {
                     )
                     .child(bar)
                     .into_any_element()
+            }
+            Control::Checklist(items) => {
+                let mut list = div()
+                    .w_full()
+                    .bg(theme::prompt_bg())
+                    .border_1()
+                    .border_color(theme::border())
+                    .flex()
+                    .flex_col();
+                if items.is_empty() {
+                    list = list.child(
+                        div()
+                            .px(px(12.))
+                            .py(px(6.))
+                            .text_color(theme::muted())
+                            .child("No local servers are set up; add them in Providers."),
+                    );
+                }
+                // A server's names under its own header, with what it's doing.
+                let mut server = None;
+                for (n, item) in items.iter().enumerate() {
+                    let (value, ticked, disabled) = (item.id.clone(), item.current, item.disabled);
+                    if item.category != server {
+                        server = item.category.clone();
+                        list = list.child(
+                            div()
+                                .px(px(12.))
+                                .pt(px(if n == 0 { 6. } else { 10. }))
+                                .pb(px(2.))
+                                .flex()
+                                .flex_row()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .text_color(theme::text())
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(server.clone().unwrap_or_default()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(theme::SMALL_SIZE)
+                                        .text_color(theme::muted())
+                                        .child(item.description.clone().unwrap_or_default()),
+                                ),
+                        );
+                    }
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(format!("setting-{key}-item-{n}")))
+                            .pl(px(28.))
+                            .pr(px(12.))
+                            .py(px(5.))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.))
+                            .when(!disabled, |d| {
+                                d.cursor_pointer().hover(|d| d.bg(theme::raised_high()))
+                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(16.))
+                                    .border_1()
+                                    .border_color(if ticked {
+                                        theme::primary()
+                                    } else {
+                                        theme::border()
+                                    })
+                                    .bg(if ticked {
+                                        theme::primary()
+                                    } else {
+                                        theme::raised()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(theme::SMALL_SIZE)
+                                    .text_color(theme::bg())
+                                    .child(if ticked { "✓" } else { "" }),
+                            )
+                            .child(
+                                div()
+                                    .text_color(if disabled {
+                                        theme::muted()
+                                    } else {
+                                        theme::text()
+                                    })
+                                    .child(item.title.clone()),
+                            )
+                            .when(!disabled, |d| {
+                                d.on_click(cx.listener(move |this, _, window, cx| {
+                                    this.set_setting(key, &value, window, cx)
+                                }))
+                            }),
+                    );
+                }
+                list = list.child(div().h(px(6.)));
+                list.into_any_element()
             }
             Control::Info(text) => div()
                 .flex_none()
@@ -1227,6 +1369,34 @@ mod tests {
             (short(&effort), meaning(&effort).as_deref()),
             ("high".into(), Some("Thorough"))
         );
+    }
+
+    #[test]
+    fn long_rows_of_choices_go_under_the_text() {
+        let row = |labels: &[&str]| -> Vec<PickerItem> {
+            labels
+                .iter()
+                .map(|l| PickerItem {
+                    id: (*l).into(),
+                    title: (*l).into(),
+                    ..Default::default()
+                })
+                .collect()
+        };
+        assert!(!choices_crowd(&row(&["Build", "Plan"])));
+        assert!(!choices_crowd(&row(&["Automatic", "Chosen"])));
+        assert!(choices_crowd(&row(&[
+            "5 requests",
+            "10 requests",
+            "20 requests",
+            "50 requests"
+        ])));
+        assert!(choices_crowd(&row(&[
+            "Normal",
+            "Accept edits",
+            "Review edits",
+            "YOLO"
+        ])));
     }
 
     #[test]

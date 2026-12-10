@@ -42,6 +42,8 @@ pub struct SubagentEnv {
     /// may nest.
     pub depth: u32,
     pub max_depth: u32,
+    /// The servers agents are spread across (`[pool]`); empty when it's off.
+    pub pool: crate::pool::Pool,
 }
 
 impl SubagentEnv {
@@ -66,12 +68,19 @@ impl SubagentEnv {
             limit: Arc::new(tokio::sync::Semaphore::new(max_parallel)),
             depth: 0,
             max_depth: 2,
+            pool: crate::pool::Pool::default(),
         }
     }
 
     /// How deep agents may nest (1: only the main agent starts them; at most 5).
     pub fn with_max_depth(mut self, max_depth: u32) -> SubagentEnv {
         self.max_depth = max_depth.clamp(1, 5);
+        self
+    }
+
+    /// Spreads the agents started from here across `pool`.
+    pub fn with_pool(mut self, pool: crate::pool::Pool) -> SubagentEnv {
+        self.pool = pool;
         self
     }
 
@@ -90,6 +99,7 @@ impl SubagentEnv {
                 limit: Arc::new(tokio::sync::Semaphore::new(self.max_parallel)),
                 depth: self.depth + 1,
                 max_depth: self.max_depth,
+                pool: self.pool.clone(),
             })
         })
     }
@@ -915,21 +925,25 @@ fn start(
         ));
     }
     // A fork always runs on the model whose conversation it continues.
-    let (model_ref, endpoint, model) = if fork {
+    // Other agents may go to a less busy server in the pool, and stay there; the lease
+    // keeps its place counted until the agent is done.
+    let (model_ref, endpoint, model, lease) = if fork {
         (
             config.model_ref.clone(),
             config.endpoint.clone(),
             config.model.clone(),
+            None,
         )
     } else {
-        let model_ref = crate::subagents::choose_model(
+        let wanted = crate::subagents::choose_model(
             &def,
             &env.parent_model,
             &env.registry,
             env.small_model.as_deref(),
         );
+        let (model_ref, lease) = env.pool.place(&wanted);
         match env.registry.resolve(&model_ref) {
-            Ok((p, m)) => (model_ref, p.endpoint.clone(), m),
+            Ok((p, m)) => (model_ref, p.endpoint.clone(), m, lease),
             Err(error) => return Err(format!("Can't start {kind}: {error:#}")),
         }
     };
@@ -1098,6 +1112,7 @@ fn start(
     let call = call_id.to_owned();
     let task_id = id.clone();
     let handle = tokio::spawn(async move {
+        let _lease = lease;
         let info = task_info;
         let link = task_link;
         let status = |text: String| {
