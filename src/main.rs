@@ -60,6 +60,7 @@ mod org;
 mod patch;
 mod plugins;
 mod policy;
+mod pool;
 mod procs;
 mod profile;
 mod providers;

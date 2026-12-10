@@ -174,7 +174,8 @@ impl Workspace {
                     self.config.max_parallel_agents.unwrap_or(15),
                     self.config.subagent_max_steps.unwrap_or(60),
                 )
-                .with_max_depth(self.config.max_agent_depth.unwrap_or(2)),
+                .with_max_depth(self.config.max_agent_depth.unwrap_or(2))
+                .with_pool(self.registry.pool(&self.config.pool, &model_ref)),
             )),
             model,
             system,

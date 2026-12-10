@@ -144,8 +144,9 @@ a list for long ones like fonts and models, or a button for things that open or 
 The search box at the top finds a setting by name; esc closes the page.
 
 - **Providers:** connect providers with API keys, cloud sign-in or local servers.
-- **Agent:** the model, Build or Plan, reasoning effort, mode, the explorer model, and
-  Claude's server-side compaction and clearing of old tool results.
+- **Agent:** the model, Build or Plan, reasoning effort, mode, the explorer model,
+  spreading agents across servers that run the same model (and, under advanced, which
+  servers), and Claude's server-side compaction and clearing of old tool results.
 - **Appearance:** theme, font, the sidebar and the kanban bar.
 - **Visualizer:** the scenery under the title bar, how often it moves, its scenes, and
   which reading moves which part.

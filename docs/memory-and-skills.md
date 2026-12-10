@@ -198,6 +198,36 @@ agent's state and latest activity; click one for its transcript.
 Only `explore`, and your own agents whose file says `model: small`, use the explorer
 model. Every other subagent runs on the main model unless its file names one.
 
+### Spreading agents across servers
+
+When you run the same model on more than one server, say two vLLM nodes, MAGE can
+share the agents out between them. Turn on **Spread agents across servers** in Settings
+→ Agent. Each new agent then starts on whichever of those servers has the least work,
+and stays there for its whole life, so the prompt cache that server keeps for it stays
+warm. Your own conversation counts as one agent on its server, so agents go to the
+others first; a tie goes to the server the agent asked for. A `fork` always stays with
+the conversation it continues.
+
+The pool picks its servers itself: the local providers (`local = true`) whose model
+another local provider also runs, by the model's name. Servers that don't answer when
+MAGE starts are left out. Found this way, only servers whose model has the same name
+stand in for each other, so a small model on its own server is never swapped for a big
+one. Under **Servers in the pool (advanced)**, tick or untick servers to choose by hand;
+**Automatic** goes back. Servers ticked by hand all stand in for each other whatever
+their models are called (`qwen4` on one, `qwen4-35b` on another), so tick only servers
+that run the same model. The agent list shows which server each agent started on. In
+the config:
+
+```toml
+[pool]
+enabled = true
+# Without members the pool picks its servers itself; listed ones all stand in for each other.
+members = ["node-a/qwen4-35b", "node-b/qwen4-35b"]
+```
+
+The count is of MAGE's own agents, from every tab of one MAGE. Other programs using the
+same servers aren't counted.
+
 **Your own agents** are markdown files in `.mage/agents/`, `.claude/agents/` or
 `~/.config/mage/agents/`. Claude Code's agent files work as they are:
 
