@@ -421,6 +421,11 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- 2026-12-18 **Sandbox recovery on Linux.** Ran the binary against the mock provider.
+  Reading the warning in YOLO mode and printing a permission error on standard output
+  both allowed another call. A denied write outside the project led to one reply
+  without tools even when the shell returned success.
+
 - 2026-12-09: **Spreading agents across servers** (two 1Cat-vLLM nodes serving Qwen4-35B
   under two names each, a test profile): Settings → Agent showed the switch, Automatic
   and Chosen, and each node with its names ticked; unticking a name chose by hand and

@@ -162,6 +162,58 @@ fn output_of<'a>(results: &'a [(String, String)], title: &str) -> &'a str {
 }
 
 #[test]
+fn reading_sandbox_diagnostics_keeps_tools_available_in_yolo() {
+    let env = Env::new("sandbox-text");
+    let source = "Blocked by the sandbox: /home/example/file: Permission denied";
+    std::fs::write(env.project.join("source.txt"), source).unwrap();
+    let events = env.run(
+        &steps(json!([
+            ["bash", {"command": "cat source.txt"}],
+            ["bash", {"command": "echo continued"}]
+        ])),
+        &["--sandbox", "on"],
+    );
+    let results = results(&events);
+    assert!(output_of(&results, "cat source").contains(source));
+    assert_eq!(output_of(&results, "echo continued"), "continued");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sandbox_denial_gives_one_reply_without_tools() {
+    let env = Env::new("sandbox-denial");
+    // The sandbox permits writes in /tmp, so use Cargo's scratch directory as HOME.
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .canonicalize()
+        .unwrap();
+    if home.starts_with("/tmp") {
+        return;
+    }
+    let file = home.join(format!("sandbox-denial-{}", std::process::id()));
+    let prompt = steps(json!([
+        ["bash", {"command": format!("echo '{}: Permission denied'", file.display())}],
+        ["bash", {"command": format!("touch '{}' || echo failed", file.display())}],
+        ["bash", {"command": "echo should-never-run"}]
+    ]));
+    let output = env
+        .command(&prompt, &["--sandbox", "on"])
+        .env("HOME", &home)
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    let events = parse(&String::from_utf8_lossy(&output.stdout));
+    let results = results(&events);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!file.exists(), "{results:?}");
+    assert!(output_of(&results, "touch").contains("Blocked by the sandbox:"));
+    assert_eq!(results.len(), 2);
+    let requests = env.requests();
+    assert_eq!(requests.len(), 3);
+    let last: Value = serde_json::from_str(&requests[2]).unwrap();
+    assert!(last.get("tools").is_none());
+}
+
+#[test]
 fn yolo_mode_writes_outside_the_project_without_the_sandbox_stopping_it() {
     let env = Env::new("yolo-outside");
     // Under target/, outside the project and outside /tmp (which the sandbox lets

@@ -72,6 +72,11 @@ time (that label stays on those folders). It's weaker than on Linux and macOS:
 MAGE checks once at startup that the sandbox works; if it doesn't, it asks before
 commands outside the safe list.
 
+When a sandboxed command reports a denied write to your home directory outside the
+project on standard error, MAGE gives the model one reply without tools to explain
+what you can run yourself. Reading a file that mentions a sandbox block leaves
+tools available.
+
 Because the sandbox confines them, unknown commands don't need to ask. Settings →
 Sandbox has:
 - **Sandbox: on / off**

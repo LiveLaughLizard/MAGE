@@ -135,6 +135,8 @@ pub struct ToolMeta {
 }
 
 pub struct ToolOutput {
+    /// The shell detected a sandbox denial and the next reply should explain it.
+    pub sandbox_blocked: bool,
     pub content: String,
     pub is_error: bool,
     pub meta: ToolMeta,
@@ -153,6 +155,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: false,
             meta,
+            sandbox_blocked: false,
             images: Vec::new(),
         }
     }
@@ -165,6 +168,7 @@ impl ToolOutput {
                 title,
                 ..Default::default()
             },
+            sandbox_blocked: false,
             images: Vec::new(),
         }
     }
@@ -955,6 +959,7 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                         link: None,
                     },
                     content: text,
+                    sandbox_blocked: false,
                     images: Vec::new(),
                 }
             })
@@ -1353,9 +1358,6 @@ impl Drop for KillGroup {
     }
 }
 
-/// Marks a bash result whose command the sandbox stopped (the agent ends the turn).
-pub const SANDBOX_BLOCKED: &str = "Blocked by the sandbox:";
-
 /// The path a failed sandboxed command was refused, when it's one the sandbox guards:
 /// in the home folder, outside the project. Read-only places (`/nix/store`, `/usr`) and
 /// other users' files fail without a sandbox too, so they don't count.
@@ -1538,7 +1540,7 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
         anyhow::Ok(status)
     };
     let waited = tokio::time::timeout(Duration::from_secs(timeout), finished).await;
-    let (text, code) = match waited {
+    let (text, code, blocked_path) = match waited {
         Ok(result) => {
             let status = result?;
             let (out, err) = (drain(&out_sink), drain(&err_sink));
@@ -1546,13 +1548,20 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
             group.0 = None;
             let mut text = String::from_utf8_lossy(&out).into_owned();
             let err = String::from_utf8_lossy(&err);
+            // Check diagnostics before mixing in stdout or trimming the log. A command
+            // can handle a denied write and still exit successfully.
+            let blocked_path = if remote_none && sandbox.as_ref().is_some_and(|s| s.active()) {
+                sandbox_blocked(&err, &root, dirs::home_dir().as_deref())
+            } else {
+                None
+            };
             if !err.trim().is_empty() {
                 if !text.is_empty() && !text.ends_with('\n') {
                     text.push('\n');
                 }
                 text.push_str(&err);
             }
-            (text, status.code())
+            (text, status.code(), blocked_path)
         }
         Err(_) => {
             // Still running: a server, a watcher or a long build. Keep it going in
@@ -1606,11 +1615,9 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     }
     // A write the sandbox refused: the model can't fix it from here, and left alone it
     // tries workaround after workaround. The turn stops and the user is asked to run it.
-    let sandboxed = remote_none && sandbox.as_ref().is_some_and(|s| s.active());
-    // Not only failed commands: `rustup default stable || echo failed` exits 0.
-    if sandboxed && let Some(path) = sandbox_blocked(&text, &root, dirs::home_dir().as_deref()) {
+    if let Some(path) = &blocked_path {
         content.push_str(&format!(
-            "\n\n[mage] {SANDBOX_BLOCKED} this command tried to change {path}, outside the \
+            "\n\n[mage] Blocked by the sandbox: this command tried to change {path}, outside the \
              project, and the sandbox only lets commands write inside it. It is not a real \
              permission problem, and there is no workaround from inside: don't try again. Your \
              tools are off for your next reply, which ends the turn. In it, tell the user \
@@ -1631,6 +1638,7 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
             link: None,
         },
         content,
+        sandbox_blocked: blocked_path.is_some(),
         images: Vec::new(),
     })
 }
@@ -2068,6 +2076,7 @@ async fn webfetch(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput
             title: format!("WebFetch {url}"),
             ..Default::default()
         },
+        sandbox_blocked: false,
         images: Vec::new(),
     })
 }
@@ -2239,6 +2248,7 @@ async fn run_mcp(
             detail: is_error.then_some(text),
             ..Default::default()
         },
+        sandbox_blocked: false,
         images: Vec::new(),
     })
 }
@@ -2478,6 +2488,19 @@ pub(crate) mod tests {
         assert!(!ctx.sandbox_now().unwrap().active());
         *mode.lock().unwrap() = Mode::Normal;
         assert!(ctx.sandbox_now().unwrap().active());
+    }
+
+    #[tokio::test]
+    async fn printing_the_sandbox_message_is_an_ordinary_shell_result() {
+        let ctx = ctx(&std::env::current_dir().unwrap());
+        let output = bash(
+            &json!({"command": "echo 'Blocked by the sandbox:' >&2"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.content, "Blocked by the sandbox:");
+        assert!(!output.sandbox_blocked);
     }
 
     #[test]

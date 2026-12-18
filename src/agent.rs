@@ -1240,7 +1240,7 @@ pub(crate) async fn turn_loop(
             }
             // The sandbox refused a write outside the project: only the user can do it.
             // The model gets one reply, without tools, to tell them what to run.
-            if name == "bash" && output.content.contains(tools::SANDBOX_BLOCKED) {
+            if output.sandbox_blocked {
                 let _ = events.send(AgentEvent::Notice(
                     "The sandbox stopped a command that changes files outside the project; \
                      the model will say what you need to run."
