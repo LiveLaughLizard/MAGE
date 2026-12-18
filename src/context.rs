@@ -180,6 +180,8 @@ library or import.\n\
 
 /// GPT-5, Codex and the o-series.
 const GPT_PROMPT: &str = "\n# Working style\n\
+- Search first, read only the relevant lines, and reuse results unless the files changed. \
+For long commands, report failures and totals instead of printing full logs.\n\
 - Lead with the outcome. Between tool calls, write only what adds information; don't \
 narrate routine reads.\n\
 - Progress notes are for news. Never put the final answer, or a question you need \
@@ -265,10 +267,13 @@ workflow that will come up again, record it with `skill_manage`, and when a skil
 wrong or missing steps, patch it before you finish. `search_sessions` finds how something was done \
 in earlier sessions.\n";
 
+pub(crate) const ENV_HEADER: &str = "\n\n# Environment\n<env>\n";
+pub(crate) const GPT_SKILLS: &str =
+    "\n# Skills\nLoad matching skills with `skill` before starting:\n";
+
 impl SystemPrompt<'_> {
-    pub fn render(&self) -> String {
-        let mut out = String::from(BASE_PROMPT);
-        out.push_str("\n\n# Environment\n<env>\n");
+    fn environment(&self, out: &mut String) {
+        out.push_str(ENV_HEADER);
         out.push_str(&format!("Working directory: {}\n", self.cwd.display()));
         out.push_str(&format!(
             "Project root: {}\n",
@@ -294,9 +299,22 @@ impl SystemPrompt<'_> {
             chrono::Local::now().format("%Y-%m-%d")
         ));
         out.push_str(&format!("Model: {}\n</env>\n", self.model));
+    }
 
+    pub fn render(&self) -> String {
+        use crate::providers::family::{self, Family};
+        let gpt = family::of(self.model) == Family::OpenAiReasoning;
+        let mut out = String::from(BASE_PROMPT);
+        if !gpt {
+            self.environment(&mut out);
+        }
         let offered: Vec<&Skill> = self.skills.iter().filter(|s| !s.user_only).collect();
-        if !offered.is_empty() {
+        if gpt && !offered.is_empty() {
+            out.push_str(GPT_SKILLS);
+            for skill in offered {
+                out.push_str(&format!("- {}: {}\n", skill.name, skill.description));
+            }
+        } else if !offered.is_empty() {
             out.push_str(
                 "\n# Skills\nSkills provide specialized instructions for particular tasks. \
                  When a task matches a skill's description, load it with the `skill` tool first.\n<available_skills>\n",
@@ -328,6 +346,10 @@ impl SystemPrompt<'_> {
             ));
         }
 
+        // Keep the date and branch after the cacheable instructions and skill catalog.
+        if gpt {
+            self.environment(&mut out);
+        }
         if self.agent == Agent::Plan {
             out.push('\n');
             out.push_str(PLAN_PROMPT);

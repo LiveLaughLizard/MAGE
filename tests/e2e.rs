@@ -2081,7 +2081,15 @@ fn chatgpt_sign_in_registers_refreshes_and_answers_with_the_plan() {
         ),
     )
     .unwrap();
-    let mut command = env.command_with("chatgpt/gpt-5.4", "hello", &["--permission-mode", "auto"]);
+    let skill = env.project.join(".mage/skills/check-prefix");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: check-prefix\ndescription: Unique cache test catalog entry.\n---\nCheck it.",
+    )
+    .unwrap();
+    let prompt = steps(json!([["list", {}]]));
+    let mut command = env.command_with("chatgpt/gpt-5.4", &prompt, &["--permission-mode", "auto"]);
     command.env("MAGE_CHATGPT_AUTH_URL", &auth);
     let output = command.output().unwrap();
     assert!(
@@ -2097,7 +2105,37 @@ fn chatgpt_sign_in_registers_refreshes_and_answers_with_the_plan() {
         "{refresh}"
     );
     // The plan takes no output limit, and nothing is stored on OpenAI's side.
-    let request: Value = serde_json::from_str(env.requests().last().unwrap()).unwrap();
+    let requests = env.requests();
+    let first: Value = serde_json::from_str(&requests[0]).unwrap();
+    let request: Value = serde_json::from_str(&requests[1]).unwrap();
+    assert_eq!(
+        requests[0]
+            .matches("Unique cache test catalog entry.")
+            .count(),
+        1
+    );
+    let instructions = first["input"][0]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        instructions.find("check-prefix").unwrap() < instructions.find("# Environment").unwrap()
+    );
+    assert!(first["prompt_cache_key"].is_string());
+    assert_eq!(first["prompt_cache_key"], request["prompt_cache_key"]);
+    assert_eq!(first["tools"], request["tools"]);
+    let prefix = first["input"].as_array().unwrap();
+    let next = request["input"].as_array().unwrap();
+    assert!(next.len() > prefix.len() && next.starts_with(prefix));
+    let usage: Vec<Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["type"] == "usage")
+        .map(|event| event["usage"].clone())
+        .collect();
+    assert_eq!(usage[0]["cache_read_tokens"], 0);
+    assert_eq!(usage[1]["cache_read_tokens"], 1024);
+    assert_eq!(
+        usage[1]["input_tokens"],
+        request.to_string().len() / 4 - 1024
+    );
     assert!(request.get("max_output_tokens").is_none(), "{request:#}");
     assert_eq!(request["store"], false);
 }

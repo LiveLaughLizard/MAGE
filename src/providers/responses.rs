@@ -40,12 +40,25 @@ fn reasoning_item(id: &str, encrypted: &str) -> String {
     json!({"id": id, "encrypted_content": encrypted}).to_string()
 }
 
-fn effort(effort: Effort) -> Option<&'static str> {
+fn effort(model: &str, effort: Effort) -> Option<&'static str> {
+    let model = model.rsplit('/').next().unwrap_or(model);
+    // Later GPTs use low rather than minimal for the smallest reasoning budget.
+    // Don't force reasoning on models whose default can be none.
+    let version = model.strip_prefix("gpt-").and_then(|s| s.split('-').next());
+    let modern = matches!(version, Some("5.2" | "5.3" | "5.4" | "5.5"));
+    let original = matches!(model, "gpt-5" | "gpt-5-mini" | "gpt-5-nano" | "gpt-5-codex");
+    let low_floor =
+        modern || version == Some("5.1") || model.contains("codex") || model.starts_with("gpt-6");
     match effort {
+        Effort::Default if original => Some("low"),
         Effort::Default => None,
+        _ if model == "gpt-5-pro" => Some("high"),
+        Effort::Low | Effort::Minimal if modern && model.contains("-pro") => Some("medium"),
+        Effort::Minimal if low_floor => Some("low"),
         Effort::Minimal => Some("minimal"),
         Effort::Low => Some("low"),
         Effort::Medium => Some("medium"),
+        Effort::XHigh | Effort::Max if modern || model == "gpt-5.1-codex-max" => Some("xhigh"),
         Effort::High | Effort::XHigh | Effort::Max => Some("high"),
     }
 }
@@ -187,7 +200,11 @@ pub(crate) fn body(request: &ChatRequest<'_>) -> Value {
         "text": {"verbosity": "low"},
         "max_output_tokens": request.max_tokens,
     });
-    if let Some(effort) = effort(request.effort) {
+    // Codex accepts only medium verbosity.
+    if request.model.contains("codex") {
+        body["text"]["verbosity"] = json!("medium");
+    }
+    if let Some(effort) = effort(request.model, request.effort) {
         body["reasoning"]["effort"] = json!(effort);
     }
     if !tools.is_empty() {
@@ -195,13 +212,20 @@ pub(crate) fn body(request: &ChatRequest<'_>) -> Value {
         body["tool_choice"] = json!("auto");
         body["parallel_tool_calls"] = json!(true);
     }
-    let mut key = String::from(request.system);
-    for tool in request.tools {
-        key.push_str(&tool.name);
-    }
-    let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, b| {
-        (h ^ b as u64).wrapping_mul(0x100000001b3)
-    });
+    // Route on the stable prefix, not today's date or branch. The server still
+    // matches the actual tokens, including all environment details and history.
+    let prefix = request
+        .system
+        .rsplit_once(crate::context::ENV_HEADER)
+        .map_or(request.system, |(instructions, _)| instructions);
+    let key = std::iter::once(request.model)
+        .chain(std::iter::once(prefix))
+        .chain(request.tools.iter().map(|tool| tool.name.as_str()));
+    let hash = key
+        .flat_map(|s| s.bytes().chain([0]))
+        .fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x100000001b3)
+        });
     body["prompt_cache_key"] = json!(format!("mage-{hash:016x}"));
     body
 }
@@ -461,6 +485,46 @@ async fn read_stream(
 mod tests {
     use super::*;
     use crate::providers::ToolSpec;
+
+    #[test]
+    fn effort_matches_the_model() {
+        assert_eq!(effort("gpt-5-mini", Effort::Default), Some("low"));
+        assert_eq!(effort("gpt-5", Effort::Minimal), Some("minimal"));
+        assert_eq!(effort("gpt-5.4", Effort::Default), None);
+        assert_eq!(effort("gpt-5.4-mini", Effort::Minimal), Some("low"));
+        assert_eq!(effort("gpt-5.4-pro", Effort::Low), Some("medium"));
+        assert_eq!(effort("gpt-5.3-codex", Effort::XHigh), Some("xhigh"));
+        assert_eq!(effort("gpt-5.1", Effort::Max), Some("high"));
+        assert_eq!(effort("gpt-6.3-astra", Effort::Minimal), Some("low"));
+    }
+
+    #[test]
+    fn changing_environment_keeps_cache_routing_but_updates_input() {
+        let build = |system: &str| {
+            body(&ChatRequest {
+                model: "gpt-5.3-codex",
+                system,
+                messages: &[],
+                tools: &[],
+                effort: Effort::Default,
+                max_tokens: 1000,
+                compaction: false,
+                clear_tool_results_at: None,
+                web_search: false,
+                sampling: Default::default(),
+            })
+        };
+        let header = crate::context::ENV_HEADER;
+        let first = build(&format!("rules{header}Git branch: main"));
+        let next = build(&format!("rules{header}Git branch: fix"));
+        assert_eq!(first["text"]["verbosity"], "medium");
+        assert_eq!(first["prompt_cache_key"], next["prompt_cache_key"]);
+        assert_ne!(first["input"], next["input"]);
+        assert_ne!(
+            first["prompt_cache_key"],
+            build("other")["prompt_cache_key"]
+        );
+    }
 
     #[test]
     fn history_becomes_input_items() {

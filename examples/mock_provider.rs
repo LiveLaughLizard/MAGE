@@ -567,9 +567,16 @@ fn responses(request: &Value) -> Vec<String> {
             json!({"type": "response.output_item.done", "output_index": index, "item": item}),
         ));
     }
+    // Simulate a partial cache hit on a tool follow-up, not the initial request.
+    let tokens = request.to_string().len() / 4;
+    let cached = if done > 0 && request["prompt_cache_key"].is_string() && tokens >= 1024 {
+        1024
+    } else {
+        0
+    };
     out.push(event(json!({"type": "response.completed", "response": {
         "status": "completed",
-        "usage": {"input_tokens": request.to_string().len() / 4, "input_tokens_details": {"cached_tokens": 0}, "output_tokens": 40}
+        "usage": {"input_tokens": tokens, "input_tokens_details": {"cached_tokens": cached}, "output_tokens": 40}
     }})));
     out
 }

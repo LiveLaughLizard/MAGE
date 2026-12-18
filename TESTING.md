@@ -33,7 +33,9 @@ and how it feels to use.
   ChatGPT in Settings → Providers finishes in the browser and lists the plan's models;
   a few turns with tool calls work (the streaming event names are the likeliest thing to
   differ); a request after an hour renews the token; Disconnect signs out; a usage-limit
-  error shows the Manage usage link.
+  error shows the Manage usage link. On GPT-5.4, try minimal and max effort. In a
+  long session (over 1,024 input tokens), run several tool calls in quick succession
+  and check for nonzero cache reads on follow-ups. Repeat on an available Codex model.
 - [ ] **Claude Code provider: the approval card** (`claude-code/*`). Checked headless
   against the real CLI on 2026-12-04 (reads, a refused command in normal mode, a
   command allowed in YOLO, resuming the session) and in a window (the transcript

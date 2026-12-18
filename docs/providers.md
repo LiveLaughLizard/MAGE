@@ -60,6 +60,15 @@ requests in MAGE use your ChatGPT plan or credits balance instead of an API key.
 OpenAI's official Sign in with ChatGPT for open-source apps. Pick a model under
 `chatgpt/` in the model picker; the provider shows "Using ChatGPT plan" and your account.
 
+For GPT reasoning models, MAGE sends skill descriptions once and puts the date and Git
+branch after the reusable instructions. On the Responses API, follow-ups with the same
+model, instructions and tool names keep the same cache key. OpenAI decides which matching
+tokens to reuse; a key alone doesn't guarantee a hit.
+
+The original GPT-5, mini, nano and GPT-5 Codex use low effort by default. Newer models
+keep their server default. Explicit effort settings map to the model's supported range;
+for example, GPT-5.4 uses low for minimal and xhigh for max.
+
 - **Manage usage** at [chatgpt.com/settings/usage](https://chatgpt.com/settings/usage). On
   Plus, the five-hour limit is shared with ChatGPT and your other apps. When you reach it,
   MAGE says so with that link.

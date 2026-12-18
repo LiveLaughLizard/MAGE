@@ -322,6 +322,13 @@ pub(crate) fn turn_specs(
     ctx: &ToolContext,
 ) -> Vec<crate::providers::ToolSpec> {
     let mut specs = tools::specs(config.agent, ctx);
+    // GPT already has the catalog in its developer instructions. Custom prompts
+    // without that catalog still need the full tool description.
+    if config.system.contains(crate::context::GPT_SKILLS)
+        && let Some(skill) = specs.iter_mut().find(|s| s.name == "skill")
+    {
+        skill.description = "Load a skill by name from the Skills section.".into();
+    }
     if let Some(env) = &config.subagents
         && ctx
             .allow
