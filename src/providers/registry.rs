@@ -745,7 +745,7 @@ fn build_one(id: &str, config: &ProviderConfig) -> Result<Endpoint, String> {
                 headers,
                 query: config.query.clone().into_iter().collect(),
                 reasoning,
-                replay_reasoning: config.replay_reasoning.unwrap_or(false),
+                replay_reasoning: config.replay_reasoning,
                 extra_body: config.extra_body.clone().into_iter().collect(),
                 // A local server given no max_tokens generates until its context is full
                 // when a model gets stuck repeating itself, so local ones get a cap.
@@ -837,7 +837,7 @@ impl Registry {
                             headers: vec![],
                             query: vec![],
                             reasoning: ReasoningParam::None,
-                            replay_reasoning: false,
+                            replay_reasoning: None,
                             extra_body: vec![],
                             max_output_tokens: None,
                             responses: None,

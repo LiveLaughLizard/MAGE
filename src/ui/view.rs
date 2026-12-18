@@ -6,8 +6,8 @@ use super::picker::{Picker, PickerEvent, PickerItem, PickerKind};
 use super::providers::{ProvidersDialog, ProvidersEvent};
 use super::*;
 use crate::agent::{self, AgentEvent};
-use crate::providers::{Effort, Role};
-use crate::session::{Entry, Session};
+use crate::providers::{Effort, Registry, Role};
+use crate::session::{Entry, ModelChoice, Session};
 use crate::tools::{Agent, Todo};
 use crate::workspace::{Selection, Workspace};
 use gpui::{
@@ -33,8 +33,19 @@ pub(super) struct Running {
     pub compacting: Option<Instant>,
     /// Notes for the running turn (`/btw`, ctrl-enter), read before its next request.
     pub asides: Arc<Mutex<Vec<String>>>,
+    pub next_step: agent::StepQueue,
+    /// Only ordinary prompts with the same model and agent can join this turn.
+    step_settings: Option<(ModelChoice, Agent)>,
     /// The running turn's permission mode: switching mode changes it at once.
     pub mode: Arc<Mutex<crate::policy::Mode>>,
+}
+
+impl Running {
+    fn unread(&self) -> Vec<String> {
+        let mut left = std::mem::take(&mut *self.asides.lock().unwrap());
+        left.extend(self.next_step.take());
+        left
+    }
 }
 
 #[derive(Clone)]
@@ -320,7 +331,7 @@ pub struct MageView {
     pub(super) todos: Arc<Mutex<Vec<Todo>>>,
     /// "Allow for this session" rules of the active tab.
     pub(super) session_rules: Arc<Mutex<Vec<String>>>,
-    /// Messages sent while a turn runs, sent in order when it ends.
+    /// Messages that need their own turn, or that the previous turn didn't read.
     pub(super) queued: Vec<String>,
     /// Text selected in the transcript.
     pub(super) text_selection: super::select::TextSelection,
@@ -407,9 +418,10 @@ pub struct MageView {
 impl MageView {
     pub fn new(
         ws: Workspace,
-        selection: Selection,
+        mut selection: Selection,
         prompt: Option<String>,
         session_id: Option<String>,
+        overrides: ModelChoice,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -432,7 +444,12 @@ impl MageView {
                 id
             };
             match Session::load(&id) {
-                Ok(loaded) => session = loaded,
+                Ok(loaded) => {
+                    session = loaded;
+                    let mut choice = ModelChoice::resume(&session, &selection, &ws.registry);
+                    choice.apply_overrides(&overrides);
+                    choice.activate(&mut selection, &ws.registry);
+                }
                 Err(error) => {
                     toast = Some((
                         format!("Could not open session {id}: {error}"),
@@ -564,7 +581,7 @@ impl MageView {
         let reopen = plain_launch && view.ws.config.reopen_tabs == Some(true);
         if interrupted.is_empty() {
             if reopen {
-                view.restore_tabs(cx);
+                view.restore_tabs(&overrides, cx);
             }
         } else {
             let cwd = view.ws.cwd.clone();
@@ -584,7 +601,7 @@ impl MageView {
                 let repaired = repairing.await;
                 let _ = this.update_in(cx, |view, window, cx| {
                     if reopen {
-                        view.restore_tabs(cx);
+                        view.restore_tabs(&overrides, cx);
                     }
                     if !repaired.is_empty() {
                         view.interrupted = repaired;
@@ -797,11 +814,11 @@ impl MageView {
                 if !text.trim().is_empty() {
                     self.input.update(cx, |input, cx| input.set_text("", cx));
                     self.send_aside(text, cx);
-                } else if self.running.is_some() && !self.queued.is_empty() {
-                    // Sent with enter, so queued for the turn's end: ctrl-enter on an
-                    // empty prompt sends it to the running turn now instead.
-                    let queued = std::mem::take(&mut self.queued).join("\n\n");
-                    self.send_aside(queued, cx);
+                } else if let Some(running) = &self.running {
+                    let queued = running.next_step.take();
+                    if !queued.is_empty() {
+                        self.send_aside(queued.join("\n\n"), cx);
+                    }
                 }
             }
             InputEvent::PressedInside => {
@@ -1046,9 +1063,26 @@ impl MageView {
             self.run_user_shell(command.to_owned(), cx);
             return;
         }
-        if self.running.is_some() {
-            // Sent when the turn ends; ctrl-enter tells the running turn instead.
-            self.queued.push(text);
+        if let Some(running) = &self.running {
+            // Don't overtake an earlier follow-up or skip the normal turn setup
+            // for attachments, shell context, skills, agent mentions or hooks.
+            if self.queued.is_empty()
+                && self.attachments.is_empty()
+                && self.shell_context.is_empty()
+                && !text.starts_with('/')
+                && !text.split_whitespace().any(|word| word.starts_with('@'))
+                && running
+                    .step_settings
+                    .as_ref()
+                    .is_some_and(|(choice, agent)| {
+                        *agent == self.selection.agent
+                            && *choice == ModelChoice::current(&self.selection)
+                    })
+            {
+                running.next_step.push(text);
+            } else {
+                self.queued.push(text);
+            }
             cx.notify();
             return;
         }
@@ -1395,6 +1429,7 @@ impl MageView {
             let shells = std::mem::take(&mut self.shell_context).join("\n\n");
             format!("{shells}\n\n{model_text}")
         };
+        self.session.model_choice = ModelChoice::current(&self.selection);
         self.session
             .push_user(&text, model_text, self.selection.agent, skill);
         let images = std::mem::take(&mut self.attachments);
@@ -1415,8 +1450,11 @@ impl MageView {
         let mut config = config;
         config.approvals = Some(approvals_tx);
         config.session_rules = self.session_rules.clone();
-        let asides: Arc<Mutex<Vec<String>>> = Arc::default();
-        config.asides = asides.clone();
+        let asides = config.asides.clone();
+        let next_step = config.next_step.clone();
+        let step_settings = (!config.endpoint.runs_its_own_turns()
+            && !config.hooks.checks_prompts())
+        .then(|| (ModelChoice::current(&selection), config.agent));
         let mode = config.live_mode.clone();
         let tools = self
             .ws
@@ -1426,6 +1464,8 @@ impl MageView {
         self.running = Some(Running {
             cancel: cancel_tx,
             asides,
+            next_step,
+            step_settings,
             mode,
             started: Instant::now(),
             last_event: Instant::now(),
@@ -1501,8 +1541,7 @@ impl MageView {
         if let AgentEvent::Done { interrupted, .. } = event {
             // Notes the turn ended before reading go first in the queue.
             if let Some(running) = self.running.take() {
-                let left = std::mem::take(&mut *running.asides.lock().unwrap());
-                self.queued.splice(0..0, left);
+                self.queued.splice(0..0, running.unread());
             }
             crate::recovery::clear(&self.session.id);
             #[cfg(feature = "voice")]
@@ -2214,7 +2253,10 @@ impl MageView {
         }
         match &self.running {
             Some(running) => {
-                running.asides.lock().unwrap().push(text);
+                let mut urgent = running.asides.lock().unwrap();
+                urgent.extend(running.next_step.take());
+                urgent.push(text);
+                drop(urgent);
                 self.show_toast("Sent: the model sees it before its next step", false, cx);
             }
             None => self.start_turn(text, cx),
@@ -2355,19 +2397,29 @@ impl MageView {
             .iter()
             .position(|m| Some(m) == current.as_ref())
             .map_or(0, |i| (i + 1) % self.recent_models.len());
-        let model = self.recent_models[index].clone();
-        crate::state::State::update(|s| s.model = Some(model.clone()));
-        self.selection.model = Some(model);
-        cx.notify();
+        self.choose_model(self.recent_models[index].clone(), cx);
     }
 
     pub(super) fn set_model(&mut self, model: String, cx: &mut Context<Self>) {
         self.recent_models.retain(|m| m != &model);
         self.recent_models.insert(0, model.clone());
         self.recent_models.truncate(8);
+        self.choose_model(model, cx);
+    }
+
+    fn choose_model(&mut self, model: String, cx: &mut Context<Self>) {
         crate::state::State::update(|s| s.model = Some(model.clone()));
         self.selection.model = Some(model);
+        self.save_model_choice();
         cx.notify();
+    }
+
+    /// An explicit pick survives closing this tab without sending another message.
+    fn save_model_choice(&mut self) {
+        if !self.session.id.starts_with("sub-") {
+            self.session.model_choice = ModelChoice::current(&self.selection);
+            self.save_tab(self.tab_id);
+        }
     }
 
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2986,6 +3038,7 @@ impl MageView {
     pub(super) fn set_effort(&mut self, effort: Effort, cx: &mut Context<Self>) {
         self.selection.effort = effort;
         crate::state::State::update(|state| state.effort = Some(effort));
+        self.save_model_choice();
         cx.notify();
     }
 }
@@ -3103,9 +3156,50 @@ impl MageView {
     }
 }
 
+impl ModelChoice {
+    fn current(selection: &Selection) -> Self {
+        Self {
+            model: selection.model.clone(),
+            effort: Some(selection.effort),
+        }
+    }
+
+    /// Older sessions only recorded the last turn's model. Ignore a model whose
+    /// provider is no longer configured, without losing the saved effort.
+    fn resume(session: &Session, defaults: &Selection, registry: &Registry) -> Self {
+        let saved = &session.model_choice;
+        let model = saved.model.as_ref().unwrap_or(&session.model);
+        Self {
+            model: if registry.resolve(model).is_ok() {
+                Some(model.clone())
+            } else {
+                defaults.model.clone()
+            },
+            effort: Some(saved.effort.unwrap_or(defaults.effort)),
+        }
+    }
+
+    /// Explicit launch flags win for the initially active tab only.
+    fn apply_overrides(&mut self, overrides: &Self) {
+        if let Some(model) = &overrides.model {
+            self.model = Some(model.clone());
+        }
+        if let Some(effort) = overrides.effort {
+            self.effort = Some(effort);
+        }
+    }
+
+    fn activate(self, selection: &mut Selection, registry: &Registry) {
+        // Discovery may have finished while this tab was in the background.
+        selection.model = self.model.or_else(|| registry.default_model());
+        selection.effort = self.effort.unwrap_or_default();
+    }
+}
+
 /// A tab that isn't showing: its session, any running turn, and view state.
 pub(super) struct TabState {
     pub session: Session,
+    model_choice: ModelChoice,
     pub running: Option<Running>,
     pub todos: Arc<Mutex<Vec<Todo>>>,
     pub expanded: HashSet<String>,
@@ -3127,6 +3221,7 @@ impl MageView {
         self.transcript_for = (String::new(), 0);
         TabState {
             session: std::mem::replace(&mut self.session, Session::new(&self.ws.cwd)),
+            model_choice: ModelChoice::current(&self.selection),
             running: self.running.take(),
             todos: std::mem::take(&mut self.todos),
             session_rules: std::mem::take(&mut self.session_rules),
@@ -3142,6 +3237,8 @@ impl MageView {
     fn restore_active(&mut self, id: u64, tab: TabState, cx: &mut Context<Self>) {
         self.tab_id = id;
         self.session = tab.session;
+        tab.model_choice
+            .activate(&mut self.selection, &self.ws.registry);
         self.running = tab.running;
         self.todos = tab.todos;
         self.session_rules = tab.session_rules;
@@ -3164,6 +3261,7 @@ impl MageView {
     fn fresh_tab(&self) -> TabState {
         TabState {
             session: Session::new(&self.ws.cwd),
+            model_choice: ModelChoice::current(&self.selection),
             running: None,
             todos: Arc::default(),
             session_rules: Arc::default(),
@@ -3176,7 +3274,16 @@ impl MageView {
         }
     }
 
-    /// Opens an empty tab after the current one and switches to it.
+    /// Replaces the active tab's conversation with one read from the store.
+    pub(super) fn show_session(&mut self, session: Session) {
+        ModelChoice::resume(&session, &self.selection, &self.ws.registry)
+            .activate(&mut self.selection, &self.ws.registry);
+        *self.todos.lock().unwrap() = session.todos.clone();
+        self.session = session;
+        self.follow = true;
+        self.expanded.clear();
+    }
+
     /// Opens a subagent's stored transcript in a tab (read-only).
     pub(super) fn open_transcript(
         &mut self,
@@ -3193,8 +3300,7 @@ impl MageView {
                 if !self.new_tab(window, cx) {
                     return;
                 }
-                self.session = session;
-                self.follow = true;
+                self.show_session(session);
                 cx.notify();
             }
             Err(error) => {
@@ -3368,8 +3474,7 @@ impl MageView {
         }
         if let AgentEvent::Done { .. } = event {
             if let Some(running) = state.running.take() {
-                let left = std::mem::take(&mut *running.asides.lock().unwrap());
-                state.queued.splice(0..0, left);
+                state.queued.splice(0..0, running.unread());
             }
             crate::recovery::clear(&state.session.id);
             state.esc_armed = None;
@@ -3577,7 +3682,7 @@ impl MageView {
     }
 
     /// Reopens the tabs this project had open last time.
-    pub(super) fn restore_tabs(&mut self, cx: &mut Context<Self>) {
+    fn restore_tabs(&mut self, overrides: &ModelChoice, cx: &mut Context<Self>) {
         let Some(open) = crate::store::get()
             .kv(&self.tabs_key())
             .and_then(|text| serde_json::from_str::<OpenTabs>(&text).ok())
@@ -3603,6 +3708,7 @@ impl MageView {
             let is_active = active.as_deref() == Some(session.id.as_str());
             let mut tab = self.fresh_tab();
             *tab.todos.lock().unwrap() = session.todos.clone();
+            tab.model_choice = ModelChoice::resume(&session, &self.selection, &self.ws.registry);
             tab.session = session;
             if is_active && active_state.is_none() {
                 active_state = Some((id, tab));
@@ -3610,10 +3716,11 @@ impl MageView {
                 self.background.insert(id, tab);
             }
         }
-        let (id, tab) = active_state.unwrap_or_else(|| {
+        let (id, mut tab) = active_state.unwrap_or_else(|| {
             let first = self.tab_order[0];
             (first, self.background.remove(&first).expect("first tab"))
         });
+        tab.model_choice.apply_overrides(overrides);
         self.restore_active(id, tab, cx);
     }
 }
@@ -4233,12 +4340,7 @@ impl MageView {
             self.show_toast("Wait for the turn to finish first.", true, cx);
         } else {
             match Session::load(id) {
-                Ok(session) => {
-                    *self.todos.lock().unwrap() = session.todos.clone();
-                    self.session = session;
-                    self.follow = true;
-                    self.expanded.clear();
-                }
+                Ok(session) => self.show_session(session),
                 Err(error) => self.show_toast(format!("{error}"), true, cx),
             }
         }
@@ -4326,6 +4428,7 @@ impl MageView {
             );
             return;
         };
+        branch.model_choice = ModelChoice::current(&self.selection);
         if let Err(error) = branch.save() {
             self.show_toast(format!("Couldn't save the branch: {error:#}"), true, cx);
             return;
@@ -4386,6 +4489,65 @@ fn background_shell_lines(command: &str, log: &[u8]) -> Vec<gpui::SharedString> 
         lines.extend(output[skipped..].iter().map(|l| format!("  {l}").into()));
     }
     lines
+}
+
+#[cfg(test)]
+mod model_choice_tests {
+    use super::{Agent, Effort, ModelChoice, Registry, Selection, Session};
+    use crate::policy::Mode;
+
+    fn selection() -> Selection {
+        Selection {
+            model: Some("ollama/base".into()),
+            effort: Effort::High,
+            agent: Agent::Build,
+            mode: Mode::Normal,
+        }
+    }
+
+    #[test]
+    fn switching_tabs_restores_only_the_model_and_effort() {
+        let registry = Registry::default();
+        let mut active = selection();
+        let first = ModelChoice::current(&active);
+        active.model = Some("ollama/other".into());
+        active.effort = Effort::Low;
+        active.agent = Agent::Plan;
+        active.mode = Mode::Review;
+        let second = ModelChoice::current(&active);
+        first.activate(&mut active, &registry);
+        assert_eq!(active.model, selection().model);
+        assert_eq!(active.effort, Effort::High);
+        assert_eq!((active.agent, active.mode), (Agent::Plan, Mode::Review));
+        second.activate(&mut active, &registry);
+        assert_eq!(active.model.as_deref(), Some("ollama/other"));
+        assert_eq!(active.effort, Effort::Low);
+    }
+
+    #[test]
+    fn resume_prefers_launch_flags_then_saved_choices_then_legacy_defaults() {
+        let registry = Registry::load(&Default::default());
+        let mut session = Session::new(&std::env::temp_dir());
+        session.model = "ollama/last".into();
+        let legacy = ModelChoice::resume(&session, &selection(), &registry);
+        assert_eq!(legacy.model.as_deref(), Some("ollama/last"));
+        assert_eq!(legacy.effort, Some(Effort::High));
+
+        session.model_choice.model = Some("ollama/next".into());
+        session.model_choice.effort = Some(Effort::Default);
+        let mut saved = ModelChoice::resume(&session, &selection(), &registry);
+        assert_eq!(saved, session.model_choice);
+        saved.apply_overrides(&ModelChoice {
+            model: Some("ollama/explicit".into()),
+            effort: None,
+        });
+        assert_eq!(saved.model.as_deref(), Some("ollama/explicit"));
+        assert_eq!(saved.effort, Some(Effort::Default));
+
+        let missing = ModelChoice::resume(&session, &selection(), &Registry::default());
+        assert_eq!(missing.model, selection().model);
+        assert_eq!(missing.effort, Some(Effort::Default));
+    }
 }
 
 #[cfg(test)]

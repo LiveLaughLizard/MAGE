@@ -97,6 +97,48 @@ pub enum AgentEvent {
     },
 }
 
+/// Plain messages waiting for the next model request. Unlike urgent notes, these
+/// never cancel a stream. A fresh queue belongs to each running turn.
+#[derive(Clone, Default)]
+pub struct StepQueue(Arc<std::sync::Mutex<Vec<Arc<str>>>>);
+
+impl StepQueue {
+    pub fn push(&self, text: String) {
+        self.0.lock().unwrap().push(text.into());
+    }
+
+    pub fn pending(&self) -> Vec<Arc<str>> {
+        self.0.lock().unwrap().clone()
+    }
+
+    pub fn remove(&self, item: &Arc<str>) {
+        // A click may arrive after the worker drained the displayed rows. Never
+        // delete a new message at the same index, even if the text is identical.
+        self.0.lock().unwrap().retain(|s| !Arc::ptr_eq(s, item));
+    }
+
+    pub fn take(&self) -> Vec<String> {
+        let messages = std::mem::take(&mut *self.0.lock().unwrap());
+        messages.into_iter().map(|s| s.to_string()).collect()
+    }
+
+    fn deliver(&self, history: &mut Vec<Message>, events: &Events) -> bool {
+        let messages = self.take();
+        if messages.is_empty() {
+            return false;
+        }
+        for message in messages {
+            let text = format!("<user_message>\n{message}\n</user_message>");
+            inject(history, &text);
+            let _ = events.send(AgentEvent::Injected {
+                text,
+                aside: Some(message),
+            });
+        }
+        true
+    }
+}
+
 #[derive(Clone)]
 pub struct TurnConfig {
     /// `provider/model`, for the usage log.
@@ -120,6 +162,7 @@ pub struct TurnConfig {
     /// Notes the user sends while the turn runs (`/btw`); each reaches the model before
     /// its next request. What's left when the turn ends is the caller's to send.
     pub asides: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    pub next_step: StepQueue,
     /// The permission mode now. It starts as `policy.mode`; the window changes it when
     /// the user switches mode while the turn runs, so the switch applies at once.
     pub live_mode: std::sync::Arc<std::sync::Mutex<crate::policy::Mode>>,
@@ -207,6 +250,7 @@ pub async fn run_turn(
     // (subagents inherit this).
     let mut tools = tools;
     tools.live_mode = Some(config.live_mode.clone());
+    tools.skill_previews = crate::providers::family::is_qwen4_35b(&config.model);
     tracing::info!(model = %config.model_ref, agent = config.agent.name(), session = %tools.session_id, "turn started");
     // The user's turn comes first: a review still going for this session stops.
     crate::learn::begin_turn(&tools.session_id);
@@ -322,9 +366,10 @@ pub(crate) fn turn_specs(
     ctx: &ToolContext,
 ) -> Vec<crate::providers::ToolSpec> {
     let mut specs = tools::specs(config.agent, ctx);
-    // GPT already has the catalog in its developer instructions. Custom prompts
+    let compact = crate::providers::family::is_qwen4_35b(&config.model);
+    // Some models already have the catalog in their instructions. Custom prompts
     // without that catalog still need the full tool description.
-    if config.system.contains(crate::context::GPT_SKILLS)
+    if config.system.contains(crate::context::COMPACT_SKILLS)
         && let Some(skill) = specs.iter_mut().find(|s| s.name == "skill")
     {
         skill.description = "Load a skill by name from the Skills section.".into();
@@ -335,7 +380,7 @@ pub(crate) fn turn_specs(
             .as_ref()
             .is_none_or(|a| a.iter().any(|t| t == "task"))
     {
-        specs.extend(env.specs(config.agent));
+        specs.extend(env.specs(config.agent, compact));
     }
     // `apply_patch` only for the models trained on it.
     // GPT-5 and Codex edit with `apply_patch` alone (they misuse text replacement);
@@ -358,6 +403,9 @@ pub(crate) fn turn_specs(
     if config.team_link.is_some() {
         specs.push(crate::delegate::message_main_spec());
         specs.push(crate::delegate::message_agent_spec());
+    }
+    if compact {
+        tools::compact::descriptions(&mut specs);
     }
     specs
 }
@@ -648,6 +696,11 @@ pub(crate) async fn turn_loop(
                 &config.caps,
             ),
         };
+        // Take queued input as late as possible, after tool results, compaction
+        // and the step limit. A forced final reply cannot act on new requests.
+        if !final_reply {
+            config.next_step.deliver(history, events);
+        }
         let request = endpoint.complete(
             &client,
             ChatRequest {
@@ -827,6 +880,13 @@ pub(crate) async fn turn_loop(
             })
             .collect();
         if calls.is_empty() {
+            // Input that arrived during a text-only reply still belongs to this
+            // turn, even if the user has since switched to another tab.
+            if config.max_steps.is_none_or(|max| steps < max)
+                && config.next_step.deliver(history, events)
+            {
+                continue;
+            }
             // A subagent with a message still to read isn't done yet.
             if config.team_link.as_ref().is_some_and(|l| l.has_messages()) {
                 continue;
@@ -2443,6 +2503,35 @@ pub(crate) fn inject(history: &mut Vec<Message>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_messages_are_removable_and_delivered_once_in_order() {
+        let queue = StepQueue::default();
+        let worker = queue.clone();
+        queue.push("first".into());
+        queue.push("drop".into());
+        queue.push("last".into());
+        let rows = queue.pending();
+        queue.remove(&rows[1]);
+        let (events, mut rx) = mpsc::unbounded_channel();
+        let mut history = vec![Message::user_text("request")];
+        assert!(worker.deliver(&mut history, &events));
+        assert!(!worker.deliver(&mut history, &events));
+        assert_eq!(history[0].parts.len(), 3);
+        for expected in ["first", "last"] {
+            let AgentEvent::Injected {
+                aside: Some(text), ..
+            } = rx.try_recv().unwrap()
+            else {
+                panic!("missing user message");
+            };
+            assert_eq!(text, expected);
+        }
+        assert!(rx.try_recv().is_err());
+        queue.push("first".into());
+        queue.remove(&rows[0]);
+        assert_eq!(worker.take(), ["first"]);
+    }
 
     #[tokio::test]
     async fn a_note_for_the_running_turn_is_noticed_at_once() {

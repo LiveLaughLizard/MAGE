@@ -256,7 +256,27 @@ is Kimi), because models differ in what they're trained on and what their APIs a
   doesn't store it), and `apply_patch` is a grammar-checked freeform tool. Set
   `responses = false` under `[provider.openai]` to use chat completions, or
   `responses = true` for another server that speaks it.
-- **Sampling.** Where the model's makers recommend settings, they're sent: Qwen 0.55
+- **Qwen4 35B.** MAGE recognizes the generation and size in model IDs such as
+  `qwen4-35b`, `qwen4:35b`, `Qwen4-Coder-35B` and `Qwen/Qwen4-35B-A3B-INT8`.
+  `Nova` and `Nova-code` are aliases for the same profile. MAGE sends the original
+  model ID to the server.
+  On [vLLM](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B), use `low` for quick work,
+  `high` for normal coding (also `default` and `medium`), and `xhigh` or `max` for
+  harder tasks. `minimal` disables thinking (`reasoning_effort: "none"`).
+  [Qwen's sampling settings](https://huggingface.co/Qwen/Qwen4-35B-A3B) are temperature
+  1.0, top_p 0.95 and top_k 20. With thinking off they are 0.7, 0.8 and 20, with
+  presence_penalty 1.5. The per-model overrides below still apply.
+
+  This profile uses a shorter coding prompt and built-in tool descriptions without
+  removing tools or changing their arguments. Project instructions and MCP tool help
+  stay intact. The skill list shows up to 240 characters per description; put the
+  trigger first. Loading a skill includes its full description if shortened.
+
+  MAGE puts changing environment details last and replays this model's reasoning
+  on tool follow-ups so the server can reuse the prefix. Set
+  `replay_reasoning = false` under the provider to opt out. Actual cache hits depend
+  on the server's prefix cache and routing.
+- **Sampling.** For other models, recommended settings include Qwen 0.55
   and top_p 1, Gemini 1.0 and 0.95, Kimi 0.6 (1.0 when thinking), MiniMax 1.0 and 0.95,
   GLM 1.0. Claude and OpenAI's reasoning models get none, and never get them (even
   your own) where they refuse them: Claude from Opus 4.7 on, gpt-5 and the

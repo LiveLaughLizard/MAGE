@@ -352,6 +352,7 @@ impl MageView {
         }
         div()
             .id("stats-backdrop")
+            .occlude()
             .absolute()
             .top_0()
             .left_0()

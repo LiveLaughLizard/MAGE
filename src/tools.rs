@@ -1,5 +1,7 @@
 //! The tools the model can call: shell, files, search, web, todos and skills.
 
+pub(crate) mod compact;
+
 use crate::providers::ToolSpec;
 use crate::skills::Skill;
 use serde::{Deserialize, Serialize};
@@ -55,6 +57,8 @@ pub struct Todo {
 pub struct ToolContext {
     pub cwd: PathBuf,
     pub skills: Arc<Vec<Skill>>,
+    /// Long skill descriptions were shortened in this turn's catalog.
+    pub skill_previews: bool,
     pub todos: Arc<Mutex<Vec<Todo>>>,
     pub http: reqwest::Client,
     /// Tool names the session may use; empty means all for the agent.
@@ -2159,8 +2163,12 @@ async fn skill(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
         }
     };
     crate::learn::skill_used(&skill.path, &skill.name);
+    let mut content = skill.load()?;
+    if ctx.skill_previews && skill.preview() != skill.description {
+        content = format!("{}\n\n{content}", skill.description);
+    }
     Ok(ToolOutput::ok(
-        skill.load()?,
+        content,
         ToolMeta {
             title: format!("Skill \"{name}\""),
             ..Default::default()
@@ -2586,6 +2594,7 @@ pub(crate) mod tests {
         ToolContext {
             cwd: dir.to_owned(),
             skills: Arc::new(vec![]),
+            skill_previews: false,
             todos: Arc::new(Mutex::new(vec![])),
             http: reqwest::Client::new(),
             allow: None,

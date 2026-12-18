@@ -21,6 +21,22 @@ pub struct Skill {
 }
 
 impl Skill {
+    /// Long frontmatter often includes examples and instructions. Advertise
+    /// the trigger up front and defer the full description until the skill loads.
+    pub fn preview(&self) -> &str {
+        let Some((end, _)) = self.description.char_indices().nth(240) else {
+            return &self.description;
+        };
+        let prefix = &self.description[..end];
+        let cut = prefix
+            .rfind(". ")
+            .map(|i| i + 1)
+            .filter(|&i| i >= 80)
+            .or_else(|| prefix.rfind(char::is_whitespace).filter(|&i| i > 0))
+            .unwrap_or(end);
+        prefix[..cut].trim_end()
+    }
+
     pub fn dir(&self) -> &Path {
         self.path.parent().unwrap_or(Path::new("."))
     }

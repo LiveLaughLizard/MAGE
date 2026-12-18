@@ -147,6 +147,25 @@ pub struct SystemPrompt<'a> {
     pub memory: bool,
 }
 
+/// Use one workflow instead of repeating instructions across the base, acting,
+/// verification, editing and learning blocks on every Qwen4 request.
+const QWEN4_PROMPT: &str = "\
+You are MAGE, a coding agent working in the user's project.
+
+# Coding workflow
+- Act with tools now, not promises. Complete all requested work. Batch independent calls; \
+track multi-step work with todowrite.
+- Check prerequisites and facts with tools. Search first (rg in shell); broaden empty results. \
+Read only relevant lines, reuse unchanged results and summarize long logs. Ask only for \
+missing choices or information you cannot find.
+- Follow project conventions. Preserve unrelated work and exact identifiers, values and paths. \
+Never commit, push, publish or run destructive commands unless explicitly asked.
+- Report only verified results. Be brief; cite path:line, changes, checks, blockers and failures.";
+
+const QWEN4_BUILD: &str = "\nRead before editing. Use edit for exact replacements, write for \
+new files. Re-read on mismatch. Inspect changes, run relevant builds/tests/linters with bash, \
+fix regressions and recheck.";
+
 /// For models that tend to describe work instead of doing it (most that aren't Claude).
 const ACT_PROMPT: &str = "\n# Acting\n\
 Use your tools to do the work; don't describe what you would do. When you say you'll do \
@@ -268,7 +287,7 @@ wrong or missing steps, patch it before you finish. `search_sessions` finds how 
 in earlier sessions.\n";
 
 pub(crate) const ENV_HEADER: &str = "\n\n# Environment\n<env>\n";
-pub(crate) const GPT_SKILLS: &str =
+pub(crate) const COMPACT_SKILLS: &str =
     "\n# Skills\nLoad matching skills with `skill` before starting:\n";
 
 impl SystemPrompt<'_> {
@@ -303,16 +322,39 @@ impl SystemPrompt<'_> {
 
     pub fn render(&self) -> String {
         use crate::providers::family::{self, Family};
-        let gpt = family::of(self.model) == Family::OpenAiReasoning;
-        let mut out = String::from(BASE_PROMPT);
-        if !gpt {
+        let qwen = family::is_qwen4_35b(self.model);
+        let compact = qwen || family::of(self.model) == Family::OpenAiReasoning;
+        let mut out = String::from(if qwen { QWEN4_PROMPT } else { BASE_PROMPT });
+        if qwen {
+            if self.agent == Agent::Build {
+                out.push_str(QWEN4_BUILD);
+            }
+            if self.memory {
+                out.push_str("\nSave lasting facts and user corrections with remember.");
+            }
+            out.push_str(
+                "\nRecord reusable workflows and fix faulty skills with skill_manage. \
+                Search prior work with search_sessions. Never store secrets.\n",
+            );
+        }
+        if !compact {
             self.environment(&mut out);
         }
         let offered: Vec<&Skill> = self.skills.iter().filter(|s| !s.user_only).collect();
-        if gpt && !offered.is_empty() {
-            out.push_str(GPT_SKILLS);
+        if compact && !offered.is_empty() {
+            out.push_str(COMPACT_SKILLS);
             for skill in offered {
-                out.push_str(&format!("- {}: {}\n", skill.name, skill.description));
+                let description = if qwen {
+                    skill.preview()
+                } else {
+                    &skill.description
+                };
+                let suffix = if description.len() < skill.description.len() {
+                    "…"
+                } else {
+                    ""
+                };
+                out.push_str(&format!("- {}: {description}{suffix}\n", skill.name));
             }
         } else if !offered.is_empty() {
             out.push_str(
@@ -328,15 +370,16 @@ impl SystemPrompt<'_> {
             out.push_str("</available_skills>\n");
         }
 
-        for block in family_prompts(self.model, self.agent) {
-            out.push_str(block);
+        if !qwen {
+            for block in family_prompts(self.model, self.agent) {
+                out.push_str(block);
+            }
+            out.push_str(if self.memory {
+                LEARNING_PROMPT
+            } else {
+                LEARNING_PROMPT_NO_MEMORY
+            });
         }
-
-        out.push_str(if self.memory {
-            LEARNING_PROMPT
-        } else {
-            LEARNING_PROMPT_NO_MEMORY
-        });
 
         for instruction in self.instructions {
             out.push_str(&format!(
@@ -347,7 +390,7 @@ impl SystemPrompt<'_> {
         }
 
         // Keep the date and branch after the cacheable instructions and skill catalog.
-        if gpt {
+        if compact {
             self.environment(&mut out);
         }
         if self.agent == Agent::Plan {
@@ -355,5 +398,41 @@ impl SystemPrompt<'_> {
             out.push_str(PLAN_PROMPT);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qwen_keeps_project_and_plan_constraints_without_repeating_build_rules() {
+        let instructions = [Instruction {
+            path: "AGENTS.md".into(),
+            content: "Keep this exact project instruction.".into(),
+        }];
+        let mut prompt = SystemPrompt {
+            cwd: Path::new("."),
+            agent: Agent::Plan,
+            model: "node/qwen4-35b",
+            instructions: &instructions,
+            skills: &[],
+            memory: false,
+        };
+        let plan = prompt.render();
+        assert!(plan.contains(PLAN_PROMPT));
+        assert!(!plan.contains(QWEN4_BUILD));
+        assert!(!plan.contains("remember"));
+        assert!(plan.contains("Never commit"));
+        assert!(plan.find(&instructions[0].content).unwrap() < plan.find(ENV_HEADER).unwrap());
+
+        prompt.agent = Agent::Build;
+        let build = prompt.render();
+        assert!(build.contains(QWEN4_BUILD));
+        assert!(!build.contains(PLAN_PROMPT));
+        prompt.model = "node/qwen3-coder";
+        let other = prompt.render();
+        assert!(other.starts_with(BASE_PROMPT));
+        assert!(build.len() * 2 < other.len());
     }
 }

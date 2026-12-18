@@ -63,6 +63,8 @@ const MIGRATIONS: &[&str] = &[
     CREATE TRIGGER message_text_au AFTER UPDATE ON message_text BEGIN
         INSERT INTO message_fts(message_fts, rowid, body) VALUES ('delete', old.id, old.body);
         INSERT INTO message_fts(rowid, body) VALUES (new.id, new.body); END;",
+    // 4: the model and effort chosen for the next turn.
+    "ALTER TABLE sessions ADD COLUMN model_choice TEXT NOT NULL DEFAULT '{}';",
 ];
 
 /// One message found by [`Store::search_messages`].
@@ -149,6 +151,7 @@ pub struct SessionWrite {
     pub cwd: String,
     pub title: String,
     pub model: String,
+    pub model_choice: String,
     pub created: i64,
     pub updated: i64,
     pub usage: String,
@@ -170,6 +173,7 @@ pub struct SessionRow {
     pub cwd: PathBuf,
     pub title: String,
     pub model: String,
+    pub model_choice: String,
     pub created: i64,
     pub updated: i64,
     pub usage: String,
@@ -405,7 +409,7 @@ impl Store {
         let connection = self.reader.lock().unwrap();
         let mut row = connection
             .query_row(
-                "SELECT id, cwd, title, model, created, updated, usage, context_tokens, todos
+                "SELECT id, cwd, title, model, created, updated, usage, context_tokens, todos, model_choice
                  FROM sessions WHERE id = ?1",
                 [id],
                 |r| {
@@ -419,6 +423,7 @@ impl Store {
                         usage: r.get(6)?,
                         context_tokens: r.get(7)?,
                         todos: r.get(8)?,
+                        model_choice: r.get(9)?,
                         messages: Vec::new(),
                         entries: Vec::new(),
                     })
@@ -626,15 +631,16 @@ fn fts_query(query: &str) -> String {
 fn save(connection: &mut Connection, write: &SessionWrite) -> anyhow::Result<()> {
     let tx = connection.transaction()?;
     tx.execute(
-        "INSERT INTO sessions (id, project, cwd, title, model, created, updated, usage, context_tokens, todos)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        "INSERT INTO sessions (id, project, cwd, title, model, created, updated, usage, context_tokens, todos, model_choice)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT(id) DO UPDATE SET
             project = excluded.project, cwd = excluded.cwd, title = excluded.title,
             model = excluded.model, updated = excluded.updated, usage = excluded.usage,
-            context_tokens = excluded.context_tokens, todos = excluded.todos",
+            context_tokens = excluded.context_tokens, todos = excluded.todos,
+            model_choice = excluded.model_choice",
         params![
             write.id, write.project, write.cwd, write.title, write.model, write.created,
-            write.updated, write.usage, write.context_tokens, write.todos
+            write.updated, write.usage, write.context_tokens, write.todos, write.model_choice
         ],
     )?;
     {
@@ -700,8 +706,8 @@ fn save(connection: &mut Connection, write: &SessionWrite) -> anyhow::Result<()>
 mod tests {
     use super::*;
     use crate::agent::AgentEvent;
-    use crate::providers::Message;
-    use crate::session::{Entry, Session, ToolState};
+    use crate::providers::{Effort, Message};
+    use crate::session::{Entry, ModelChoice, Session, ToolState};
     use crate::tools::{Agent, ToolMeta};
 
     fn temp_dir() -> PathBuf {
@@ -981,6 +987,43 @@ mod tests {
         );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].1[0].seq, 0);
+        let old = Session::load_from(&store, "s1").unwrap();
+        assert_eq!(old.model_choice, ModelChoice::default());
+    }
+
+    #[test]
+    fn a_pick_for_the_next_turn_survives_the_running_turn_and_a_reload() {
+        let dir = temp_dir();
+        let store = Store::open(&dir.join("mage.db")).unwrap();
+        let mut session = Session::new(&dir);
+        session.push_user("hi", "hi".into(), Agent::Build, None);
+        session.save_to(&store);
+        let choice = ModelChoice {
+            model: Some("local/next".into()),
+            effort: Some(Effort::Default),
+        };
+        session.model_choice = choice.clone();
+        session.apply(
+            &AgentEvent::Done {
+                interrupted: false,
+                seconds: 0.1,
+            },
+            Agent::Build,
+            "local/current",
+        );
+        session.save_to(&store);
+        assert!(store.flush().is_empty());
+        let mut loaded = Session::load_from(&store, &session.id).unwrap();
+        assert_eq!(loaded.model, "local/current");
+        assert_eq!(loaded.model_choice, choice);
+        assert_eq!(loaded.branch(None).unwrap().model_choice, choice);
+
+        // A pick made while idle is saved even if the transcript does not change.
+        loaded.model_choice.effort = Some(Effort::High);
+        loaded.save_to(&store);
+        assert!(store.flush().is_empty());
+        let again = Session::load_from(&store, &session.id).unwrap();
+        assert_eq!(again.model_choice, loaded.model_choice);
     }
 
     #[test]

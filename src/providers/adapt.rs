@@ -45,6 +45,7 @@ pub const OPTIONAL_FIELDS: &[&str] = &[
     "temperature",
     "top_p",
     "top_k",
+    "presence_penalty",
     "reasoning_effort",
     "enable_thinking",
     "stream_options",

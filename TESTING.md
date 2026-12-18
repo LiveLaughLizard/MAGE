@@ -16,6 +16,10 @@ and how it feels to use.
 
 ## Providers (needs an account or key)
 
+- [ ] **Qwen4 35B on vLLM.** Repeat the live `nova-code` check below with a native
+  model ID and the `nova` alias. Try low, minimal and max effort; verify minimal
+  disables thinking and max uses xhigh. Compare tokens and retries with a build
+  from before the tuning.
 - [ ] **Antigravity, Grok Build and Muse Code providers** (`antigravity/`, `grok-build/`,
   `muse/`). Built from the published protocols (ACP v1; Muse Code's MSP 1.4 docs) and
   checked only against scripted fakes in the e2e tests: installing the real programs
@@ -202,6 +206,10 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## The window (needs a person clicking)
 
+- [ ] **Prompt shortcuts and scrolling on other platforms.** On Windows, Wayland and
+  macOS, select all and extend by words (Cmd-A and Option-Shift-arrows on macOS).
+  With a long chat open, scroll to both ends of a dialog and check the chat stays
+  put. Also try nested Settings choices, stats, diffs and a kanban card.
 - [ ] **Spreading agents across servers on other setups.** Checked on two vLLM nodes
   (see Checked). Still to try: three or more servers; a server down when MAGE starts;
   ticking a hosted provider by hand; two tabs starting agents at once.
@@ -310,10 +318,6 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   the list, then closing), type in the search, "Open config file", and close by esc,
   the Close link and a click outside. Each section, an open list and a search are
   checked by screenshot; the clicking isn't.
-
-- [ ] **The queued message's remove button**: now a larger, bold, red "×" with a
-  background on hover. Check: queue two messages during a turn, see that the "×"
-  stands out without crowding the row, and click one to drop just that message.
 
 - [ ] **Long commands on the approval card**: more than 4 lines show the first 4 (each
   cut to one row) and "… N more lines, click to show all"; a click opens the whole
@@ -426,6 +430,38 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   both allowed another call. A denied write outside the project led to one reply
   without tools even when the shell returned success.
 
+- 2026-12-18: **Shorter Qwen4 tool help and prompt** on live `nova-code`. Compared
+  the pre-change and updated debug binaries with the same four Python fixes twice,
+  reversing order after one warm-up pair. Both passed 8/8. The first request fell
+  from 7,604 to 4,099 tokens with all 34 tools. Across the eight runs input fell
+  from 334,519 to 178,267 tokens, uncached input from 4,343 to 3,291 and output
+  from 4,276 to 2,639. Median wall time fell from 4.57 to 4.37 seconds; mean rose
+  from 5.58 to 6.30 seconds, including one 14.86-second startup before the first
+  request. Compared argument schemas and skill previews separately with the mock.
+- 2026-12-18: **Live `nova-code` vs OpenCode 2.2.1.** After one warm-up pair, ran
+  four Python fixes twice per CLI with fresh profiles, reversing order on the
+  second pass. Both passed all eight public and hidden checks. At high effort,
+  temperature 1, top_p 0.95 and top_k 20, mean CLI time was 4.13 s for MAGE and
+  5.12 s for standalone OpenCode. Server-reported cached / total prompt tokens:
+  308,672 / 315,845 (97.73%) and 228,928 / 234,026 (97.82%). Tool follow-ups alone
+  hit 98.78% and 98.48%. The server accepted replayed reasoning. These are warm
+  prefix results, not a cold-cache or pre-tuning comparison.
+- 2026-12-18: **Queued input** (Linux Xvfb and the scripted provider). Queued
+  three messages during a foreground shell command, clicked the red × on the
+  middle one and switched tabs. The next model request contained the tool result
+  followed by the two remaining messages in order. The next tool call kept the
+  same history without duplicating the messages.
+- 2026-12-18: **Nova-code** (Linux Xvfb and local mock). The prompt showed high,
+  none and low as effort cycled. Captured requests confirmed the thinking and
+  non-thinking sampling settings, and the two-tool e2e test checked the stable
+  request prefix and reasoning replay.
+- 2026-12-18: **Chat controls** (Linux X11, Xvfb, isolated profile and mock provider).
+  Scrolling Settings and the model picker changed the dialog without moving the chat.
+  Ctrl-Left then Ctrl-Shift-Right selected a word for replacement; Ctrl-A selected
+  the whole prompt. Two different model and effort pairs survived switching tabs and
+  restarting with `reopen_tabs`. Hid and reopened the sidebar, hid it with the terminal
+  open and checked the narrow layout. A six-line `nix-shell` command appeared above
+  the separate `Bash(nix-shell *)` rule and could be denied.
 - 2026-12-09: **Spreading agents across servers** (two 1Cat-vLLM nodes serving Qwen4-35B
   under two names each, a test profile): Settings → Agent showed the switch, Automatic
   and Chosen, and each node with its names ticked; unticking a name chose by hand and

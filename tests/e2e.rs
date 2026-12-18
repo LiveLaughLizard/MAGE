@@ -76,15 +76,12 @@ impl Env {
         self.command_with("custom/mock", prompt, extra)
     }
 
-    /// `mage run` with `model`.
-    fn command_with(&self, model: &str, prompt: &str, extra: &[&str]) -> Command {
+    /// The binary with an isolated project and the scripted provider.
+    fn binary(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mage"));
         command
             .arg("-C")
             .arg(&self.project)
-            .args(["run", "-m", model, "--format", "json"])
-            .args(extra)
-            .arg(prompt)
             .env("MAGE_BASE_URL", mock_url())
             .env("MAGE_DATA_DIR", self.root.join("data"))
             .env("MAGE_CONFIG_DIR", self.root.join("config"))
@@ -95,6 +92,16 @@ impl Env {
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("OPENAI_API_KEY")
             .stdin(Stdio::null());
+        command
+    }
+
+    /// `mage run` with `model`.
+    fn command_with(&self, model: &str, prompt: &str, extra: &[&str]) -> Command {
+        let mut command = self.binary();
+        command
+            .args(["run", "-m", model, "--format", "json"])
+            .args(extra)
+            .arg(prompt);
         command
     }
 
@@ -237,6 +244,84 @@ fn yolo_mode_writes_outside_the_project_without_the_sandbox_stopping_it() {
 }
 
 #[test]
+fn qwen4_35b_keeps_the_prompt_and_reasoning_across_tool_calls() {
+    for model in ["qwen4-35b", "Qwen/Qwen4-35B-A3B-IQ3_XXS", "Nova-code"] {
+        check_qwen4_followups(model);
+    }
+}
+
+fn check_qwen4_followups(model: &str) {
+    let env = Env::new("qwen4-cache");
+    let skill = env.project.join(".mage/skills/nova-test");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        format!(
+            "---\nname: nova-test\ndescription: Unique Nova catalog entry. {} Full trigger details.\n---\nCheck it.",
+            "測試 ".repeat(100)
+        ),
+    )
+    .unwrap();
+    env.run(
+        &steps(json!([["skill", {"name":"nova-test"}], ["list", {}]])),
+        &["-m", &format!("custom/{model}")],
+    );
+    let raw = env.requests();
+    let requests: Vec<Value> = raw
+        .iter()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(raw[0].matches("Unique Nova catalog entry.").count(), 1);
+    assert!(!raw[0].contains("Full trigger details."));
+    assert!(raw[1].contains("Full trigger details."));
+    assert!(raw[1].contains("Check it."));
+    let tools = requests[0]["tools"].as_array().unwrap();
+    let tool = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t["function"]["name"] == name)
+            .unwrap()
+    };
+    assert!(
+        tool("task")["function"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("fork:")
+    );
+    assert!(
+        tool("bash")["function"]["parameters"]["properties"]["timeout"]
+            .get("description")
+            .is_none()
+    );
+    assert_eq!(
+        tool("edit")["function"]["parameters"]["properties"]["replace_all"]["type"],
+        "boolean"
+    );
+    let system = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.find("# Coding workflow").unwrap() < system.find("# Environment").unwrap());
+    for pair in requests.windows(2) {
+        let next = &pair[1];
+        assert_eq!(next["model"], model);
+        assert_eq!(next["reasoning_effort"], "high");
+        assert_eq!(next["top_k"], 20);
+        assert_eq!(next["temperature"], 1.0);
+        assert_eq!(next["tools"], pair[0]["tools"]);
+        let prefix = pair[0]["messages"].as_array().unwrap();
+        let messages = next["messages"].as_array().unwrap();
+        assert!(messages.starts_with(prefix));
+        let assistant = &messages[prefix.len()];
+        assert_eq!(assistant["role"], "assistant");
+        assert!(
+            assistant["reasoning_content"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+        assert_eq!(messages.last().unwrap()["role"], "tool");
+    }
+}
+
+#[test]
 fn runs_tools_and_answers() {
     let env = Env::new("basic");
     let events = env.run(
@@ -255,6 +340,109 @@ fn runs_tools_and_answers() {
             .unwrap_or_default()
             .contains("hello-from-bash")
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "Requires Xvfb, xdotool and a Vulkan driver for the GPUI window."]
+fn enter_delivers_messages_with_the_next_tool_result() {
+    struct Process(std::process::Child);
+    impl Drop for Process {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let env = Env::new("queued");
+    std::fs::write(env.root.join("config/config.toml"), "auto_title = false\n").unwrap();
+    // Ask Xvfb for an unused display. Never send input to the desktop.
+    let mut x = Process(
+        Command::new("Xvfb")
+            .args([
+                "-displayfd",
+                "1",
+                "-screen",
+                "0",
+                "1280x800x24",
+                "-nolisten",
+                "tcp",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let number = BufReader::new(x.0.stdout.take().unwrap())
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap();
+    let display = format!(":{}", number.parse::<u32>().unwrap());
+    let _window = Process(
+        env.binary()
+            .args(["-m", "custom/mock"])
+            .env("DISPLAY", &display)
+            .env("XDG_SESSION_TYPE", "x11")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .spawn()
+            .unwrap(),
+    );
+    let input = |args: &[&str]| {
+        assert!(
+            Command::new("timeout")
+                .args(["12", "xdotool"])
+                .args(args)
+                .env("DISPLAY", &display)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    input(&[
+        "search",
+        "--sync",
+        "--onlyvisible",
+        "--name",
+        "mage",
+        "windowfocus",
+    ]);
+    std::thread::sleep(Duration::from_secs(1));
+    let send = |text: &str| {
+        input(&["type", "--delay", "10", text]);
+        input(&["key", "Return"]);
+    };
+    // Hold the first tool until the window has received both messages.
+    send(&steps(json!([
+        ["bash", {"command": "touch ready; while ! test -f release; do sleep 0.1; done; echo boundary", "timeout": 15}],
+        ["list", {}]
+    ])));
+    let wait = |condition: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !condition() {
+            assert!(
+                start.elapsed() < Duration::from_secs(12),
+                "timed out waiting for the window"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait(&|| env.project.join("ready").exists());
+    send("first correction");
+    send("second correction");
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(env.project.join("release"), "").unwrap();
+    wait(&|| env.requests().len() >= 3);
+    let requests = env.requests();
+    let next: Value = serde_json::from_str(&requests[1]).unwrap();
+    let messages = next["messages"].as_array().unwrap();
+    let result = &messages[messages.len() - 2];
+    assert_eq!(result["role"], "tool");
+    assert_eq!(result["content"], "boundary");
+    let user = messages.last().unwrap();
+    assert_eq!(user["role"], "user");
+    let text = user["content"].as_str().unwrap();
+    assert!(text.find("first correction").unwrap() < text.find("second correction").unwrap());
+    assert_eq!(requests[2].matches("first correction").count(), 1);
 }
 
 #[test]

@@ -105,7 +105,7 @@ impl SubagentEnv {
     }
 
     /// `task` and the team tools, listing the agents `task` can start.
-    pub fn specs(&self, parent: Agent) -> Vec<ToolSpec> {
+    pub fn specs(&self, parent: Agent, compact: bool) -> Vec<ToolSpec> {
         let mut listing = String::new();
         for def in self
             .defs
@@ -114,10 +114,12 @@ impl SubagentEnv {
         {
             listing.push_str(&format!("- {}: {}\n", def.name, def.description));
         }
-        listing.push_str(
+        listing.push_str(if compact {
+            "- fork: inherits this conversation and model; specify only its branch.\n"
+        } else {
             "- fork: a copy of you that continues from this conversation, on your model, to take one \
-             branch of the work. Its prompt only needs the branch: it already knows everything said so far.\n",
-        );
+             branch of the work. Its prompt only needs the branch: it already knows everything said so far.\n"
+        });
         let spec = |name: &str, description: String, schema: Value| ToolSpec {
             name: name.into(),
             description,
@@ -126,16 +128,24 @@ impl SubagentEnv {
         vec![
             spec(
                 "task",
-                format!(
-                    "Start a subagent with a fresh context for a self-contained job. It can't see this conversation, \
-                     so the prompt must say everything it needs: the goal, what you know, where to look, what to report. \
-                     By default you wait for its final report. With run_in_background it starts and you carry on: run \
-                     several, steer them with send_message, read their progress notes in agent_status, and collect \
-                     reports with wait_for_agents. Call task several times in one response to run agents in parallel \
-                     (up to {} work at once; more queue). An agent exits once it has reported. Use `explore` for \
-                     read-only searching.\n\nAgents:\n{listing}",
-                    self.max_parallel
-                ),
+                if compact {
+                    format!(
+                        "Delegate a self-contained job (default general). Supply context and expected result. \
+                         Waits unless run_in_background; collect with wait_for_agents. Parallel limit: {}.\n{listing}",
+                        self.max_parallel
+                    )
+                } else {
+                    format!(
+                        "Start a subagent with a fresh context for a self-contained job. It can't see this conversation, \
+                         so the prompt must say everything it needs: the goal, what you know, where to look, what to report. \
+                         By default you wait for its final report. With run_in_background it starts and you carry on: run \
+                         several, steer them with send_message, read their progress notes in agent_status, and collect \
+                         reports with wait_for_agents. Call task several times in one response to run agents in parallel \
+                         (up to {} work at once; more queue). An agent exits once it has reported. Use `explore` for \
+                         read-only searching.\n\nAgents:\n{listing}",
+                        self.max_parallel
+                    )
+                },
                 json!({
                     "type": "object",
                     "properties": {
@@ -1059,6 +1069,7 @@ fn start(
         policy,
         session_rules: config.session_rules.clone(),
         asides: Default::default(),
+        next_step: Default::default(),
         // A mode switch while the main turn runs reaches its subagents too.
         live_mode: config.live_mode.clone(),
         approvals: config.approvals.clone(),
@@ -1081,6 +1092,7 @@ fn start(
     };
     let sub_ctx = ToolContext {
         cwd: cwd.clone(),
+        skill_previews: crate::providers::family::is_qwen4_35b(&sub_config.model),
         allow: def.tools.clone().map(|mut tools| {
             tools.push("message_main".into());
             tools.push("message_agent".into());

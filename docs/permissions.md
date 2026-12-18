@@ -21,6 +21,10 @@ or diff:
 - `A` always allows it, saving the rule to the project's `.mage/config.toml`;
 - `n` or Esc denies it.
 
+For shell commands, the preview shows the command itself. Scroll inside it to inspect
+long scripts. The separate rule can match more than this command: choose **Allow once**
+if you don't want to approve other matches.
+
 A tab waiting for you shows `!`, and a desktop notification fires if MAGE isn't in
 front.
 

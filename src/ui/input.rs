@@ -84,6 +84,7 @@ actions!(
         Backspace,
         Delete,
         DeleteWordLeft,
+        DeleteWordRight,
         DeleteToStart,
         Left,
         Right,
@@ -93,9 +94,23 @@ actions!(
         Down,
         SelectLeft,
         SelectRight,
+        SelectWordLeft,
+        SelectWordRight,
+        SelectUp,
+        SelectDown,
         SelectAll,
         Home,
         End,
+        SelectHome,
+        SelectEnd,
+        ParagraphStart,
+        ParagraphEnd,
+        SelectParagraphStart,
+        SelectParagraphEnd,
+        DocumentStart,
+        DocumentEnd,
+        SelectDocumentStart,
+        SelectDocumentEnd,
         Paste,
         Cut,
         Copy,
@@ -106,13 +121,19 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(key_bindings());
+}
+
+fn key_bindings() -> impl Iterator<Item = KeyBinding> {
     let ctx = Some("TextInput");
-    cx.bind_keys([
+    let bindings = [
         KeyBinding::new("backspace", Backspace, ctx),
         KeyBinding::new("shift-backspace", Backspace, ctx),
         KeyBinding::new("delete", Delete, ctx),
         KeyBinding::new("ctrl-backspace", DeleteWordLeft, ctx),
         KeyBinding::new("alt-backspace", DeleteWordLeft, ctx),
+        KeyBinding::new("ctrl-delete", DeleteWordRight, ctx),
+        KeyBinding::new("alt-delete", DeleteWordRight, ctx),
         KeyBinding::new("ctrl-w", DeleteWordLeft, ctx),
         KeyBinding::new("ctrl-u", DeleteToStart, ctx),
         KeyBinding::new("left", Left, ctx),
@@ -125,24 +146,63 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", Down, ctx),
         KeyBinding::new("shift-left", SelectLeft, ctx),
         KeyBinding::new("shift-right", SelectRight, ctx),
+        KeyBinding::new("shift-up", SelectUp, ctx),
+        KeyBinding::new("shift-down", SelectDown, ctx),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, ctx),
+        KeyBinding::new("alt-shift-left", SelectWordLeft, ctx),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, ctx),
+        KeyBinding::new("alt-shift-right", SelectWordRight, ctx),
+        KeyBinding::new("ctrl-up", ParagraphStart, ctx),
+        KeyBinding::new("ctrl-down", ParagraphEnd, ctx),
+        KeyBinding::new("ctrl-shift-up", SelectParagraphStart, ctx),
+        KeyBinding::new("ctrl-shift-down", SelectParagraphEnd, ctx),
         KeyBinding::new("home", Home, ctx),
-        KeyBinding::new("ctrl-a", Home, ctx),
         KeyBinding::new("end", End, ctx),
         KeyBinding::new("ctrl-e", End, ctx),
+        KeyBinding::new("shift-home", SelectHome, ctx),
+        KeyBinding::new("shift-end", SelectEnd, ctx),
+        KeyBinding::new("ctrl-home", DocumentStart, ctx),
+        KeyBinding::new("ctrl-end", DocumentEnd, ctx),
+        KeyBinding::new("ctrl-shift-home", SelectDocumentStart, ctx),
+        KeyBinding::new("ctrl-shift-end", SelectDocumentEnd, ctx),
+        KeyBinding::new("secondary-a", SelectAll, ctx),
         KeyBinding::new("secondary-shift-a", SelectAll, ctx),
         KeyBinding::new("secondary-v", Paste, ctx),
         KeyBinding::new("ctrl-shift-v", Paste, ctx),
         KeyBinding::new("shift-insert", Paste, ctx),
-        // ctrl-x is the leader key, so cut is ctrl-shift-x.
+        // Ctrl-X starts a workspace shortcut. Ctrl-C copies or clears the prompt.
         KeyBinding::new("ctrl-shift-x", Cut, ctx),
         KeyBinding::new("ctrl-shift-c", Copy, ctx),
+        KeyBinding::new("shift-delete", Cut, ctx),
+        KeyBinding::new("ctrl-insert", Copy, ctx),
         KeyBinding::new("enter", Submit, ctx),
         KeyBinding::new("shift-enter", Newline, ctx),
         // ctrl-enter (cmd-enter on macOS) tells the running turn without waiting.
         KeyBinding::new("secondary-enter", SubmitAside, ctx),
         KeyBinding::new("alt-enter", Newline, ctx),
         KeyBinding::new("ctrl-j", Newline, ctx),
+    ]
+    .into_iter();
+    #[cfg(target_os = "macos")]
+    let bindings = bindings.chain([
+        KeyBinding::new("ctrl-a", Home, ctx),
+        KeyBinding::new("cmd-c", Copy, ctx),
+        KeyBinding::new("cmd-x", Cut, ctx),
+        KeyBinding::new("cmd-backspace", DeleteToStart, ctx),
+        KeyBinding::new("cmd-left", Home, ctx),
+        KeyBinding::new("cmd-right", End, ctx),
+        KeyBinding::new("cmd-shift-left", SelectHome, ctx),
+        KeyBinding::new("cmd-shift-right", SelectEnd, ctx),
+        KeyBinding::new("cmd-up", DocumentStart, ctx),
+        KeyBinding::new("cmd-down", DocumentEnd, ctx),
+        KeyBinding::new("cmd-shift-up", SelectDocumentStart, ctx),
+        KeyBinding::new("cmd-shift-down", SelectDocumentEnd, ctx),
+        KeyBinding::new("alt-up", ParagraphStart, ctx),
+        KeyBinding::new("alt-down", ParagraphEnd, ctx),
+        KeyBinding::new("alt-shift-up", SelectParagraphStart, ctx),
+        KeyBinding::new("alt-shift-down", SelectParagraphEnd, ctx),
     ]);
+    bindings
 }
 
 #[derive(Clone, Debug)]
@@ -165,6 +225,52 @@ pub enum InputEvent {
 
 /// How long the caret shows, and then hides, as it blinks.
 const CARET_BLINK: Duration = Duration::from_millis(275);
+
+/// Word movement skips whitespace, treats identifiers as words and stops at each
+/// punctuation mark. Selection and deletion use the same byte offsets.
+fn word_left(text: &str, at: usize) -> usize {
+    let before = text[..at].trim_end();
+    let word = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
+    if word.len() == before.len() {
+        before.char_indices().next_back().map_or(0, |(i, _)| i)
+    } else {
+        word.len()
+    }
+}
+
+fn word_right(text: &str, at: usize) -> usize {
+    let after = text[at..].trim_start();
+    let rest = after.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+    if rest.len() == after.len() {
+        text.len() - after.len() + after.chars().next().map_or(0, char::len_utf8)
+    } else {
+        text.len() - rest.len()
+    }
+}
+
+fn line_start(text: &str, at: usize) -> usize {
+    text[..at].rfind('\n').map_or(0, |i| i + 1)
+}
+
+fn line_end(text: &str, at: usize) -> usize {
+    text[at..].find('\n').map_or(text.len(), |i| at + i)
+}
+
+/// At a paragraph boundary, continue past the newline on the next key press.
+fn paragraph_start(text: &str, at: usize) -> usize {
+    let before = &text[..at];
+    line_start(text, before.strip_suffix('\n').unwrap_or(before).len())
+}
+
+fn paragraph_end(text: &str, at: usize) -> usize {
+    line_end(text, at + usize::from(text[at..].starts_with('\n')))
+}
+
+/// Keep the anchor fixed even when the caret crosses it.
+fn extend_selection(range: &Range<usize>, reversed: bool, to: usize) -> (Range<usize>, bool) {
+    let anchor = if reversed { range.end } else { range.start };
+    (anchor.min(to)..anchor.max(to), to < anchor)
+}
 
 pub struct TextInput {
     focus_handle: FocusHandle,
@@ -299,29 +405,6 @@ impl TextInput {
         }
     }
 
-    fn line_starts(&self) -> Vec<usize> {
-        let mut starts = vec![0];
-        for (i, ch) in self.content.char_indices() {
-            if ch == '\n' {
-                starts.push(i + 1);
-            }
-        }
-        starts
-    }
-
-    /// (line index, line start) of an offset.
-    fn line_of(&self, offset: usize) -> (usize, usize) {
-        let starts = self.line_starts();
-        let line = starts.iter().rposition(|s| *s <= offset).unwrap_or(0);
-        (line, starts[line])
-    }
-
-    fn line_end(&self, start: usize) -> usize {
-        self.content[start..]
-            .find('\n')
-            .map_or(self.content.len(), |i| start + i)
-    }
-
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             let target = self.previous_boundary(self.cursor_offset());
@@ -345,15 +428,29 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         if self.selected_range.is_empty() {
-            let target = self.word_left(self.cursor_offset());
+            let target = word_left(&self.content, self.cursor_offset());
+            self.select_to(target, cx);
+        }
+        self.replace_selection("", window, cx);
+    }
+
+    fn delete_word_right(
+        &mut self,
+        _: &DeleteWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_range.is_empty() {
+            let target = word_right(&self.content, self.cursor_offset());
             self.select_to(target, cx);
         }
         self.replace_selection("", window, cx);
     }
 
     fn delete_to_start(&mut self, _: &DeleteToStart, window: &mut Window, cx: &mut Context<Self>) {
-        let (_, start) = self.line_of(self.cursor_offset());
-        self.select_to(start, cx);
+        if self.selected_range.is_empty() {
+            self.select_to(line_start(&self.content, self.cursor_offset()), cx);
+        }
         self.replace_selection("", window, cx);
     }
 
@@ -375,53 +472,55 @@ impl TextInput {
         }
     }
 
-    fn word_left_action(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        let target = self.word_left(self.cursor_offset());
-        self.move_to(target, cx);
+    fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(word_left(&self.content, self.cursor_offset()), cx);
     }
 
-    fn word_right_action(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
-        let target = self.word_right(self.cursor_offset());
-        self.move_to(target, cx);
+    fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(word_right(&self.content, self.cursor_offset()), cx);
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.multiline || !self.move_vertical(false, cx) {
+        if let Some(at) = self.vertical_target(false) {
+            self.move_to(at, cx);
+        } else {
             cx.emit(InputEvent::Up);
         }
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.multiline || !self.move_vertical(true, cx) {
+        if let Some(at) = self.vertical_target(true) {
+            self.move_to(at, cx);
+        } else {
             cx.emit(InputEvent::Down);
         }
     }
 
-    /// Moves the cursor to the row above or below, as near as it can get to its
-    /// current horizontal position. Returns false on the first or last row, and
-    /// before the rows have been laid out.
-    fn move_vertical(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+    // Shift at the edge selects to the end of the field instead of browsing history.
+    fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.vertical_target(false).unwrap_or(0), cx);
+    }
+
+    fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.vertical_target(true).unwrap_or(self.content.len()), cx);
+    }
+
+    /// The offset on the adjacent visual row nearest to the current horizontal position.
+    fn vertical_target(&self, down: bool) -> Option<usize> {
+        if !self.multiline {
+            return None;
+        }
         let cursor = self.display_offset(self.cursor_offset());
-        let Some(row) = self
+        let row = self
             .last_rows
             .iter()
-            .rposition(|(start, _)| *start <= cursor)
-        else {
-            return false;
-        };
-        let target_row = if down {
-            row.checked_add(1)
-        } else {
-            row.checked_sub(1)
-        };
-        let Some((target, line)) = target_row.and_then(|i| self.last_rows.get(i)) else {
-            return false;
-        };
+            .rposition(|(start, _)| *start <= cursor)?;
+        let target_row = if down { row + 1 } else { row.checked_sub(1)? };
+        let (target, line) = self.last_rows.get(target_row)?;
         let (start, current) = &self.last_rows[row];
         let x = current.x_for_index(cursor - start);
         let index = line.closest_index_for_x(x).min(line.len());
-        self.move_to(self.content_offset(target + index), cx);
-        true
+        Some(self.content_offset(target + index))
     }
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
@@ -434,6 +533,14 @@ impl TextInput {
         self.select_to(target, cx);
     }
 
+    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(word_left(&self.content, self.cursor_offset()), cx);
+    }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(word_right(&self.content, self.cursor_offset()), cx);
+    }
+
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.move_to(0, cx);
         let end = self.content.len();
@@ -441,14 +548,71 @@ impl TextInput {
     }
 
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        let (_, start) = self.line_of(self.cursor_offset());
-        self.move_to(start, cx);
+        self.move_to(line_start(&self.content, self.cursor_offset()), cx);
     }
 
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
-        let (_, start) = self.line_of(self.cursor_offset());
-        let end = self.line_end(start);
-        self.move_to(end, cx);
+        self.move_to(line_end(&self.content, self.cursor_offset()), cx);
+    }
+
+    fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(line_start(&self.content, self.cursor_offset()), cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(line_end(&self.content, self.cursor_offset()), cx);
+    }
+
+    fn paragraph_start(&mut self, _: &ParagraphStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(paragraph_start(&self.content, self.cursor_offset()), cx);
+    }
+
+    fn paragraph_end(&mut self, _: &ParagraphEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(paragraph_end(&self.content, self.cursor_offset()), cx);
+    }
+
+    fn select_paragraph_start(
+        &mut self,
+        _: &SelectParagraphStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_to(paragraph_start(&self.content, self.cursor_offset()), cx);
+    }
+
+    fn select_paragraph_end(
+        &mut self,
+        _: &SelectParagraphEnd,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_to(paragraph_end(&self.content, self.cursor_offset()), cx);
+    }
+
+    fn document_start(&mut self, _: &DocumentStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(0, cx);
+    }
+
+    fn document_end(&mut self, _: &DocumentEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.content.len(), cx);
+    }
+
+    fn select_document_start(
+        &mut self,
+        _: &SelectDocumentStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_to(0, cx);
+    }
+
+    fn select_document_end(
+        &mut self,
+        _: &SelectDocumentEnd,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_to(self.content.len(), cx);
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
@@ -650,15 +814,8 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        if self.selection_reversed {
-            self.selected_range.start = offset;
-        } else {
-            self.selected_range.end = offset;
-        }
-        if self.selected_range.end < self.selected_range.start {
-            self.selection_reversed = !self.selection_reversed;
-            self.selected_range = self.selected_range.end..self.selected_range.start;
-        }
+        (self.selected_range, self.selection_reversed) =
+            extend_selection(&self.selected_range, self.selection_reversed, offset);
         cx.notify();
     }
 
@@ -676,32 +833,6 @@ impl TextInput {
             .next()
             .map(|c| offset + c.len_utf8())
             .unwrap_or(self.content.len())
-    }
-
-    fn word_left(&self, offset: usize) -> usize {
-        let before = &self.content[..offset];
-        let trimmed = before.trim_end_matches(|c: char| c.is_whitespace());
-        let start = trimmed
-            .char_indices()
-            .rev()
-            .find(|(_, c)| c.is_whitespace() || (!c.is_alphanumeric() && *c != '_'))
-            .map_or(0, |(i, c)| i + c.len_utf8());
-        if start == trimmed.len() && start > 0 {
-            self.previous_boundary(trimmed.len())
-        } else {
-            start
-        }
-    }
-
-    fn word_right(&self, offset: usize) -> usize {
-        let after = &self.content[offset..];
-        let skip_space = after.len() - after.trim_start().len();
-        let rest = &after[skip_space..];
-        let word = rest
-            .char_indices()
-            .find(|(_, c)| c.is_whitespace() || (!c.is_alphanumeric() && *c != '_'))
-            .map_or(rest.len(), |(i, c)| if i == 0 { c.len_utf8() } else { i });
-        offset + skip_space + word
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -1213,18 +1344,33 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
             .on_action(cx.listener(Self::delete_to_start))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(Self::word_left_action))
-            .on_action(cx.listener(Self::word_right_action))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::paragraph_start))
+            .on_action(cx.listener(Self::paragraph_end))
+            .on_action(cx.listener(Self::select_paragraph_start))
+            .on_action(cx.listener(Self::select_paragraph_end))
+            .on_action(cx.listener(Self::document_start))
+            .on_action(cx.listener(Self::document_end))
+            .on_action(cx.listener(Self::select_document_start))
+            .on_action(cx.listener(Self::select_document_end))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
@@ -1250,6 +1396,92 @@ impl Focusable for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_keys_are_scoped_to_the_focused_field() {
+        let map = gpui::Keymap::new(key_bindings().collect());
+        let bindings = |key: &str, context: &str| {
+            let key = gpui::Keystroke::parse(key).unwrap();
+            let context = gpui::KeyContext::parse(context).unwrap();
+            map.bindings_for_input(&[key], &[context]).0
+        };
+        let check = |key: &str, expected: &dyn gpui::Action| {
+            let matches = bindings(key, "TextInput");
+            assert_eq!(matches.len(), 1, "{key}");
+            assert!(matches[0].action().partial_eq(expected), "{key}");
+            assert!(bindings(key, "Terminal").is_empty(), "{key}");
+        };
+        #[cfg(not(target_os = "macos"))]
+        check("ctrl-a", &SelectAll);
+        #[cfg(target_os = "macos")]
+        {
+            check("cmd-a", &SelectAll);
+            check("ctrl-a", &Home);
+            check("cmd-shift-left", &SelectHome);
+            check("cmd-shift-down", &SelectDocumentEnd);
+            check("cmd-c", &Copy);
+            check("cmd-x", &Cut);
+        }
+        check("ctrl-left", &WordLeft);
+        check("ctrl-right", &WordRight);
+        check("ctrl-shift-left", &SelectWordLeft);
+        check("ctrl-shift-right", &SelectWordRight);
+        check("alt-shift-left", &SelectWordLeft);
+        check("alt-shift-right", &SelectWordRight);
+        check("ctrl-delete", &DeleteWordRight);
+        check("shift-up", &SelectUp);
+        check("shift-down", &SelectDown);
+        check("ctrl-shift-home", &SelectDocumentStart);
+        check("ctrl-shift-end", &SelectDocumentEnd);
+        assert!(bindings("ctrl-x", "TextInput").is_empty());
+        assert!(bindings("ctrl-c", "TextInput").is_empty());
+    }
+
+    #[test]
+    fn word_steps_skip_spaces_and_stop_at_punctuation_and_field_edges() {
+        let text = "café_2🦀 \n 世界";
+        let first = word_right(text, 0);
+        let second = word_right(text, first);
+        let end = word_right(text, second);
+        assert_eq!(&text[..first], "café_2");
+        assert_eq!(&text[first..second], "🦀");
+        assert_eq!(&text[second..end], " \n 世界");
+        assert_eq!(word_right(text, end), text.len());
+        let last = word_left(text, end);
+        assert_eq!(&text[last..], "世界");
+        assert_eq!(word_left(text, last), first);
+        assert_eq!(word_left(text, first), 0);
+        assert_eq!(word_left(text, 0), 0);
+    }
+
+    #[test]
+    fn word_selection_keeps_its_anchor_when_reversing_direction() {
+        let text = "one two";
+        let anchor = text.find('w').unwrap();
+        let left = word_left(text, anchor);
+        let (range, reversed) = extend_selection(&(anchor..anchor), false, left);
+        assert!(reversed);
+        assert_eq!(&text[range.clone()], "t");
+        let right = word_right(text, range.start);
+        let (range, reversed) = extend_selection(&range, reversed, right);
+        assert!(!reversed);
+        assert_eq!(&text[range], "wo");
+    }
+
+    #[test]
+    fn paragraph_steps_continue_across_newlines_where_home_and_end_stop() {
+        let text = "字\n\nword";
+        let first = line_end(text, 0);
+        let last = line_start(text, text.len());
+        assert_eq!(line_end(text, first), first);
+        assert_eq!(line_start(text, last), last);
+        let blank = paragraph_end(text, first);
+        assert_eq!(blank, paragraph_start(text, last));
+        assert_eq!(paragraph_end(text, blank), text.len());
+        assert_eq!(paragraph_start(text, blank), 0);
+        assert_eq!(paragraph_start(text, 0), 0);
+        assert_eq!(paragraph_end(text, text.len()), text.len());
+    }
 
     #[test]
     fn the_thumb_shows_only_past_max_rows_and_tracks_the_scroll() {

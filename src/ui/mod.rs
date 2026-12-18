@@ -129,10 +129,26 @@ pub(crate) const KEYMAP: &[(&str, &str)] = &[
     ),
     ("ctrl-x h", "Help"),
     ("esc esc", "Interrupt the running turn"),
-    ("enter", "Send (queued while a turn runs)"),
+    ("enter", "Send at the next step while working"),
     ("ctrl-enter", "Tell the running turn now (/btw)"),
     ("shift-enter / ctrl-j", "New line"),
     ("up / down", "Prompt history"),
+    #[cfg(not(target_os = "macos"))]
+    ("ctrl-a", "Select the whole prompt"),
+    #[cfg(target_os = "macos")]
+    ("cmd-a", "Select the whole prompt"),
+    #[cfg(not(target_os = "macos"))]
+    ("ctrl-left / right", "Move by word; add shift to select"),
+    #[cfg(target_os = "macos")]
+    ("alt-left / right", "Move by word; add shift to select"),
+    ("shift-arrows", "Extend the selection"),
+    ("home / end", "Move to a line boundary; add shift to select"),
+    (
+        "ctrl-home / end",
+        "Move to a prompt boundary; add shift to select",
+    ),
+    ("ctrl-backspace / delete", "Delete the previous / next word"),
+    ("ctrl-shift-x", "Cut the selection"),
     ("pageup / pagedown", "Scroll"),
     (
         "ctrl-c",
@@ -327,6 +343,7 @@ pub fn run(
     selection: Selection,
     prompt: Option<String>,
     session: Option<String>,
+    overrides: crate::session::ModelChoice,
 ) {
     // Start the async runtime before the window, on its own threads.
     crate::runtime::get();
@@ -378,7 +395,9 @@ pub fn run(
                 },
                 move |window, cx| {
                     cx.new(|cx| {
-                        view::MageView::new(workspace, selection, prompt, session, window, cx)
+                        view::MageView::new(
+                            workspace, selection, prompt, session, overrides, window, cx,
+                        )
                     })
                 },
             )

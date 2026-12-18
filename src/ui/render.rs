@@ -5,7 +5,6 @@ use super::theme;
 use super::view::MageView;
 use super::*;
 use crate::context;
-use crate::providers::Effort;
 use crate::session::{Entry, ToolState};
 use crate::tools::{Agent, DisplayKind, ToolMeta};
 use gpui::prelude::FluentBuilder as _;
@@ -195,22 +194,23 @@ impl MageView {
                         }
                     })),
             );
-        // "default" means medium where the model has it; show what will be sent.
-        let is_default = self.selection.effort == Effort::Default;
-        let resolves_to_medium = is_default
-            && self
-                .selection
-                .model
-                .as_deref()
-                .and_then(|m| self.ws.registry.resolve(m).ok())
-                .is_some_and(|(p, _)| p.endpoint.has_medium_effort());
-        let effort_label = if resolves_to_medium {
-            "medium".to_owned()
-        } else if is_default {
-            "effort".to_owned()
-        } else {
-            self.selection.effort.as_str().to_owned()
-        };
+        // Show the resolved level, including Qwen4's non-thinking mode.
+        let effort = self.selection.effort;
+        let effort_label = self
+            .selection
+            .model
+            .as_deref()
+            .and_then(|m| self.ws.registry.resolve(m).ok())
+            .map(|(p, model)| {
+                if let crate::providers::Endpoint::OpenAi(endpoint) = &p.endpoint
+                    && let Some(level) = endpoint.qwen4_effort(&model, effort)
+                {
+                    return level;
+                }
+                p.endpoint.effective_effort(effort).as_str()
+            })
+            .unwrap_or(effort.as_str());
+        let is_default = effort_label == "default";
         meta = meta
             .child(div().text_color(theme::muted()).child("·"))
             .child(
@@ -218,14 +218,12 @@ impl MageView {
                     .id("meta-effort")
                     .cursor_pointer()
                     .hover(|d| d.underline())
-                    .when(is_default && !resolves_to_medium, |d| {
-                        d.text_color(theme::muted())
-                    })
+                    .when(is_default, |d| d.text_color(theme::muted()))
                     // An effort that will be sent looks the same whether chosen or defaulted.
-                    .when(!is_default || resolves_to_medium, |d| {
+                    .when(!is_default, |d| {
                         d.text_color(theme::warning()).font_weight(FontWeight::BOLD)
                     })
-                    .child(effort_label)
+                    .child(if is_default { "effort" } else { effort_label })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_picker(PickerKind::Effort, window, cx)
                     })),
@@ -356,17 +354,35 @@ impl MageView {
         }
 
         // Messages waiting for the running turn to end.
-        if !self.queued.is_empty() {
+        let pending = self
+            .running
+            .as_ref()
+            .map(|r| r.next_step.pending())
+            .unwrap_or_default();
+        if !pending.is_empty() || !self.queued.is_empty() {
             let mut list = div()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
                 .pb(px(6.))
-                .text_size(theme::SMALL_SIZE)
-                .child(div().text_color(theme::muted()).child(
-                    "Queued, sent when this turn ends (ctrl-enter on an empty prompt sends it now)",
-                ));
-            for (i, text) in self.queued.iter().enumerate() {
+                .text_size(theme::SMALL_SIZE);
+            let rows = pending
+                .iter()
+                .map(|s| s.as_ref())
+                .chain(self.queued.iter().map(String::as_str));
+            for (i, text) in rows.enumerate() {
+                if i == 0 || i == pending.len() {
+                    let label = if i < pending.len() {
+                        "Queued for the next step · ctrl-enter to send now"
+                    } else if self.running.is_some() {
+                        "Queued for the next turn"
+                    } else {
+                        "Queued · press enter to send"
+                    };
+                    list = list.child(div().text_color(theme::muted()).child(label));
+                }
+                let item = pending.get(i).cloned();
+                let deferred = i.saturating_sub(pending.len());
                 list = list.child(
                     div()
                         .id(("queued", i))
@@ -399,7 +415,16 @@ impl MageView {
                                 .hover(|d| d.bg(theme::raised_high()))
                                 .cursor_pointer()
                                 .child("\u{00d7}")
-                                .on_click(cx.listener(move |this, _, _, cx| this.unqueue(i, cx))),
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(item) = &item {
+                                        if let Some(running) = &this.running {
+                                            running.next_step.remove(item);
+                                            cx.notify();
+                                        }
+                                    } else {
+                                        this.unqueue(deferred, cx);
+                                    }
+                                })),
                         ),
                 );
             }
@@ -1208,7 +1233,7 @@ impl MageView {
                         .flex_none()
                         .text_size(theme::SMALL_SIZE)
                         .text_color(theme::muted())
-                        .child("btw"),
+                        .child("You · mid-turn"),
                 )
                 .child(
                     div()
@@ -1332,6 +1357,7 @@ impl MageView {
             .flex()
             .flex_row()
             .justify_end()
+            .gap(px(16.))
             .when(!self.follow, |d| {
                 d.child(
                     div()
@@ -1346,6 +1372,9 @@ impl MageView {
                             cx.notify();
                         })),
                 )
+            })
+            .when(!self.sidebar_visible(window), |row| {
+                row.child(self.sidebar_button(false, cx))
             });
         div()
             .flex()
@@ -1362,6 +1391,20 @@ impl MageView {
             .into_any_element()
     }
 
+    fn sidebar_button(&self, shown: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("toggle-sidebar")
+            .flex_none()
+            .px(px(4.))
+            .rounded(px(4.))
+            .text_size(theme::SMALL_SIZE)
+            .text_color(theme::text_soft())
+            .cursor_pointer()
+            .hover(|d| d.bg(theme::selected_bg()).text_color(theme::text()))
+            .child(if shown { "Hide ›" } else { "‹ Sidebar" })
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let section = |title: &str| {
             div()
@@ -1376,13 +1419,7 @@ impl MageView {
             .flex()
             .flex_col()
             .gap(px(18.))
-            .text_size(theme::SMALL_SIZE)
-            .child(
-                div()
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(theme::TEXT_SIZE)
-                    .child(self.session.title.clone()),
-            );
+            .text_size(theme::SMALL_SIZE);
 
         let tokens = self.session.context_tokens;
         let mut context_section = div()
@@ -1793,16 +1830,41 @@ impl MageView {
         let column = column
             .child(div().flex_1())
             .child(self.render_location("sidebar-location", cx));
-        // Scrolls when its sections don't fit; the handle keeps the position across refreshes.
+        // Keep the collapse control visible even when the task list is long.
         div()
-            .id("sidebar")
             .w(px(340.))
             .flex_none()
             .h_full()
+            .flex()
+            .flex_col()
             .bg(theme::raised())
-            .overflow_y_scroll()
-            .track_scroll(&self.sidebar_scroll)
-            .child(column)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(20.))
+                    .pt(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::BOLD)
+                            .child(self.session.title.clone()),
+                    )
+                    .child(self.sidebar_button(true, cx)),
+            )
+            .child(
+                div()
+                    .id("sidebar")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
+                    .child(column),
+            )
             .into_any_element()
     }
 }
@@ -1986,6 +2048,7 @@ impl Render for MageView {
             root = root.child(
                 div()
                     .id("backdrop")
+                    .occlude()
                     .absolute()
                     .top_0()
                     .left_0()
@@ -2525,13 +2588,7 @@ impl MageView {
         }
         let input = &request.input;
         let (heading, preview): (&str, Vec<(String, Hsla)>) = match request.tool.as_str() {
-            "bash" => (
-                "Run this command?",
-                format!("$ {}", input["command"].as_str().unwrap_or_default())
-                    .lines()
-                    .map(|line| (line.to_owned(), theme::text()))
-                    .collect(),
-            ),
+            "bash" => ("Run this command?", Vec::new()),
             "edit" => {
                 let mut lines = vec![(
                     input["path"].as_str().unwrap_or_default().to_owned(),
@@ -2637,7 +2694,18 @@ impl MageView {
                 row
             });
         }
-        if long {
+        if request.tool == "bash" {
+            // Always show the actual command, including every line of a shell script.
+            // The rule below can cover many commands, not just this one.
+            code = code.child(
+                div()
+                    .id("approval-command")
+                    .max_h(window.viewport_size().height * 0.28)
+                    .overflow_y_scroll()
+                    .text_color(theme::text())
+                    .child(input["command"].as_str().unwrap_or_default().to_owned()),
+            );
+        } else if long {
             let tab = self.tab_id;
             let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
                 if !this.approval_expanded.remove(&tab) {
@@ -2783,6 +2851,14 @@ impl MageView {
                         ),
                 )
                 .child(code)
+                .when(!rule.is_empty(), |card| {
+                    card.child(
+                        div()
+                            .text_size(theme::SMALL_SIZE)
+                            .text_color(theme::text_soft())
+                            .child(format!("Rule for session or permanent approval: {rule}")),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -2802,21 +2878,14 @@ impl MageView {
                         )
                         .when(!rule.is_empty(), |row| {
                             row.child(
-                                button(
-                                    "approve-session",
-                                    "a",
-                                    format!("Allow `{rule}` this session"),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
+                                button("approve-session", "a", "Allow for session".into(), false)
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.answer_approval(
                                             super::view::ApprovalChoice::Session,
                                             window,
                                             cx,
                                         )
-                                    },
-                                )),
+                                    })),
                             )
                             .child(
                                 button("approve-always", "A", "Always allow".into(), false)
@@ -2965,6 +3034,7 @@ impl MageView {
         let size = window.viewport_size();
         div()
             .id("diff-backdrop")
+            .occlude()
             .absolute()
             .top_0()
             .left_0()

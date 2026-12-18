@@ -187,6 +187,7 @@ impl Workspace {
             policy,
             session_rules: Default::default(),
             asides: Default::default(),
+            next_step: Default::default(),
             approvals: None,
             // The main agent's waits are answered by the window; nothing to time out.
             approval_timeout: None,
@@ -279,6 +280,7 @@ impl Workspace {
             sandbox: Some(crate::policy::Sandbox::resolve(&self.config.permissions)),
             live_mode: None,
             skills: self.skills.clone(),
+            skill_previews: false,
             todos,
             http: self.http.clone(),
             allow,

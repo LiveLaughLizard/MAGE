@@ -941,7 +941,11 @@ fn dispatch(mode: Mode, cli: &flag_rs::Command) -> anyhow::Result<i32> {
             {
                 selection.effort = effort;
             }
-            ui::run(workspace, selection, prompt, common.session);
+            let overrides = session::ModelChoice {
+                model: common.model,
+                effort: common.effort,
+            };
+            ui::run(workspace, selection, prompt, common.session, overrides);
             Ok(0)
         }
         Mode::Run {

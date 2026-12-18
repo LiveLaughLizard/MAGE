@@ -37,10 +37,29 @@ pub fn short_id(model: &str) -> String {
         .to_ascii_lowercase()
 }
 
+// Match the generation and size, not a specific checkpoint or quantization.
+// A provider may omit A3B, insert a variant like Coder, or use a tag like :35b.
+fn qwen4_35b_id(id: &str) -> bool {
+    static QWEN4_35B: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?:^|[^a-z0-9])qwen[-_ .]*4(?:\.0)?(?:[-_ .:]+[a-z][a-z0-9]*)*[-_ .:]*35b(?:a3b)?(?:$|[^a-z0-9])",
+        )
+        .unwrap()
+    });
+    // Keep these aliases exact: Amazon Nova is unrelated.
+    matches!(id, "nova" | "nova-code") || (id.contains("qwen") && QWEN4_35B.is_match(id))
+}
+
+pub fn is_qwen4_35b(model: &str) -> bool {
+    qwen4_35b_id(&short_id(model))
+}
+
 pub fn of(model: &str) -> Family {
     let id = short_id(model);
     let has = |s: &str| id.contains(s);
-    if has("claude") || has("opus") || has("sonnet") || has("haiku") {
+    if qwen4_35b_id(&id) {
+        Family::Qwen
+    } else if has("claude") || has("opus") || has("sonnet") || has("haiku") {
         Family::Claude
     } else if has("gpt-oss") || has("gpt-4") || has("gpt-3") {
         Family::Gpt
@@ -93,7 +112,8 @@ pub fn of(model: &str) -> Family {
 pub fn stream_idle(model: &str) -> std::time::Duration {
     let id = short_id(model);
     let has = |s: &str| id.contains(s);
-    let seconds = if has("deepseek-r1")
+    let seconds = if qwen4_35b_id(&id)
+        || has("deepseek-r1")
         || has("deepseek-v4")
         || has("fable")
         || has("mythos")
@@ -161,6 +181,7 @@ impl Sampling {
             top_k: None,
         };
         match of(model) {
+            Family::Qwen if qwen4_35b_id(&id) => Self::qwen4(true),
             Family::Qwen => set(0.55, Some(1.0)),
             Family::Gemini => set(1.0, Some(0.95)),
             // Kimi's thinking models want 1.0; the instruct ones 0.6.
@@ -199,6 +220,15 @@ impl Sampling {
             Sampling::default()
         }
     }
+
+    /// The Qwen4-35B-A3B model card specifies separate sampling for thinking off.
+    pub fn qwen4(thinking: bool) -> Sampling {
+        Sampling {
+            temperature: Some(if thinking { 1.0 } else { 0.7 }),
+            top_p: Some(if thinking { 0.95 } else { 0.8 }),
+            top_k: Some(20),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -228,6 +258,43 @@ mod tests {
             ("mock", Family::Other),
         ] {
             assert_eq!(of(id), family, "{id}");
+        }
+    }
+
+    #[test]
+    fn qwen4_35b_profile_follows_the_checkpoint_not_the_alias() {
+        for model in [
+            "Nova",
+            "gpu/NOVA-code",
+            "node-a/qwen4-35b",
+            "Qwen/Qwen4-35B-A3B",
+            "server/Qwen/Qwen4-35B-A3B-INT8",
+            "ollama/qwen4:35b-instruct-q4_K_M",
+            "local/Qwen4-Coder-35B",
+            "Qwen 4 35B",
+            "Qwen-4-35B-A3B",
+            "Qwen4_35B_A3B.Q4_K_M.gguf",
+            "custom/team-Qwen4-35B-A3B-IQ3_XXS",
+            "qwen435ba3b",
+        ] {
+            assert!(is_qwen4_35b(model), "{model}");
+            assert_eq!(of(model), Family::Qwen);
+            assert_eq!(Sampling::recommended(model), Sampling::qwen4(true));
+            assert_eq!(stream_idle(model), stream_idle("Nova"));
+        }
+        for other in [
+            "amazon.nova-pro-v1:0",
+            "nova-lite",
+            "qwen3-coder",
+            "qwen3.6-35b-a3b",
+            "qwen4-32b",
+            "qwen4-135b",
+            "qwen4.5-35b",
+            "qwen4-35billion",
+            "qwen4-35b/other",
+            "Nova/other",
+        ] {
+            assert!(!is_qwen4_35b(other), "{other}");
         }
     }
 

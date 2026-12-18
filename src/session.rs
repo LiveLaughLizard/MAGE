@@ -3,7 +3,7 @@
 //! and transcript entries are rewritten only from the first one that changed.
 
 use crate::agent::AgentEvent;
-use crate::providers::{Message, Usage};
+use crate::providers::{Effort, Message, Usage};
 use crate::store;
 use crate::tools::{Agent, Todo, ToolMeta};
 use serde::{Deserialize, Serialize};
@@ -70,6 +70,14 @@ pub enum Entry {
     },
 }
 
+/// The choices for the next turn. An unset effort differs from explicitly choosing
+/// the provider's default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelChoice {
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
@@ -89,8 +97,11 @@ pub struct Session {
     pub context_tokens: u64,
     #[serde(default)]
     pub todos: Vec<Todo>,
+    /// The model that finished the last turn, even if another was picked meanwhile.
     #[serde(default)]
     pub model: String,
+    #[serde(default)]
+    pub model_choice: ModelChoice,
     /// File snapshots around each turn that changed files, oldest first.
     #[serde(skip)]
     pub checkpoints: Vec<crate::checkpoint::Checkpoint>,
@@ -140,6 +151,7 @@ impl Session {
             todos: Vec::new(),
             cost: 0.0,
             model: String::new(),
+            model_choice: ModelChoice::default(),
             saved_messages: 0,
             dirty_from: 0,
             auto_title: false,
@@ -171,6 +183,7 @@ impl Session {
         branch.messages = self.messages[..messages.min(self.messages.len())].to_vec();
         branch.entries = self.entries[..entries.min(self.entries.len())].to_vec();
         branch.model = self.model.clone();
+        branch.model_choice = self.model_choice.clone();
         branch.context_tokens = self.context_tokens;
         branch.todos = self.todos.clone();
         // Its turns can still be undone (the file snapshots are shared).
@@ -523,6 +536,7 @@ impl Session {
             cwd: self.cwd.display().to_string(),
             title: self.title.clone(),
             model: self.model.clone(),
+            model_choice: to_json(&self.model_choice),
             created: self.created,
             updated: self.updated,
             usage: to_json(&self.usage),
@@ -723,6 +737,7 @@ impl Session {
             cost: crate::usage::get().session_cost(id),
             todos: serde_json::from_str(&row.todos).unwrap_or_default(),
             model: row.model,
+            model_choice: serde_json::from_str(&row.model_choice).unwrap_or_default(),
             checkpoints: store
                 .kv(&format!("checkpoints:{id}"))
                 .and_then(|j| serde_json::from_str(&j).ok())

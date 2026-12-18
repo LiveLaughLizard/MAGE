@@ -21,6 +21,11 @@
 | `up` / `down` | Prompt history |
 | `ctrl-c` | Copy the selected text; with none, clear the prompt (it never quits; `ctrl-x q` does) |
 | `ctrl-shift-c` | Copy the selected text |
+| `ctrl-a` (`cmd-a` on macOS) | Select the whole prompt |
+| `ctrl-left/right` | Move by word; hold Shift to select |
+| `ctrl-home/end` | Move to the beginning or end of the prompt; hold Shift to select |
+| `ctrl-backspace`, `ctrl-delete` | Delete the previous or next word |
+| `ctrl-shift-x` | Cut the selection (`ctrl-x` starts a shortcut) |
 | `ctrl-v`, `ctrl-shift-v`, `shift-insert` | Paste into the prompt |
 | `ctrl-d` `ctrl-d` | Close this tab |
 
@@ -44,12 +49,16 @@ message still opens the rewind menu; a drag doesn't.
 
 **While a turn runs**, you can keep typing:
 
-- `enter` queues the message. Queued messages show above the prompt (click × to drop
-  one) and are sent in order when the turn ends. After an interrupt they wait; press
-  `enter` on an empty prompt to send the next one.
-- `ctrl-enter` (or `/btw <note>`) tells the running turn now, without stopping it. The
-  model sees the note before its next step, and it shows in the transcript as "btw".
-  If the turn finishes before reading it, it is sent as the next message.
+- `enter` queues plain text for the **next model request**. MAGE lets the current
+  reply and its tool calls finish, then sends your messages in order with the results,
+  even if you switch tabs. Click × to remove a message before it goes out.
+- `ctrl-enter` (or `/btw <note>`) is for urgent corrections. It can restart a streaming
+  reply but won't stop a running tool. With an empty prompt, `ctrl-enter` promotes
+  messages waiting for the next step. Delivered notes appear as **You · mid-turn**.
+- **Queued for the next turn** means the message needs fresh setup, for example
+  attachments, mentions, a different model or a prompt submission hook. Providers
+  that run their own agent loop also use this queue. If you interrupt a turn, unread
+  messages wait; press `enter` on an empty prompt to send the next one.
 
 Sessions are saved in a SQLite database, `~/.local/share/mage/mage.db` (or
 `$MAGE_DATA_DIR`), as they happen, so a crash loses at most the last few events.
@@ -92,7 +101,12 @@ Set `desktop_integration = false` to stop it.
 running tabs show a spinner, and a note appears when a background tab finishes. Click a
 tab to switch to it. Close it with its ×, a middle-click or `ctrl-x w`; closing a
 running tab stops its turn. Opening a session that's already in a tab switches to that
-tab.
+tab. A new tab starts with the current model and reasoning effort. Changing either
+affects only that session, and reopening it restores both choices.
+
+**Sidebar.** Click **Hide ›** beside the session title to give the conversation more room,
+or **‹ Sidebar** above the prompt to bring back token usage and tasks. `ctrl-x b` toggles
+the same panel. Scrolling a dialog such as Settings leaves the conversation in place.
 
 ## Prompt conveniences
 

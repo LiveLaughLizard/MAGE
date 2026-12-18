@@ -59,7 +59,7 @@ pub enum Part {
         /// Encrypted reasoning (`redacted_thinking`), passed back as-is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         redacted: Option<String>,
-        /// The model that signed it: a signature only holds for that model.
+        /// The originating model for signed or model-specific reasoning replay.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
     },
@@ -772,7 +772,7 @@ mod tests {
             headers: vec![],
             query: vec![],
             reasoning,
-            replay_reasoning: false,
+            replay_reasoning: Some(false),
             extra_body: vec![],
             max_output_tokens: None,
             responses: None,

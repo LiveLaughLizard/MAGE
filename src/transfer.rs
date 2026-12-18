@@ -34,6 +34,7 @@ pub fn import(text: &str, project: &Path) -> anyhow::Result<Session> {
         session.title = imported.title.clone();
         session.created = imported.created;
         session.model = std::mem::take(&mut imported.model);
+        session.model_choice = imported.model_choice;
         session.messages = std::mem::take(&mut imported.messages);
         session.entries = std::mem::take(&mut imported.entries);
         session.usage = imported.usage;
@@ -582,12 +583,15 @@ mod tests {
     fn mage_json_round_trips_into_a_new_session() {
         let mut original = Session::new(Path::new("/a"));
         original.title = "the original".into();
+        original.model_choice.model = Some("local/test".into());
+        original.model_choice.effort = Some(crate::providers::Effort::Low);
         original.messages.push(Message::user_text("hi"));
         original.entries.push(Entry::Text {
             text: "hello".into(),
         });
         let copy = import(&to_json(&original), Path::new("/b")).unwrap();
         assert_ne!(copy.id, original.id);
+        assert_eq!(copy.model_choice, original.model_choice);
         assert_eq!(
             (copy.title.as_str(), copy.cwd.as_path()),
             ("the original", Path::new("/b"))

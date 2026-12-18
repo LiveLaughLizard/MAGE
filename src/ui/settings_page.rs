@@ -842,6 +842,7 @@ impl MageView {
 
         div()
             .id("settings-backdrop")
+            .occlude()
             .absolute()
             .top_0()
             .left_0()
@@ -1283,6 +1284,7 @@ impl MageView {
         if let (Control::List(items), true) = (&row.control, open == Some(key)) {
             let mut options = div()
                 .id(SharedString::from(format!("setting-{key}-options")))
+                .occlude()
                 .max_h(px(280.))
                 .overflow_y_scroll()
                 .bg(theme::prompt_bg())

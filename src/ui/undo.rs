@@ -414,8 +414,7 @@ impl MageView {
                     if !self.session.is_empty() && !self.new_tab(window, cx) {
                         return;
                     }
-                    self.session = session;
-                    self.follow = true;
+                    self.show_session(session);
                 }
                 Err(error) => {
                     self.show_toast(format!("{error:#}"), true, cx);

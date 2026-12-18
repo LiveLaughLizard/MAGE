@@ -530,6 +530,7 @@ impl KanbanView {
 
         div()
             .id("card-backdrop")
+            .occlude()
             .absolute()
             .top_0()
             .left_0()

@@ -53,7 +53,8 @@ pub struct OpenAiEndpoint {
     pub reasoning: ReasoningParam,
     /// Send earlier reasoning back as `reasoning_content` on assistant messages. Some
     /// APIs (DeepSeek, Kimi) require it in thinking mode with tool calls; others reject it.
-    pub replay_reasoning: bool,
+    /// When unset, Qwen4 reuses only its own reasoning.
+    pub replay_reasoning: Option<bool>,
     /// Extra top-level fields for every request (e.g. MiniMax `reasoning_split`).
     pub extra_body: Vec<(String, Value)>,
     /// Send `max_tokens`, capped at this (some APIs default to very short replies).
@@ -193,6 +194,20 @@ impl OpenAiEndpoint {
             .unwrap_or_default()
     }
 
+    /// The vLLM Qwen4 parser calls the template's "off" level "none". It has no medium.
+    pub(crate) fn qwen4_effort(&self, model: &str, effort: Effort) -> Option<&'static str> {
+        if !matches!(self.reasoning, ReasoningParam::Effort) || !super::family::is_qwen4_35b(model)
+        {
+            return None;
+        }
+        Some(match effort {
+            Effort::Minimal => "none",
+            Effort::Low => "low",
+            Effort::Default | Effort::Medium | Effort::High => "high",
+            Effort::XHigh | Effort::Max => "xhigh",
+        })
+    }
+
     fn body(&self, request: &ChatRequest<'_>) -> Value {
         use super::family::{self, Family};
         let family = family::of(request.model);
@@ -202,7 +217,10 @@ impl OpenAiEndpoint {
             || host.ends_with(".cognitiveservices.azure.com");
         let zai = host.ends_with("z.ai") || host.ends_with("bigmodel.cn");
         let openrouter = host.ends_with("openrouter.ai");
-        let replay = if !self.replay_reasoning {
+        let qwen4 = family::is_qwen4_35b(request.model);
+        let replay = if qwen4 && self.replay_reasoning.is_none() {
+            Replay::SameModel(request.model)
+        } else if self.replay_reasoning != Some(true) {
             Replay::Never
         } else if matches!(family, Family::DeepSeek | Family::Kimi | Family::Mimo)
             || host.contains("deepseek")
@@ -271,13 +289,15 @@ impl OpenAiEndpoint {
                     .collect(),
             );
         }
-        let effort = match request.effort {
-            Effort::Default => None,
-            Effort::Minimal => Some("minimal"),
-            Effort::Low => Some("low"),
-            Effort::Medium => Some("medium"),
-            Effort::High | Effort::XHigh | Effort::Max => Some("high"),
-        };
+        let effort = self
+            .qwen4_effort(request.model, request.effort)
+            .or(match request.effort {
+                Effort::Default => None,
+                Effort::Minimal => Some("minimal"),
+                Effort::Low => Some("low"),
+                Effort::Medium => Some("medium"),
+                Effort::High | Effort::XHigh | Effort::Max => Some("high"),
+            });
         if let Some(effort) = effort {
             match &self.reasoning {
                 ReasoningParam::Effort => body["reasoning_effort"] = json!(effort),
@@ -328,8 +348,14 @@ impl OpenAiEndpoint {
         // The user's sampling for this model, else what its makers recommend; Kimi's
         // coding plan sets its own.
         let kimi_plan = host.contains("kimi") && self.base_url.contains("/coding");
+        let thinking_off = body["reasoning_effort"] == "none"
+            || body["enable_thinking"] == false
+            || body["thinking"]["type"] == "disabled";
         let recommended = if kimi_plan {
             family::Sampling::default()
+        } else if qwen4 && thinking_off {
+            body["presence_penalty"] = json!(1.5);
+            family::Sampling::qwen4(false)
         } else {
             family::Sampling::recommended(request.model)
         };
@@ -417,18 +443,29 @@ impl OpenAiEndpoint {
             self.key_ring(),
         )
         .await?;
-        read_stream(response, sink, super::family::stream_idle(request_model)).await
+        read_stream(response, sink, request_model).await
     }
 }
 
 /// When earlier reasoning goes back to the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Replay {
+enum Replay<'a> {
     Never,
+    SameModel(&'a str),
     WhenPresent,
     /// On every assistant turn, even one with no reasoning (DeepSeek and Kimi reject
     /// the turn otherwise, and an empty string too: a space stands in).
     Always,
+}
+
+impl Replay<'_> {
+    fn accepts(self, model: Option<&str>) -> bool {
+        match self {
+            Self::Never => false,
+            Self::SameModel(id) => model == Some(id),
+            Self::Always | Self::WhenPresent => true,
+        }
+    }
 }
 
 /// Marks the system prompt and the newest message for caching (OpenRouter passes the
@@ -456,7 +493,7 @@ fn mark_cache(messages: &mut [Value]) {
     }
 }
 
-fn message_json(message: &Message, replay: Replay) -> Vec<Value> {
+fn message_json(message: &Message, replay: Replay<'_>) -> Vec<Value> {
     // A summary from Claude's server-side compaction (the session switched models):
     // other providers read it as a user message.
     if message
@@ -551,8 +588,8 @@ fn message_json(message: &Message, replay: Replay) -> Vec<Value> {
                             text,
                             signature: None,
                             redacted: None,
-                            ..
-                        } => Some(text.as_str()),
+                            model,
+                        } if replay.accepts(model.as_deref()) => Some(text.as_str()),
                         _ => None,
                     })
                     .collect();
@@ -584,9 +621,9 @@ struct PendingCall {
 async fn read_stream(
     response: reqwest::Response,
     sink: EventSink<'_>,
-    idle: std::time::Duration,
+    model: &str,
 ) -> anyhow::Result<Completion> {
-    let mut reader = SseReader::new(response).with_idle(idle);
+    let mut reader = SseReader::new(response).with_idle(super::family::stream_idle(model));
     let mut text = String::new();
     let mut thinking = String::new();
     let mut calls: BTreeMap<u64, PendingCall> = BTreeMap::new();
@@ -673,7 +710,7 @@ async fn read_stream(
             text: thinking,
             signature: None,
             redacted: None,
-            model: None,
+            model: super::family::is_qwen4_35b(model).then(|| model.to_owned()),
         });
     }
     if !text.is_empty() {
@@ -784,7 +821,7 @@ mod tests {
             headers: vec![],
             query: vec![],
             reasoning,
-            replay_reasoning: replay,
+            replay_reasoning: Some(replay),
             extra_body: vec![],
             max_output_tokens: None,
             responses: None,
@@ -927,6 +964,78 @@ mod tests {
             web_search: false,
             sampling: Default::default(),
         })
+    }
+
+    #[test]
+    fn nova_replay_is_model_scoped_and_respects_provider_overrides() {
+        let history = [Message {
+            role: Role::Assistant,
+            parts: vec![Part::Thinking {
+                text: "tool plan".into(),
+                model: Some("Nova".into()),
+                signature: None,
+                redacted: None,
+            }],
+        }];
+        let mut request = ChatRequest {
+            model: "Nova",
+            system: "",
+            messages: &history,
+            tools: &[],
+            effort: Effort::Minimal,
+            max_tokens: 100,
+            compaction: false,
+            clear_tool_results_at: None,
+            web_search: false,
+            sampling: Default::default(),
+        };
+        request.sampling.temperature = Some(0.3);
+        let mut server = endpoint(ReasoningParam::None, false);
+        let body = server.body(&request);
+        assert!(body.get("reasoning_effort").is_none());
+        assert!(body["messages"][0].get("reasoning_content").is_none());
+        assert_eq!(body["temperature"], 0.3);
+        assert_eq!(body["top_p"], 0.95);
+        server.replay_reasoning = None;
+        assert_eq!(
+            server.body(&request)["messages"][0]["reasoning_content"],
+            "tool plan"
+        );
+        request.model = "Nova-code";
+        assert!(
+            server.body(&request)["messages"][0]
+                .get("reasoning_content")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn nova_thinking_and_non_thinking_profiles() {
+        let url = "http://localhost:8000/v1";
+        for (effort, level) in [
+            (Effort::Default, "high"),
+            (Effort::Low, "low"),
+            (Effort::Medium, "high"),
+            (Effort::High, "high"),
+            (Effort::XHigh, "xhigh"),
+            (Effort::Max, "xhigh"),
+        ] {
+            let body = tuned("Nova-code", url, false, effort);
+            assert_eq!(body["reasoning_effort"], level);
+            assert_eq!(body["temperature"], 1.0);
+            assert_eq!(body["top_p"], 0.95);
+            assert_eq!(body["top_k"], 20);
+            assert!(body.get("presence_penalty").is_none());
+        }
+        let body = tuned("Nova", url, false, Effort::Minimal);
+        assert_eq!(body["reasoning_effort"], "none");
+        assert_eq!(body["temperature"], 0.7);
+        assert_eq!(body["top_p"], 0.8);
+        assert_eq!(body["top_k"], 20);
+        assert_eq!(body["presence_penalty"], 1.5);
+        let other = tuned("qwen3-coder", url, false, Effort::Medium);
+        assert_eq!(other["reasoning_effort"], "medium");
+        assert_eq!(other["temperature"], 0.55);
     }
 
     #[test]
@@ -1107,7 +1216,7 @@ mod usage_tests {
             .collect();
         let response = reqwest::Response::from(http::Response::new(body));
         let mut sink = |_| {};
-        read_stream(response, &mut sink, std::time::Duration::from_secs(60))
+        read_stream(response, &mut sink, "test")
             .await
             .unwrap()
             .usage

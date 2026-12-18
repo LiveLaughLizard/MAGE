@@ -349,8 +349,7 @@ impl MageView {
                             if !self.new_tab(window, cx) {
                                 return;
                             }
-                            self.session = session;
-                            self.follow = true;
+                            self.show_session(session);
                         }
                         Err(_) => self.show_toast("That session was deleted.", true, cx),
                     }
@@ -394,8 +393,7 @@ impl MageView {
                         if !self.new_tab(window, cx) {
                             return;
                         }
-                        self.session = session;
-                        self.follow = true;
+                        self.show_session(session);
                     }
                     Err(_) => self.show_toast("That session was deleted.", true, cx),
                 }

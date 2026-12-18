@@ -314,6 +314,13 @@ impl Hooks {
             .collect()
     }
 
+    /// A queued prompt must start its own turn if it needs submission checks.
+    pub fn checks_prompts(&self) -> bool {
+        self.hooks
+            .iter()
+            .any(|h| h.event == "UserPromptSubmit" && (!h.from_project || self.project_trusted))
+    }
+
     /// Runs the hooks for `event` (filtered by tool name for tool events) in parallel.
     pub async fn run(&self, event: &str, tool: Option<&str>, mut payload: Value) -> Outcome {
         let claude_tool = tool.map(claude_name);
