@@ -50,6 +50,16 @@ impl MageView {
                     .unwrap_or_else(|| "auto: a smaller model from the same provider".into()),
                 false,
             ),
+            item(
+                "pool",
+                "Spread agents across servers",
+                if self.ws.config.pool.on() {
+                    format!("on: {} servers", self.pool_members().len())
+                } else {
+                    "off".into()
+                },
+                false,
+            ),
             item("mode", "Mode", self.selection.mode.label().into(), false),
             item(
                 "edits",
@@ -158,7 +168,7 @@ impl MageView {
                 "web_ui" => "Access".into(),
                 "kanban" => "Appearance".into(),
                 "speak_replies" => "Voice".into(),
-                "effort" | "explorer_model" | "mode" | "server_compaction"
+                "effort" | "explorer_model" | "pool" | "mode" | "server_compaction"
                 | "clear_tool_results" | "learning" => "Agent".into(),
                 _ => "Permissions".into(),
             });
@@ -340,6 +350,18 @@ impl MageView {
                 );
                 list
             }
+            Some("pool_servers") => {
+                let chosen = self.ws.config.pool.chosen();
+                vec![
+                    choice(
+                        "auto",
+                        "Automatic: local servers that run the same model",
+                        !chosen,
+                    ),
+                    choice("chosen", "Chosen: the servers ticked below", chosen),
+                ]
+            }
+            Some("pool_members") => self.pool_member_items(),
             Some("bash") => {
                 let now = self.permission("bash");
                 vec![
@@ -456,6 +478,30 @@ impl MageView {
                     Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),
                 }
             }
+            "pool" => {
+                let on = !self.ws.config.pool.on();
+                self.ws.config.pool.enabled = Some(on);
+                match crate::config::set_user_value("pool", "enabled", on.into()) {
+                    Ok(path) => {
+                        let found = self.pool_members().len();
+                        let note = if !on {
+                            format!(
+                                "Agents use the model they ask for. Saved to {}",
+                                path.display()
+                            )
+                        } else if found < 2 {
+                            "On, but no two servers run the same model yet; tick them under Servers in the pool.".into()
+                        } else {
+                            format!(
+                                "Agents spread across {found} servers from the next message on. Saved to {}",
+                                path.display()
+                            )
+                        };
+                        self.show_toast(note, false, cx)
+                    }
+                    Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),
+                }
+            }
             "server_compaction" | "clear_tool_results" => {
                 let config = &mut self.ws.config;
                 let slot = if key == "server_compaction" {
@@ -479,7 +525,8 @@ impl MageView {
     pub(super) fn open_setting(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match id {
             "effort" => self.open_picker(PickerKind::Effort, window, cx),
-            "sandbox" | "network" | "server_compaction" | "clear_tool_results" | "learning" => {
+            "sandbox" | "network" | "server_compaction" | "clear_tool_results" | "learning"
+            | "pool" => {
                 self.toggle_setting(id, cx);
                 self.open_picker(PickerKind::Settings, window, cx);
             }
@@ -663,6 +710,8 @@ impl MageView {
                     Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),
                 }
             }
+            "pool_servers" => self.set_pool_servers(value == "chosen", cx),
+            "pool_members" => self.toggle_pool_member(value, cx),
             key @ ("edits" | "bash" | "webfetch") => {
                 let permissions = &mut self.ws.config.permissions;
                 let slot = match key {
@@ -679,6 +728,107 @@ impl MageView {
             _ => {}
         }
         let _ = window;
+        cx.notify();
+    }
+}
+
+/// The node pool's settings: which servers agents are spread across.
+impl MageView {
+    /// The servers in the pool now: the ticked ones, or the automatic choice.
+    pub(super) fn pool_members(&self) -> Vec<String> {
+        let mut settings = self.ws.config.pool.clone();
+        settings.enabled = Some(true);
+        crate::pool::members(&settings, &self.ws.registry.pool_candidates())
+    }
+
+    /// Every server the pool could use, ticked when it's in the pool: the models of local
+    /// providers, and any chosen by hand elsewhere. Each is a model's name, under its
+    /// server (the category), with what the server is doing (the description).
+    pub(super) fn pool_member_items(&self) -> Vec<PickerItem> {
+        let members = self.pool_members();
+        let chosen = &self.ws.config.pool.members;
+        let mut items = Vec::new();
+        for provider in &self.ws.registry.providers {
+            for model in &provider.models {
+                let model_ref = format!("{}/{}", provider.id, model.id);
+                if !provider.local && !chosen.contains(&model_ref) {
+                    continue;
+                }
+                let agents = crate::pool::agents_on(&provider.id);
+                let state = if !provider.available {
+                    "not answering".to_owned()
+                } else if agents == 1 {
+                    "1 agent now".to_owned()
+                } else {
+                    format!("{agents} agents now")
+                };
+                items.push(PickerItem {
+                    id: model_ref.clone(),
+                    title: model.id.clone(),
+                    description: Some(state),
+                    category: Some(provider.name.clone()),
+                    footer: None,
+                    current: members.contains(&model_ref),
+                    disabled: !provider.available,
+                });
+            }
+        }
+        items
+    }
+
+    fn save_pool_members(&mut self, members: Vec<String>, cx: &mut Context<Self>) {
+        let saved = if members.is_empty() {
+            crate::config::remove_user_value("pool", "members")
+        } else {
+            let list: toml_edit::Array = members.iter().map(String::as_str).collect();
+            crate::config::set_user_value("pool", "members", list.into())
+        };
+        self.ws.config.pool.members = members;
+        if let Err(error) = saved {
+            self.show_toast(format!("Couldn't save: {error:#}"), true, cx);
+        }
+    }
+
+    /// Automatic, or the servers ticked by hand (starting from the automatic ones).
+    fn set_pool_servers(&mut self, by_hand: bool, cx: &mut Context<Self>) {
+        if !by_hand {
+            self.save_pool_members(Vec::new(), cx);
+            self.show_toast("The pool picks its servers itself.", false, cx);
+        } else if !self.ws.config.pool.chosen() {
+            let members = self.pool_members();
+            if members.is_empty() {
+                self.show_toast("Tick the servers to use below.", false, cx);
+            } else {
+                self.save_pool_members(members, cx);
+                self.show_toast("Untick a server to take it out of the pool.", false, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Ticks or unticks a server; ticking one while the pool is automatic chooses by hand
+    /// from what was automatic.
+    fn toggle_pool_member(&mut self, model_ref: &str, cx: &mut Context<Self>) {
+        // A chosen server that isn't answering now stays chosen.
+        let mut members = if self.ws.config.pool.chosen() {
+            self.ws.config.pool.members.clone()
+        } else {
+            self.pool_members()
+        };
+        if let Some(at) = members.iter().position(|m| m == model_ref) {
+            if members.len() == 1 {
+                self.show_toast(
+                    "Keep one server at least; the switch above turns spreading off.",
+                    true,
+                    cx,
+                );
+                return;
+            }
+            members.remove(at);
+        } else {
+            members.push(model_ref.to_owned());
+        }
+        self.save_pool_members(members, cx);
         cx.notify();
     }
 }

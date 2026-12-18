@@ -5,6 +5,17 @@ release's description, so write it before tagging.
 
 ## Unreleased
 
+### Agents spread across your servers
+
+- **Spread agents across servers** in Settings → Agent: with the same model on two or
+  more servers (two vLLM nodes, say), each new agent starts on the one with the least
+  work and stays there, keeping its cache. Your own conversation counts as one. The
+  servers are found by themselves, or ticked by hand under **Servers in the pool
+  (advanced)**. `[pool]` in the config. See
+  [spreading agents](docs/memory-and-skills.md#spreading-agents-across-servers).
+- Settings: rows of long choices (skill and memory review, goal turns, mode) go under
+  their text instead of squeezing it into a thin column.
+
 ### Builds without the voice or the visualizer
 
 - Two new Cargo features, both on by default: `voice` (talking to MAGE, reading answers

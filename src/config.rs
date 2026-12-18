@@ -123,6 +123,8 @@ pub struct Config {
     pub desktop: crate::desktop_control::Settings,
     /// Models the `mixture` tool asks (`[mixture] models`, `aggregator`).
     pub mixture: crate::mixture::Settings,
+    /// Servers that run the same model, which agents are spread across (`[pool]`).
+    pub pool: crate::pool::Settings,
     /// In a profile: share the main sessions, memory and usage (read when choosing the
     /// data directory).
     #[allow(dead_code)]
@@ -423,6 +425,9 @@ impl Config {
         }
         if !layer.mixture.models.is_empty() {
             self.mixture = layer.mixture;
+        }
+        if layer.pool != Default::default() {
+            self.pool = layer.pool;
         }
         if layer.kanban_server.is_some() {
             self.kanban_server = layer.kanban_server;
@@ -876,6 +881,21 @@ pub fn remove_user_mcp(name: &str) -> anyhow::Result<PathBuf> {
         table.remove(name);
     }
     std::fs::write(&path, doc.to_string())?;
+    Ok(path)
+}
+
+/// Removes `table.key` from the user's own config file.
+pub fn remove_user_value(table: &str, key: &str) -> anyhow::Result<PathBuf> {
+    let path = global_dir()
+        .ok_or_else(|| anyhow::anyhow!("no config folder"))?
+        .join("config.toml");
+    let mut doc = read_doc(&path)?;
+    if let Some(table) = doc.get_mut(table).and_then(|t| t.as_table_like_mut()) {
+        table.remove(key);
+    }
+    if path.exists() {
+        std::fs::write(&path, doc.to_string())?;
+    }
     Ok(path)
 }
 

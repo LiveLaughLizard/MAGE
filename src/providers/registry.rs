@@ -914,6 +914,26 @@ impl Registry {
     /// The first model of the first usable provider. Never Claude Code: having it
     /// installed shouldn't move MAGE's turns onto the user's Claude plan unasked (the
     /// model picker remembers it once chosen).
+    /// Every model of every provider, as servers a pool could use.
+    pub fn pool_candidates(&self) -> Vec<crate::pool::Candidate> {
+        self.providers
+            .iter()
+            .flat_map(|p| {
+                p.models.iter().map(|m| crate::pool::Candidate {
+                    model_ref: format!("{}/{}", p.id, m.id),
+                    local: p.local,
+                    available: p.available,
+                })
+            })
+            .collect()
+    }
+
+    /// The pool a turn's agents are spread across, the main conversation on `home`.
+    pub fn pool(&self, settings: &crate::pool::Settings, home: &str) -> crate::pool::Pool {
+        let members = crate::pool::members(settings, &self.pool_candidates());
+        crate::pool::Pool::new(members, Some(home.to_owned()), settings.chosen())
+    }
+
     pub fn default_model(&self) -> Option<String> {
         self.providers
             .iter()

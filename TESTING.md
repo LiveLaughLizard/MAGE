@@ -200,6 +200,9 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## The window (needs a person clicking)
 
+- [ ] **Spreading agents across servers on other setups.** Checked on two vLLM nodes
+  (see Checked). Still to try: three or more servers; a server down when MAGE starts;
+  ticking a hosted provider by hand; two tabs starting agents at once.
 - [ ] **Docking the terminal on Wayland, macOS and Windows.** Checked on X11 (see
   Checked). Still to try: the ⋯ menu and each side in a Wayland window, on macOS and on
   Windows; dragging the divider of a left or right pane; ctrl-up/down widening it.
@@ -416,6 +419,14 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- 2026-12-09: **Spreading agents across servers** (two 1Cat-vLLM nodes serving Qwen4-35B
+  under two names each, a test profile): Settings → Agent showed the switch, Automatic
+  and Chosen, and each node with its names ticked; unticking a name chose by hand and
+  saved the rest as `members`; Automatic removed `members` and ticked every name again.
+  A headless run started four explore agents at once that asked for node A, with the
+  conversation on node B: three ran on A and one on B, as the rule says (the
+  conversation counts as one), and all four answered. Rows of long choices (skill and
+  memory review, goal turns, mode) sat under their text instead of squeezing it.
 - 2026-12-07: **Docking the terminal** (X11 on a hidden Xvfb display, a test profile,
   scripted clicks): the ⋯ menu opened under its button with the side ticked; Left and
   Right put the pane beside the conversation at full height, with the conversation
