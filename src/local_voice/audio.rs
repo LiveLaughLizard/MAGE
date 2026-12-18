@@ -203,11 +203,18 @@ pub fn now() -> (f32, Activity) {
 
 /// A level that reads well: speech's loudness, raised so quiet speech still shows.
 fn loudness(samples: &[f32]) -> f32 {
+    meter_level(rms(samples))
+}
+
+fn meter_level(level: f32) -> f32 {
+    (level * 4.0).sqrt().min(1.0)
+}
+
+fn rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
-    let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
-    (rms * 4.0).sqrt().min(1.0)
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
 }
 
 // ---- The microphone ----
@@ -221,8 +228,61 @@ pub enum Until {
     Time(Duration),
 }
 
-/// Records from the default microphone, as `rate` Hz mono. `None` when it ended
-/// with nobody speaking (`Until::Pause`) or was stopped.
+/// Detect speech on linear RMS, not the compressed level used for animation.
+/// Count complete 20 ms frames so microphone buffer size and polling jitter
+/// cannot turn a partial frame into the room's noise floor or a long pause.
+#[derive(Default)]
+struct Speech {
+    floor: Option<f32>,
+    recent: u8,
+    frames: usize,
+    start: Option<usize>,
+    last: usize,
+}
+
+impl Speech {
+    fn push(&mut self, level: f32) {
+        self.frames += 1;
+        // Follow quieter moments immediately, but let the floor rise slowly
+        // after a digital mute. Require about 10 dB over background to start.
+        let floor = self.floor.get_or_insert(level);
+        *floor = level.min(*floor * 1.02).max(0.0001);
+        let threshold = if self.start.is_some() { 2.0 } else { 3.0 };
+        let voiced = level > (*floor * threshold).max(0.00035);
+        self.recent = (self.recent << 1) | u8::from(voiced);
+        if voiced {
+            // Ignore isolated clicks. Keep 400 ms before the first detection
+            // so a quiet consonant or speech at the start isn't cut off.
+            if self.recent.count_ones() >= 3 {
+                self.start.get_or_insert(self.frames.saturating_sub(20));
+            }
+            self.last = self.frames;
+        }
+    }
+
+    fn paused(&self) -> bool {
+        self.start.is_some() && self.frames - self.last >= 60
+    }
+
+    fn clip<'a>(&self, samples: &'a [f32], frame: usize) -> Option<&'a [f32]> {
+        let start = self.start? * frame;
+        let end = ((self.last + 10) * frame).min(samples.len());
+        Some(&samples[start..end])
+    }
+}
+
+/// Boost low-gain recordings for transcription without clipping or making
+/// already clear recordings quieter. Never amplify a silence-only recording.
+fn boost_quiet(samples: &mut [f32]) {
+    let peak = samples.iter().fold(0.0_f32, |p, s| p.max(s.abs()));
+    if peak > 0.0 && peak < 0.5 {
+        let gain = (0.5 / peak).min(100.0);
+        for sample in samples {
+            *sample *= gain;
+        }
+    }
+}
+
 /// Why recording couldn't start, said so a person can fix it: usually no microphone is
 /// plugged in, or the system has its input turned off.
 fn no_microphone(error: impl std::fmt::Display) -> anyhow::Error {
@@ -231,6 +291,8 @@ fn no_microphone(error: impl std::fmt::Display) -> anyhow::Error {
     )
 }
 
+/// Records from the default microphone as `rate` Hz mono. Returns `None`
+/// on cancellation or when no speech was detected in pause mode.
 pub fn record(
     rate: u32,
     until: Until,
@@ -279,11 +341,9 @@ pub fn record(
     };
     stream.play().map_err(no_microphone)?;
     let started = std::time::Instant::now();
-    let block = (device_rate as usize / 1000 * 30).max(1);
+    let block = (device_rate as usize / 50).max(1);
     let mut read = 0;
-    let mut floor = f32::MAX;
-    let mut spoke = false;
-    let mut quiet_since: Option<std::time::Instant> = None;
+    let mut speech = Speech::default();
     let said = loop {
         std::thread::sleep(Duration::from_millis(30));
         if stop.load(Ordering::Relaxed) {
@@ -292,37 +352,30 @@ pub fn record(
         let elapsed = started.elapsed();
         let fresh: Vec<f32> = {
             let all = heard.lock().unwrap_or_else(|e| e.into_inner());
-            let fresh = all[read..].to_vec();
-            read = all.len();
+            let end = all.len() / block * block;
+            let fresh = all[read..end].to_vec();
+            read = end;
             fresh
         };
         for chunk in fresh.chunks(block) {
-            let level = loudness(chunk);
-            set_activity(Activity::Listening, level);
-            // The room's own noise, learned from the quietest moments.
-            floor = floor.min(level.max(0.01));
-            let speaking = level > (floor * 2.5).max(0.12);
-            if speaking {
-                spoke = true;
-                quiet_since = None;
-            } else if spoke && quiet_since.is_none() {
-                quiet_since = Some(std::time::Instant::now());
-            }
+            let level = rms(chunk);
+            set_activity(Activity::Listening, meter_level(level));
+            speech.push(level);
         }
         match until {
             Until::Time(length) if elapsed >= length => break Some(()),
             Until::Pause { wait } => {
-                if quiet_since.is_some_and(|q| q.elapsed() >= Duration::from_millis(1200)) {
+                if speech.paused() {
                     break Some(());
                 }
-                if !spoke && elapsed >= wait {
+                if speech.start.is_none() && elapsed >= wait {
                     break None;
                 }
             }
             _ => {}
         }
         if elapsed >= longest {
-            break spoke.then_some(());
+            break speech.start.is_some().then_some(());
         }
     };
     drop(stream);
@@ -331,7 +384,15 @@ pub fn record(
         return Ok(None);
     }
     let all = std::mem::take(&mut *heard.lock().unwrap_or_else(|e| e.into_inner()));
-    Ok(Some(resample(&all, device_rate, rate)))
+    if matches!(until, Until::Time(_)) {
+        return Ok(Some(resample(&all, device_rate, rate)));
+    }
+    let Some(clip) = speech.clip(&all, block) else {
+        return Ok(None);
+    };
+    let mut samples = resample(clip, device_rate, rate);
+    boost_quiet(&mut samples);
+    Ok(Some(samples))
 }
 
 /// 16-bit mono WAV bytes, for programs that read sound from a file.
@@ -393,6 +454,53 @@ pub fn read_wav(bytes: &[u8]) -> anyhow::Result<(Vec<f32>, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_speech_reaches_transcription_after_a_real_pause() {
+        let mut speech = Speech::default();
+        let mut samples = vec![0.0001; 100 * 320];
+        samples.extend([0.0008; 15 * 320]);
+        samples.extend([0.0001; 60 * 320]);
+        for chunk in samples.as_chunks::<320>().0 {
+            assert!(!speech.paused());
+            assert!(loudness(chunk) < 0.12);
+            speech.push(rms(chunk));
+        }
+        assert!(speech.paused());
+        let mut clip = speech.clip(&samples, 320).unwrap().to_vec();
+        assert!(clip.len() < 50 * 320);
+        boost_quiet(&mut clip);
+        assert!(rms(&clip) > 0.03);
+    }
+
+    #[test]
+    fn silence_steady_noise_and_a_click_do_not_trigger_speech() {
+        for noise in [0.0, 0.0002, 0.002, 0.03] {
+            let mut speech = Speech::default();
+            for frame in 0..350 {
+                speech.push(if frame == 61 { 0.8 } else { noise });
+            }
+            assert!(speech.start.is_none());
+        }
+    }
+
+    #[test]
+    fn pauses_between_words_do_not_cut_off_the_rest_of_the_sentence() {
+        let mut speech = Speech::default();
+        for level in [0.0005, 0.002, 0.0005, 0.004, 0.0005] {
+            for _ in 0..40 {
+                speech.push(level);
+                assert!(!speech.paused());
+            }
+        }
+        for _ in 0..20 {
+            speech.push(0.0005);
+        }
+        assert!(speech.paused());
+        let mut loud = [0.1, -0.8];
+        boost_quiet(&mut loud);
+        assert_eq!(loud, [0.1, -0.8]);
+    }
 
     #[test]
     fn wav_round_trips_and_resampling_keeps_length() {

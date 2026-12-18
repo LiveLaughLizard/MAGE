@@ -425,6 +425,11 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- 2026-12-18: **Automatic voice dictation** (Linux Xvfb, private PulseAudio
+  monitor as the default ALSA input, local Moonshine Base). Played the same
+  synthesized sentence at normal volume and attenuated by 40 dB. Without a
+  second click the old build reported no speech for the quiet sample; the new
+  build transcribed both into the prompt. Physical microphones remain unchecked.
 - 2026-12-18 **Sandbox recovery on Linux.** Ran the binary against the mock provider.
   Reading the warning in YOLO mode and printing a permission error on standard output
   both allowed another call. A denied write outside the project led to one reply

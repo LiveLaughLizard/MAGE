@@ -210,7 +210,10 @@ this computer, so nothing you say or hear is sent anywhere.
 
 - **`ctrl-x v`** (or **talk** on the prompt line) listens until you pause and puts what
   you said in the prompt, to check and send. Press it again to stop early. The answer to
-  something you said is read aloud.
+  something you said is read aloud. The built-in recorder boosts quiet speech before
+  transcription. If the meter moves but MAGE reports no speech, check the default
+  microphone and input level. If it reports no words recognized, MAGE captured
+  audio but couldn't transcribe it.
 - **`/voice on`** is the hands-free assistant: say the wake word ("hey MAGE"), pause
   for "Listening…", then ask. It sends what it heard, reads the answer aloud and waits
   for the wake word again. `/voice off` (or **voice on** on the prompt line) stops it.

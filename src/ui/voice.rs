@@ -79,7 +79,11 @@ impl MageView {
         cx.spawn_in(window, async move |this, cx| {
             let heard = task.await.map_err(anyhow::Error::from).and_then(|r| r);
             let _ = this.update_in(cx, |view, window, cx| {
-                view.voice.listening = None;
+                let stopped = view
+                    .voice
+                    .listening
+                    .take()
+                    .is_some_and(|stop| stop.load(Ordering::Relaxed));
                 match heard {
                     Ok(Some(text)) if !text.trim().is_empty() => {
                         if send {
@@ -98,7 +102,17 @@ impl MageView {
                             view.focus_prompt(window, cx);
                         }
                     }
-                    Ok(_) => view.show_toast("Didn't hear anything.", false, cx),
+                    Ok(Some(_)) => view.show_toast(
+                        "Sound recorded, but no words recognized. Try speaking more clearly.",
+                        false,
+                        cx,
+                    ),
+                    Ok(None) if stopped => view.show_toast("Recording stopped.", false, cx),
+                    Ok(None) => view.show_toast(
+                        "No speech detected. Check the microphone input and volume.",
+                        false,
+                        cx,
+                    ),
                     Err(error) => view.show_toast(format!("Voice: {error:#}"), true, cx),
                 }
                 cx.notify();
