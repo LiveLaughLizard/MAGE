@@ -130,7 +130,17 @@ jobs:
           test "${GITHUB_REF_NAME#v}" = "$version" || { echo "Tag $GITHUB_REF_NAME doesn't match $version" >&2; exit 1; }
 
       - name: Build
-        run: cargo build --release
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            # ONNX Runtime's Core ML code calls __isPlatformVersionAtLeast.
+            # Rust links with -nodefaultlibs, so supply Clang's runtime explicitly.
+            runtime="$(xcrun clang -print-resource-dir)/lib/darwin/libclang_rt.osx.a"
+            test -f "$runtime"
+            cargo rustc --release --bin mage -- -C "link-arg=$runtime"
+            target/release/mage --version
+          else
+            cargo build --release
+          fi
 
       - name: Package
         run: |
@@ -185,8 +195,8 @@ jobs:
       # the next one, so the release page lists what changed.
       - name: Release notes
         run: |
-          awk -v tag="$GITHUB_REF_NAME" -f packaging/release-notes.awk CHANGELOG.md > $RUNNER_TEMP/notes.md
-          grep -q . $RUNNER_TEMP/notes.md || { echo "CHANGELOG.md has no section for $GITHUB_REF_NAME" >&2; exit 1; }
+          awk -v tag="$GITHUB_REF_NAME" -f packaging/release-notes.awk CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q . "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md has no section for $GITHUB_REF_NAME" >&2; exit 1; }
 
       - uses: actions/download-artifact@v4
         with:
@@ -194,7 +204,7 @@ jobs:
           merge-multiple: true
 
       - name: Checksums
-        run: cd dist && sha256sum *.tar.gz *.AppImage *.zip > SHA256SUMS
+        run: cd dist && sha256sum -- *.tar.gz *.AppImage *.zip > SHA256SUMS
 
       # mage update only installs releases whose SHA256SUMS is signed with this key
       # (its public half is built into mage). Add the secret key as the repository
@@ -205,9 +215,9 @@ jobs:
         run: |
           test -n "$MINISIGN_SECRET_KEY" || { echo "MINISIGN_SECRET_KEY isn't set" >&2; exit 1; }
           sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
-          printf '%s\n' "$MINISIGN_SECRET_KEY" > $RUNNER_TEMP/minisign.key
-          minisign -S -s $RUNNER_TEMP/minisign.key -m dist/SHA256SUMS -t "mage ${GITHUB_REF_NAME}"
-          rm $RUNNER_TEMP/minisign.key
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          minisign -S -s "$RUNNER_TEMP/minisign.key" -m dist/SHA256SUMS -t "mage ${GITHUB_REF_NAME}"
+          rm "$RUNNER_TEMP/minisign.key"
 
       - uses: softprops/action-gh-release@v2
         with:
