@@ -22,13 +22,23 @@ struct Backend {
 
 const BACKENDS: &[Backend] = &[
     Backend {
+        id: "local",
+        default_model: "local",
+        env: &[],
+    },
+    Backend {
+        id: "tripo",
+        default_model: "seedream_v4",
+        env: &["TRIPO_API_KEY"],
+    },
+    Backend {
         id: "openai",
-        default_model: "gpt-image-1",
+        default_model: "gpt-image-2.6-flare",
         env: &["OPENAI_API_KEY"],
     },
     Backend {
         id: "xai",
-        default_model: "grok-2-image",
+        default_model: "grok-imagine-image-2.0",
         env: &["XAI_API_KEY"],
     },
     Backend {
@@ -70,17 +80,83 @@ pub fn spec() -> crate::providers::ToolSpec {
             .into(),
         schema: json!({"type": "object", "properties": {
             "prompt": {"type": "string"},
+            "image_model":{"type":"string","description":"User's choice for this call, provider or provider/model, e.g. openai, xai, local/flux, tripo. Omit to use the configured default."},
+            "tripo_task_id":{"type":"string","description":"Resume an existing Tripo OpenAPI image task without submitting again."},
             "size": {"type": "string", "description": "WIDTHxHEIGHT, e.g. 1024x1024 (the default), 1536x1024, 1024x1536."},
             "count": {"type": "integer", "description": "How many to make, 1 to 4 (default 1)."}
         }, "required": ["prompt"]}),
     }
 }
 
-/// The backend, model and key to use: `image_model`, or the first backend with a key.
-fn choose(config: &crate::config::Config) -> anyhow::Result<(&'static Backend, String, String)> {
+pub fn image_choices(config: &crate::config::Config) -> Value {
+    let mut choices = Vec::new();
+    for backend in BACKENDS {
+        let provider = crate::providers::registry::provider_config(config, backend.id);
+        let ready = if backend.id == "local" {
+            provider.base_url.is_some()
+        } else {
+            provider.api_key.is_some()
+                || provider
+                    .api_key_env
+                    .iter()
+                    .any(|key| std::env::var_os(key).is_some())
+                || backend
+                    .env
+                    .iter()
+                    .any(|key| std::env::var_os(key).is_some())
+        };
+        let service = match backend.id {
+            "openai" => "OpenAI Images (API key)",
+            "local" => "Local OpenAI-compatible image server",
+            "tripo" => "Tripo OpenAPI (separate API key)",
+            "xai" => "xAI Grok",
+            _ => backend.default_model,
+        };
+        let setup = if ready { "" } else { " — needs setup" };
+        choices.push((
+            !ready,
+            json!({"label":backend.id,"description":format!("{service}{setup}")}),
+        ));
+    }
+    choices.sort_by_key(|(missing, _)| *missing);
+    let options: Vec<_> = choices
+        .into_iter()
+        .map(|(_, option)| option)
+        .take(6)
+        .collect();
+    json!({"questions":[{
+        "question":"Which service should generate the Tripo concept? You can also type provider/model.",
+        "options":options
+    }]})
+}
+
+pub fn image_selection(answer: &str) -> Option<String> {
+    let choice = answer
+        .lines()
+        .find_map(|line| line.strip_prefix("The user also wrote: "))
+        .or_else(|| answer.lines().find_map(|line| line.strip_prefix("A: ")))
+        .unwrap_or(answer)
+        .trim();
+    let (service, model) = choice.split_once('/').unwrap_or((choice, ""));
+    let service = match service.to_lowercase().as_str() {
+        "openai" => "openai",
+        "grok" | "xai" => "xai",
+        id => BACKENDS.iter().find(|b| b.id == id)?.id,
+    };
+    Some(if model.is_empty() {
+        service.to_owned()
+    } else {
+        format!("{service}/{model}")
+    })
+}
+
+fn choose(
+    config: &crate::config::Config,
+    selected: Option<&str>,
+) -> anyhow::Result<(&'static Backend, String, String)> {
     choose_from(
         BACKENDS,
-        config.image_model.as_deref(),
+        selected.or(config.image_model.as_deref()),
         config,
         "image_model",
     )
@@ -117,8 +193,22 @@ fn choose_from(
                 backends.iter().map(|b| b.id).collect::<Vec<_>>().join(", ")
             )
         })?;
-        let key = key(backend)
-            .ok_or_else(|| anyhow::anyhow!("{setting} {chosen:?}: set a key for {id}"))?;
+        let key = if id == "local" {
+            anyhow::ensure!(
+                crate::providers::registry::provider_config(config, "local")
+                    .base_url
+                    .is_some(),
+                "Set [provider.local] base_url to the OpenAI-compatible image server's /v1 endpoint."
+            );
+            key(backend).unwrap_or_default()
+        } else {
+            key(backend).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{setting} {chosen:?}: set {} for {id}",
+                    backend.env.first().unwrap_or(&"an API key")
+                )
+            })?
+        };
         let model = if model.is_empty() {
             backend.default_model
         } else {
@@ -128,6 +218,7 @@ fn choose_from(
     }
     backends
         .iter()
+        .filter(|b| !matches!(b.id, "local" | "tripo"))
         .find_map(|b| key(b).map(|k| (b, b.default_model.to_owned(), k)))
         .ok_or_else(|| {
             anyhow::anyhow!(
@@ -142,16 +233,44 @@ fn choose_from(
         })
 }
 
+fn tripo_result(reply: &Value) -> anyhow::Result<Option<String>> {
+    let task = &reply["data"];
+    match task["status"].as_str() {
+        Some("queued" | "running") => Ok(None),
+        Some("success") => task["output"]["generated_image_url"]
+            .as_str()
+            .map(|s| Some(s.to_owned()))
+            .ok_or_else(|| anyhow::anyhow!("Missing or expired Tripo image")),
+        _ => anyhow::bail!("Tripo image status {}", task["status"]),
+    }
+}
+
 /// Generates the images; returns their files and who made them.
 pub async fn generate(
     config: &crate::config::Config,
     http: &reqwest::Client,
+    input: &Value,
     prompt: &str,
     size: &str,
     count: u32,
     out_dir: &Path,
 ) -> anyhow::Result<(Vec<PathBuf>, String)> {
-    let (backend, model, key) = choose(config)?;
+    anyhow::ensure!(
+        input["image_model"] != "chatgpt",
+        "ChatGPT plan sign-in does not support image generation. Select openai with an API key or another image provider."
+    );
+    let selection = input["image_model"]
+        .as_str()
+        .map(|s| {
+            image_selection(s)
+                .ok_or_else(|| anyhow::anyhow!("Unknown image provider. Choose provider/model."))
+        })
+        .transpose()?;
+    let (backend, model, key) = choose(config, selection.as_deref())?;
+    anyhow::ensure!(
+        input.get("tripo_task_id").is_none() || backend.id == "tripo",
+        "Resume Tripo tasks with image_model tripo."
+    );
     let base = |default: &str| {
         crate::providers::registry::provider_config(config, backend.id)
             .base_url
@@ -160,23 +279,74 @@ pub async fn generate(
             .to_owned()
     };
     let images: Vec<Vec<u8>> = match backend.id {
-        "openai" | "xai" => {
+        "tripo" => {
+            anyhow::ensure!(count == 1, "Tripo supports one concept image per task.");
+            let api = base("https://openapi.tripo3d.ai/v3");
+            let task = if let Some(id) = input["tripo_task_id"].as_str() {
+                uuid::Uuid::parse_str(id)?.to_string()
+            } else {
+                let mut body = json!({"model":model,"prompt":prompt,"output_format":"png"});
+                if let Some(size) = input["size"].as_str() {
+                    body["size"] = json!(size);
+                }
+                let result = post(
+                    http.post(format!("{api}/generation/text-to-image"))
+                        .bearer_auth(&key)
+                        .json(&body),
+                )
+                .await?;
+                result["data"]["task_id"]
+                    .as_str()
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "Tripo returned no image task ID. Check task history before retrying."
+                        )
+                    })?
+                    .to_string()
+            };
+            let url = poll(
+                || post(http.get(format!("{api}/tasks/{task}")).bearer_auth(&key)),
+                tripo_result,
+            )
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "Tripo image task {task}: {e}. Keep this tripo_task_id and do not submit again."
+                )
+            })?;
+            vec![download(http, &url).await.map_err(|_| {
+                anyhow::anyhow!("Could not download Tripo image. Resume tripo_task_id {task}.")
+            })?]
+        }
+        "openai" | "xai" | "local" => {
             let url = format!(
                 "{}/images/generations",
-                base(if backend.id == "openai" {
-                    "https://api.openai.com/v1"
+                if backend.id == "xai"
+                    && config
+                        .provider
+                        .get("xai")
+                        .and_then(|p| p.base_url.as_ref())
+                        .is_none()
+                {
+                    "https://api.grok.com/v1".to_owned()
                 } else {
-                    "https://api.x.ai/v1"
-                })
+                    base("https://api.openai.com/v1")
+                }
             );
             let mut body = json!({"model": model, "prompt": prompt, "n": count});
-            if backend.id == "openai" {
+            if backend.id != "xai" {
                 body["size"] = json!(size);
             }
             if backend.id == "xai" || model.starts_with("dall-e") {
                 body["response_format"] = json!("b64_json");
             }
-            let reply = post(http.post(url).bearer_auth(&key).json(&body)).await?;
+            let request = http.post(url).json(&body);
+            let reply = post(if key.is_empty() {
+                request
+            } else {
+                request.bearer_auth(&key)
+            })
+            .await?;
             from_list(http, &reply["data"]).await?
         }
         "google" => {
@@ -301,7 +471,7 @@ pub async fn generate(
         anyhow::bail!("{} returned no image", backend.id);
     }
     std::fs::create_dir_all(out_dir)?;
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = uuid::Uuid::new_v4();
     let mut files = Vec::new();
     for (i, bytes) in images.iter().enumerate() {
         let extension = match image::guess_format(bytes) {
@@ -812,12 +982,55 @@ mod tests {
     }
 
     #[test]
+    fn image_provider_overrides_and_resume() {
+        let mut config = crate::config::Config {
+            image_model: Some("openai".into()),
+            ..Default::default()
+        };
+        config.provider.insert(
+            "local".into(),
+            crate::config::ProviderConfig {
+                base_url: Some("http://localhost:9001/v1".into()),
+                ..Default::default()
+            },
+        );
+        let (backend, model, key) = choose(&config, Some("local/my/flux")).unwrap();
+        assert_eq!(
+            (backend.id, model.as_str(), key.as_str()),
+            ("local", "my/flux", "")
+        );
+        assert_eq!(
+            image_selection("Q: Which?\nA: OpenAI").as_deref(),
+            Some("openai")
+        );
+        assert_eq!(
+            image_selection("Q: Which?\nA: (no option picked)\nThe user also wrote: local/Flux")
+                .as_deref(),
+            Some("local/Flux")
+        );
+        assert!(image_selection("skipped").is_none());
+        assert_eq!(
+            tripo_result(&json!({"data":{"status":"running"}})).unwrap(),
+            None
+        );
+        assert!(tripo_result(&json!({"data":{"status":"failed"}})).is_err());
+        assert_eq!(
+            tripo_result(
+                &json!({"data":{"status":"success","output":{"generated_image_url":"image"}}})
+            )
+            .unwrap()
+            .as_deref(),
+            Some("image")
+        );
+    }
+
+    #[test]
     fn image_model_names_a_backend_with_a_key() {
         let mut config = crate::config::Config {
             image_model: Some("nope/x".into()),
             ..Default::default()
         };
-        let error = choose(&config).err().unwrap().to_string();
+        let error = choose(&config, None).err().unwrap().to_string();
         assert!(
             error.contains("no backend \"nope\"") && error.contains("openai"),
             "{error}"
@@ -830,7 +1043,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let (backend, model, key) = choose(&config).unwrap();
+        let (backend, model, key) = choose(&config, None).unwrap();
         assert_eq!(
             (backend.id, model.as_str(), key.as_str()),
             ("fal", "fal-ai/flux/schnell", "k")

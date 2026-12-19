@@ -199,13 +199,15 @@ check its work; it asks you first, since it costs money (`allow = ["generate_ima
 to stop asking).
 
 ```toml
-image_model = "openai/gpt-image-1"   # or leave it out: the first service with a key
+image_model = "openai/gpt-image-2.6-flare"   # or leave it out: the first service with a key
 ```
 
 | Service | Key | Default model | Build |
 |---|---|---|---|
-| OpenAI | `OPENAI_API_KEY` | `gpt-image-1` | `cloud` |
-| xAI | `XAI_API_KEY` | `grok-2-image` | `cloud` |
+| Local OpenAI-compatible server | Optional | `local` | `cloud` |
+| Tripo OpenAPI | `TRIPO_API_KEY` | `seedream_v4` | `cloud` |
+| OpenAI | `OPENAI_API_KEY` | `gpt-image-2.6-flare` | `cloud` |
+| xAI | `XAI_API_KEY` | `grok-imagine-image-2.0` | `cloud` |
 | Google | `GEMINI_API_KEY` | `imagen-4.0-generate-001` | `cloud` |
 | fal | `FAL_KEY` | `fal-ai/flux/dev` | `cloud` |
 | Replicate | `REPLICATE_API_TOKEN` | `black-forest-labs/flux-schnell` | `cloud` |
@@ -214,6 +216,24 @@ image_model = "openai/gpt-image-1"   # or leave it out: the first service with a
 
 Keys set in a provider's config (`[provider.openai] api_key`) count too; fal, Replicate
 and Black Forest Labs take `[provider.fal] api_key` and so on.
+
+To override the default once, name the service in the prompt or pass
+`image_model` to `generate_image`. For example, use `xai` or `local/flux`.
+The [ChatGPT plan sign-in](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+excludes hosted image generation. OpenAI Images requires an API key.
+[Tripo OpenAPI](https://developers.tripo3d.ai/en/docs/generation-text-to-image)
+uses a developer key separate from Studio. Resume a pending image with
+`image_model = "tripo"` and its `tripo_task_id` in the tool call.
+
+For a local server that implements `POST /v1/images/generations`, replace
+`flux` and the port with the model and address your server accepts.
+
+```toml
+image_model = "local/flux"
+
+[provider.local]
+base_url = "http://127.0.0.1:8080/v1"
+```
 
 ### Videos
 

@@ -413,6 +413,42 @@ pub(crate) fn turn_specs(
     specs
 }
 
+const TRIPO_IMAGE: &str = "Generate the requested concept first with generate_image. Use the user's chosen image_model. \
+    Pass image_model for a requested service. Keep the configured default otherwise. OpenAI requires an API key. Local requires an OpenAI-compatible image endpoint. \
+    Show the concept. For a requested 3D model, call tripo_create_image_upload_grant with image_path from generate_image. MAGE uploads it. \
+    Pass the returned object_key as image_key to tripo_image_to_model with the requested textures. \
+    If any step fails, stop and report it. Never substitute text-to-model, a thumbnail, browser automation or shell commands.";
+
+fn tripo_concept(prompt: &str) -> bool {
+    let prompt = prompt.to_lowercase();
+    prompt.contains("tripo")
+        && ([
+            "concept image",
+            "concept art",
+            "generate a reference image",
+            "create a reference image",
+            "generate image",
+            "concept sketch",
+            "generate-image",
+            "image generation",
+            "image first",
+            "text to image",
+            "text-to-image",
+        ]
+        .iter()
+        .any(|s| prompt.contains(s))
+            || (["generate", "create", "draw", "make"]
+                .iter()
+                .any(|s| prompt.contains(s))
+                && ["an image", "a picture", "a sketch"]
+                    .iter()
+                    .any(|s| prompt.contains(s))))
+}
+
+fn tripo_fallback(name: &str) -> bool {
+    name == "browser" || (name.starts_with("mcp__") && name.ends_with("__tripo_text_to_model"))
+}
+
 pub(crate) async fn turn_loop(
     config: &TurnConfig,
     history: &mut Vec<Message>,
@@ -492,6 +528,61 @@ pub(crate) async fn turn_loop(
         return Ok(());
     }
     added.extend(outcome.context);
+    let resume_image = matches!(
+        prompt.trim().to_lowercase().trim_end_matches(['.', '!']),
+        "continue" | "ready" | "resume" | "try again"
+    ) && history
+        .iter()
+        .rev()
+        .skip(1)
+        .find(|m| m.parts.iter().any(|p| matches!(p, Part::Text { .. })) && m.role == Role::User)
+        .is_some_and(|m| m.text().contains(TRIPO_IMAGE));
+    let image_first = cfg!(feature = "cloud")
+        && config.agent == tools::Agent::Build
+        && (tripo_concept(&prompt) || resume_image);
+    #[cfg(feature = "cloud")]
+    let mut picked_image: Option<String> = None;
+    #[cfg(not(feature = "cloud"))]
+    let picked_image: Option<String> = None;
+    if image_first {
+        loaded.insert("generate_image".into());
+        #[cfg(feature = "cloud")]
+        if config.approvals.is_some()
+            && ctx.config.image_model.is_none()
+            && !prompt
+                .to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| word != "tripo" && crate::media::image_selection(word).is_some())
+        {
+            let question = crate::media::image_choices(&ctx.config);
+            let answer = ask_user(config, "image-provider", &question, events).await;
+            let Some(choice) = crate::media::image_selection(&answer.content) else {
+                let _ = events.send(AgentEvent::PromptBlocked(
+                    "No image provider selected. No generation started.".into(),
+                ));
+                return Ok(());
+            };
+            picked_image = Some(choice);
+        }
+        let default = picked_image
+            .as_deref()
+            .or(ctx.config.image_model.as_deref())
+            .unwrap_or("none");
+        added.push(format!("{TRIPO_IMAGE} Image model selection: {default}."));
+        tools::load_mcp(
+            &ctx.session_id,
+            ctx.mcp
+                .tools()
+                .into_iter()
+                .filter(|t| {
+                    matches!(
+                        t.name.as_str(),
+                        "tripo_create_image_upload_grant" | "tripo_image_to_model"
+                    )
+                })
+                .map(|t| t.exposed),
+        );
+    }
     // `@server:uri` resources and a `/server:prompt` the user typed.
     if !ctx.mcp.is_empty() {
         added.extend(ctx.mcp.expand_prompt(&prompt).await);
@@ -501,7 +592,7 @@ pub(crate) async fn turn_loop(
                 .iter()
                 .any(|term| prompt.to_lowercase().contains(term))
         {
-            added.push("For Meshy or Tripo use the requested MCP server. Track the original task instead of resubmitting. For interactive 3D previews request an uncompressed GLB via download_model (Meshy) or tripo_export_model (Tripo). Respect credit and download limits. MAGE displays saved assets inline.".into());
+            added.push("For 3D modeling use the requested Meshy or Tripo MCP server. Track the original task instead of resubmitting. For interactive 3D previews use download_model (Meshy, uncompressed GLB) or tripo_export_model (Tripo, GLB) followed by tripo_get_model_export. Respect credit and download limits. MAGE displays saved assets inline and decodes meshopt GLBs directly. Do not convert or copy them with shell commands.".into());
         }
     }
     // A custom or plugin `/command`.
@@ -664,6 +755,9 @@ pub(crate) async fn turn_loop(
                 }
                 _ => trim_retry_at = context + window / 20,
             }
+        }
+        if image_first {
+            specs.retain(|s| !tripo_fallback(&s.name));
         }
         let catalog = tools::compact::catalog(&specs, &loaded);
         // Make room before the conversation outgrows the context window.
@@ -1071,7 +1165,13 @@ pub(crate) async fn turn_loop(
             in_a_row: bool,
         }
         let mut prepared = Vec::new();
-        for (id, name, input) in calls {
+        for (id, name, mut input) in calls {
+            if name == "generate_image"
+                && input.is_object()
+                && let Some(choice) = &picked_image
+            {
+                input["image_model"] = json!(choice);
+            }
             let _ = events.send(AgentEvent::ToolCall {
                 id: id.clone(),
                 name: name.clone(),
@@ -1091,12 +1191,27 @@ pub(crate) async fn turn_loop(
             if let Some(updated) = &pre.updated_input {
                 input = crate::hooks::mage_input(updated);
             }
-            let (blocked, outcome) = match pre.block {
+            let missing_choice = image_first
+                && name == "generate_image"
+                && ctx.config.image_model.is_none()
+                && input["image_model"]
+                    .as_str()
+                    .is_none_or(|s| s.trim().is_empty());
+            let block = if let Some(reason) = pre.block {
+                Some(format!("Blocked by a hook: {reason}"))
+            } else if missing_choice {
+                Some(
+                    "Ask which image provider to use and pass image_model. No image was generated."
+                        .to_owned(),
+                )
+            } else if image_first && tripo_fallback(&name) {
+                Some("Generate the requested concept with the selected image provider first. No substitute generation was submitted.".to_owned())
+            } else {
+                None
+            };
+            let (blocked, outcome) = match block {
                 Some(reason) => {
-                    let refused = tools::ToolOutput::refused(
-                        format!("Blocked by a hook: {reason}"),
-                        tools::title(&name, &input),
-                    );
+                    let refused = tools::ToolOutput::refused(reason, tools::title(&name, &input));
                     (true, Some(refused))
                 }
                 None => (false, None),
@@ -2743,6 +2858,19 @@ pub(crate) fn inject_with_mode(history: &mut Vec<Message>, text: &str, append: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tripo_concept_requests_keep_the_image_step() {
+        assert!(tripo_concept(
+            "Use Tripo to generate a concept image of a medieval blacksmith's hammer, then create a textured 3D model and show it here."
+        ));
+        assert!(!tripo_concept(
+            "Use Tripo to create a textured model from this image"
+        ));
+        assert!(!tripo_concept("Generate a concept image with Meshy"));
+        assert!(tripo_fallback("mcp__studio__tripo_text_to_model"));
+        assert!(!tripo_fallback("mcp__studio__tripo_image_to_model"));
+    }
 
     #[test]
     fn queued_messages_are_removable_and_delivered_once_in_order() {

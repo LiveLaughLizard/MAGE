@@ -228,10 +228,129 @@ pub async fn collect(server: Option<&str>, result: &Value) -> Saved {
     saved
 }
 
+/// Only send files made by generate_image in this session. Keep the grant
+/// (including signed URL and required headers) out of messages and hooks.
+pub async fn upload_concept(
+    ctx: &crate::tools::ToolContext,
+    name: &str,
+    input: &Value,
+) -> anyhow::Result<String> {
+    use anyhow::Context;
+    let path = std::path::Path::new(
+        input["image_path"]
+            .as_str()
+            .context("Pass image_path from generate_image.")?,
+    );
+    let dir = crate::config::data_dir()
+        .join("generated")
+        .join(&ctx.session_id);
+    ensure!(
+        path.parent() == Some(dir.as_path())
+            && path
+                .file_name()
+                .is_some_and(|s| s.to_string_lossy().starts_with("image-")),
+        "Choose an image generated in this session."
+    );
+    let meta = tokio::fs::symlink_metadata(path).await?;
+    ensure!(
+        meta.is_file() && (1..=20 * 1024 * 1024).contains(&meta.len()),
+        "Expected a regular image up to 20 MiB."
+    );
+    let bytes = tokio::fs::read(path).await?;
+    let mime = match image::guess_format(&bytes)? {
+        image::ImageFormat::Png => "image/png",
+        image::ImageFormat::Jpeg => "image/jpeg",
+        image::ImageFormat::WebP => "image/webp",
+        _ => anyhow::bail!("Tripo expects PNG, JPEG or WebP."),
+    };
+    let (result, server) = ctx
+        .mcp
+        .call_raw(
+            name,
+            serde_json::json!({"size_bytes":bytes.len(),"content_type":mime}),
+        )
+        .await?;
+    ensure!(
+        server.as_deref() == Some(TRIPO) && result["isError"] != true,
+        "Tripo did not issue an image upload grant."
+    );
+    let parsed;
+    let grant = if result["structuredContent"]["upload_grant"].is_object() {
+        &result["structuredContent"]["upload_grant"]
+    } else {
+        parsed = serde_json::from_str::<Value>(&crate::mcp::render_content(&result))?;
+        &parsed["upload_grant"]
+    };
+    let url = grant["upload_url"]
+        .as_str()
+        .and_then(upload_url)
+        .context("Unexpected Tripo upload host.")?;
+    let key = grant["object_key"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .context("Missing Tripo image key.")?;
+    let client = crate::network::configure(reqwest::Client::builder())
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(90))
+        .build()?;
+    let mut request = client.put(url);
+    let headers = grant["required_headers"]
+        .as_object()
+        .context("Missing Tripo upload headers.")?;
+    for (header, value) in headers {
+        request = request.header(
+            header,
+            value.as_str().context("Invalid Tripo upload header.")?,
+        );
+    }
+    if !headers
+        .keys()
+        .any(|h| h.eq_ignore_ascii_case("content-type"))
+    {
+        request = request.header("Content-Type", mime);
+    }
+    let response = request
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|e| e.without_url())?;
+    ensure!(
+        response.status().is_success(),
+        "Tripo upload failed ({}). Keep the existing image.",
+        response.status()
+    );
+    Ok(serde_json::json!({"object_key":key,"next":"Pass object_key as image_key to tripo_image_to_model."}).to_string())
+}
+
+pub const TRIPO: &str = "https://msapi.tripo3d.ai/mcp";
+fn upload_url(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw).ok()?;
+    (url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.domain() == Some("tripo-data.s3.us-west-2.amazonaws.com"))
+    .then_some(url)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn grants_require_the_tripo_bucket() {
+        assert!(
+            upload_url("https://tripo-data.s3.us-west-2.amazonaws.com/input.png?sig=test")
+                .is_some()
+        );
+        for url in [
+            "http://tripo-data.s3.us-west-2.amazonaws.com/input.png",
+            "https://tripo-data.s3.us-west-2.amazonaws.com.evil.test/a",
+            "https://another.s3.us-west-2.amazonaws.com/file",
+        ] {
+            assert!(upload_url(url).is_none());
+        }
+    }
 
     #[test]
     fn only_match_media_from_the_corresponding_studio() {

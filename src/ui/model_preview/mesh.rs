@@ -70,7 +70,7 @@ impl Model {
 
     fn parse(bytes: &[u8]) -> Result<Self> {
         ensure!(bytes.starts_with(b"glTF"), "Expected a binary glTF model.");
-        let gltf = gltf::Gltf::from_slice(bytes).context("Invalid GLB model.")?;
+        let gltf = super::meshopt::parse(bytes, MAX_FILE as usize).context("Invalid GLB model.")?;
         let blob = gltf
             .blob
             .as_deref()
@@ -130,7 +130,16 @@ impl Model {
                 let mut uv = reader
                     .read_tex_coords(map.map_or(0, |t| t.tex_coord()))
                     .map(|u| u.into_f32());
-                let mut normal = reader.read_normals();
+                // Studio packs normals into signed normalized bytes. gltf's
+                // read_normals assumes three f32s regardless of component type.
+                let normal = prim.get(&gltf::Semantic::Normals);
+                let mut packed = normal
+                    .clone()
+                    .filter(|a| a.data_type() == gltf::accessor::DataType::I8 && a.normalized())
+                    .and_then(|a| gltf::accessor::Iter::<[i8; 3]>::new(a, |_| Some(blob)));
+                let mut normal = normal
+                    .filter(|a| a.data_type() == gltf::accessor::DataType::F32)
+                    .and_then(|_| reader.read_normals());
                 let mut color = reader.read_colors(0).map(|c| c.into_rgb_f32());
                 let mut vertices = Vec::with_capacity(positions.len());
                 for pos in positions {
@@ -143,6 +152,9 @@ impl Model {
                         normal: normal
                             .as_mut()
                             .and_then(Iterator::next)
+                            .or_else(|| {
+                                packed.as_mut()?.next().map(|n| n.map(|x| x as f32 / 127.0))
+                            })
                             .map_or(Vec3::ZERO, |n| {
                                 normals.transform_vector3(n.into()).normalize_or_zero()
                             }),
@@ -288,6 +300,21 @@ impl Model {
 mod tests {
     use super::*;
     use crate::ui::model_preview::Camera;
+
+    #[test]
+    #[ignore = "set MAGE_TEST_GLB to a local Tripo export"]
+    fn studio_export() {
+        let model = Model::load(Path::new(&std::env::var("MAGE_TEST_GLB").unwrap())).unwrap();
+        assert!(model.textures.iter().any(Option::is_some));
+        assert!(
+            model
+                .render(Camera::default())
+                .pixels()
+                .filter(|p| p[3] > 0)
+                .count()
+                > 100
+        );
+    }
 
     #[test]
     fn orbit_and_zoom_change_a_textured_models_projection() {

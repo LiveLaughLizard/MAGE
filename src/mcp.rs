@@ -382,6 +382,17 @@ impl McpHub {
         })
     }
 
+    pub fn tripo_upload(&self, exposed: &str) -> bool {
+        cfg!(feature = "cloud")
+            && exposed.ends_with("__tripo_create_image_upload_grant")
+            && self.servers.lock().unwrap().iter().any(|s| {
+                s.config.url.as_deref() == Some(crate::mcp_media::TRIPO)
+                    && s.tools.iter().any(|t| {
+                        t.exposed == exposed && t.name == "tripo_create_image_upload_grant"
+                    })
+            })
+    }
+
     pub fn connected_studio(&self) -> bool {
         self.servers.lock().unwrap().iter().any(|s| {
             s.status == Status::Connected

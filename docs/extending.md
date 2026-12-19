@@ -72,14 +72,20 @@ when MAGE starts. Existing server configurations take precedence.
 In Build mode, ask MAGE to use the service by name. Try these prompts.
 
 - “Use Meshy to generate a concept image of a brass compass on a white background.”
-- “Use Tripo to make a textured 3D compass, export an uncompressed GLB and show it here.”
+- “Generate a concept image of a brass compass, then use Tripo to make a textured 3D model and show it here.”
 - “Use Meshy to turn this reference image into a 3D model. Download the finished GLB.”
 
 MAGE calls the official [Meshy](https://docs.meshy.ai/en/api/remote-mcp) and
 [Tripo Studio](https://www.tripo3d.ai/product-doc/studio/mcp/mcp-guide) MCP tools.
 Your MAGE model directs the task. No separate vendor chat session is required.
-Meshy offers general image generation. Tripo specializes in 3D models and
-reference image processing. The tools and download allowances depend on the service
+When you request a concept image first, choose an [image service](tools.md#generating-images)
+in the prompt, set `image_model`, or pick one when MAGE asks. Tripo Studio sign-in
+covers modeling. Each image service uses its own credentials or local endpoint.
+MAGE saves the concept in the transcript and uses Tripo's signed upload to pass
+that image to image-to-model. The upload accepts PNG, JPEG or WebP files up to
+20 MiB generated in the same session. Generation and upload run without browser
+automation. If the concept fails, MAGE blocks a direct text-to-model substitution
+for that request. The tools and download allowances depend on the service
 and account. Check the connected tools in `/mcp` or with `mage mcp`.
 
 **Credits and privacy.** Generating and downloading assets can consume account
@@ -103,7 +109,8 @@ For an expired link, request a new export from the existing task. If a link uses
 an unsupported host, save the file locally and ask MAGE to read it.
 
 The viewer draws the default pose of self-contained triangle meshes with vertex
-colors and embedded base-color textures. For animations, compressed geometry,
+colors and embedded base-color textures. It decodes Tripo meshopt exports in
+memory and keeps the original GLB. For animations, Draco compression,
 external resources or full material effects, open the original in a 3D application.
 Preview limits are 96 MiB, 1.5 million vertices and 1.5 million triangles.
 

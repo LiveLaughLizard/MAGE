@@ -24,6 +24,12 @@ a loopback learning review. Keep the scripted tasks fixed when comparing version
 
 ## Providers (needs an account or key)
 
+- [ ] **Tripo concept to model with credits.** With an image provider configured,
+  request a concept and textured model. Check the image, upload, image key,
+  original model task and GLB. Repeat with xAI, OpenAI, a local image server
+  and Tripo OpenAPI. Test expired grants and cancelled approvals. Check the
+  object key is only returned after a successful upload and signed upload URLs
+  stay out of the transcript.
 - [ ] **Meshy and Tripo Studio with real accounts.** Both official MCP endpoints
   returned a sign-in challenge in an isolated MAGE configuration. With each account,
   open `/mcp`, sign in, list tasks, restart and verify the connection. With permission
@@ -460,6 +466,13 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   in GitHub Actions.
 
 ## Checked
+
+- 2026-12-19 **Tripo hammer preview on Linux.** Loaded a real textured meshopt
+  export in the renderer and in a MAGE window under Xvfb. Verified the hammer
+  appeared inline from the original GLB. Checked Studio tool discovery and
+  upload grant headers. Selected Local in the desktop picker and confirmed
+  the mock image appeared inline without a key. The mock also checked provider
+  overrides, task resumption and refusal of a text-to-model fallback.
 
 - 2026-12-18 **Inline MCP assets on Linux.** Ran the MAGE window under Xvfb with
   software Vulkan and the local server in `tests/data/media_mcp.py`. Checked both

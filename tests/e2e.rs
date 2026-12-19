@@ -2929,3 +2929,110 @@ fn mcp_media_is_saved_outside_the_model_prompt() {
     let read = env.run(&steps(json!([["read",{"path":glb}]])), &[]);
     assert!(results(&read)[0].1.contains("binary glTF model"));
 }
+
+#[cfg(feature = "cloud")]
+#[test]
+fn tripo_concept_cannot_fall_back_to_text_to_model() {
+    let env = Env::new("tripo-concept");
+    let events = env.run(
+        &steps(json!([
+            ["generate_image",{"prompt":"Tripo concept image of a hammer"}],
+            ["mcp__tripo__tripo_text_to_model",{"prompt":"hammer"}]
+        ])),
+        &[],
+    );
+    let outputs = results(&events);
+    assert_eq!(outputs.len(), 2);
+    assert!(
+        outputs[0].1.contains("Ask which image provider"),
+        "{outputs:?}"
+    );
+    assert!(
+        outputs[1].1.contains("No substitute generation"),
+        "{outputs:?}"
+    );
+    let requests = env.requests();
+    assert!(
+        requests[0].contains("tripo_create_image_upload_grant")
+            && requests[0].contains("tripo_task_id")
+    );
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn tripo_uses_selected_local_image_service_without_a_key() {
+    let env = Env::new("tripo-local");
+    std::fs::write(env.root.join("config/config.toml"),format!("image_model = 'openai'\n[provider.local]\nbase_url = '{}'\n[permissions]\nallow = ['generate_image']\n",mock_url())).unwrap();
+    let events=env.run(&steps(json!([["generate_image",{"prompt":"Tripo concept image of a hammer","image_model":"local/flux"}]])),&[]);
+    let output = &results(&events)[0].1;
+    assert!(
+        output.contains("Made 1 image(s) with local/flux"),
+        "{output}"
+    );
+    assert!(
+        std::fs::read(output.lines().nth(1).unwrap())
+            .unwrap()
+            .starts_with(b"\x89PNG")
+    );
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn tripo_concept_service_can_change_for_one_call() {
+    let env = Env::new("concept-provider");
+    std::fs::write(env.root.join("config/config.toml"),format!(
+        "image_model = 'openai'\n[provider.openai]\nbase_url = '{0}'\napi_key = 'test'\n[provider.xai]\nbase_url = '{0}'\napi_key = 'test'\n[permissions]\nallow = ['generate_image']\n",mock_url()
+    )).unwrap();
+    let events = env.run(
+        &steps(json!([
+            ["generate_image",{"prompt":"Tripo concept image of a hammer","image_model":"xai"}],
+            ["generate_image",{"prompt":"Tripo concept image of a shield"}]
+        ])),
+        &[],
+    );
+    let outputs = results(&events);
+    assert!(
+        outputs[0].1.contains("with xai/grok-imagine-image-2.0"),
+        "{outputs:?}"
+    );
+    assert!(
+        outputs[1].1.contains("with openai/gpt-image-2.6-flare"),
+        "{outputs:?}"
+    );
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn tripo_image_task_resumes_without_another_submission() {
+    use base64::Engine;
+    let env = Env::new("concept-resume");
+    let id = "123e4567-e89b-42d3-a456-426614174000";
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(8, 8)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+    let (url,requests)=fixed_server(json!({"code":0,"data":{"task_id":id,"status":"success","output":{"generated_image_url":format!("data:image/png;base64,{data}")}}}).to_string());
+    std::fs::write(env.root.join("config/config.toml"),format!(
+        "image_model = 'tripo'\n[provider.tripo]\nbase_url = '{url}/v3'\napi_key = 'test'\n[permissions]\nallow = ['generate_image']\n"
+    )).unwrap();
+    let events = env.run(
+        &steps(json!([
+            ["generate_image",{"prompt":"Tripo concept image of a hammer"}],
+            ["generate_image",{"prompt":"resume hammer","tripo_task_id":id}]
+        ])),
+        &[],
+    );
+    let outputs = results(&events);
+    assert!(
+        outputs
+            .iter()
+            .all(|(_, s)| s.contains("with tripo/seedream_v4")),
+        "{outputs:?}"
+    );
+    let get = format!("/v3/tasks/{id}");
+    assert_eq!(
+        *requests.lock().unwrap(),
+        ["/v3/generation/text-to-image", &get, &get]
+    );
+}

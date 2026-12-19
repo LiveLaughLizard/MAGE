@@ -1,6 +1,7 @@
 //! An orbit camera for binary glTF files displayed alongside generated images.
 
 mod mesh;
+mod meshopt;
 
 use super::theme;
 use gpui::{

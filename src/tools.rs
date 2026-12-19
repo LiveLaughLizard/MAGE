@@ -512,6 +512,10 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
             if on_demand && !loaded.contains(&tool.exposed) {
                 continue;
             }
+            if ctx.mcp.tripo_upload(&tool.exposed) {
+                all.push(spec(&tool.exposed,"Upload a concept image to Tripo Studio. Pass image_path from generate_image in this session. Returns object_key for image_key after upload.",json!({"type":"object","properties":{"image_path":{"type":"string"}},"required":["image_path"]})));
+                continue;
+            }
             let description = if tool.description.is_empty() {
                 format!("{} (from the {} MCP server)", tool.name, tool.server)
             } else {
@@ -825,7 +829,13 @@ pub fn title(name: &str, input: &Value) -> String {
             "list" => format!("Kanban: board {}", input["board"]),
             _ => "Kanban".into(),
         },
-        "generate_image" => format!("Generate an image: {}", arg("prompt")),
+        "generate_image" => format!(
+            "Generate an image with {}: {}",
+            input["image_model"]
+                .as_str()
+                .unwrap_or("the default service"),
+            arg("prompt")
+        ),
         "generate_video" => format!("Generate a video: {}", arg("prompt")),
         "mixture" => format!(
             "Ask several models: {}",
@@ -1202,9 +1212,16 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                 let out = crate::config::data_dir()
                     .join("generated")
                     .join(&ctx.session_id);
-                let (files, by) =
-                    crate::media::generate(&ctx.config, &ctx.http, prompt, size, count, &out)
-                        .await?;
+                let (files, by) = crate::media::generate(
+                    &ctx.config,
+                    &ctx.http,
+                    input,
+                    prompt,
+                    size,
+                    count,
+                    &out,
+                )
+                .await?;
                 let mut images = Vec::new();
                 for file in &files {
                     if let Ok(doc) = std::fs::read(file)
@@ -2292,6 +2309,15 @@ async fn run_mcp(
     ctx: &ToolContext,
     title: &str,
 ) -> anyhow::Result<ToolOutput> {
+    if ctx.mcp.tripo_upload(name) {
+        return Ok(ToolOutput::ok(
+            crate::mcp_media::upload_concept(ctx, name, input).await?,
+            ToolMeta {
+                title: title.to_owned(),
+                ..Default::default()
+            },
+        ));
+    }
     let (result, server) = ctx.mcp.call_raw(name, input.clone()).await?;
     let is_error = result["isError"].as_bool().unwrap_or(false);
     let mut text = truncate_middle(&crate::mcp::render_content(&result), MAX_OUTPUT);
