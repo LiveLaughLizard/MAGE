@@ -61,6 +61,52 @@ headers.
 MAGE uses the official Rust SDK, [rmcp](https://github.com/modelcontextprotocol/rust-sdk),
 for both transports.
 
+### Meshy and Tripo Studio
+
+In a cloud build, open `/mcp`, choose **Connect Meshy** or **Connect Tripo Studio**,
+and sign in through your browser. You can connect both. The terminal equivalents
+are `mage mcp login meshy` and `mage mcp login tripo`. Sign out with
+`mage mcp logout meshy` or `mage mcp logout tripo`. Saved sign-ins reconnect
+when MAGE starts. Existing server configurations take precedence.
+
+In Build mode, ask MAGE to use the service by name. Try these prompts.
+
+- “Use Meshy to generate a concept image of a brass compass on a white background.”
+- “Use Tripo to make a textured 3D compass, export an uncompressed GLB and show it here.”
+- “Use Meshy to turn this reference image into a 3D model. Download the finished GLB.”
+
+MAGE calls the official [Meshy](https://docs.meshy.ai/en/api/remote-mcp) and
+[Tripo Studio](https://www.tripo3d.ai/product-doc/studio/mcp/mcp-guide) MCP tools.
+Your MAGE model directs the task. No separate vendor chat session is required.
+Meshy offers general image generation. Tripo specializes in 3D models and
+reference image processing. The tools and download allowances depend on the service
+and account. Check the connected tools in `/mcp` or with `mage mcp`.
+
+**Credits and privacy.** Generating and downloading assets can consume account
+credits or download allowances. Review MCP approvals before sharing prompts or
+reference files. Try asking for your balance or recent tasks first. Keep the task
+ID to retrieve a finished asset without paying to regenerate it.
+
+### Inline MCP media
+
+The desktop transcript shows embedded PNG, JPEG and WebP images and binary glTF
+(`.glb`) resources from MCP tool calls. For the official studios, MAGE also saves
+recognized asset links on the service’s own HTTPS domains. It skips redirects and
+other hosts. It saves up to six assets and 96 MiB per tool result under
+`generated/` in the MAGE data directory. Files can outlive the session. The model
+receives paths and tool text, which can include temporary links. MAGE does not
+automatically send the downloaded file contents back to the model.
+
+Click an image to open it. Drag a model to rotate, scroll over it to zoom, or
+choose **Reset** or **Open GLB**. You can also ask MAGE to read a local `.glb`.
+For an expired link, request a new export from the existing task. If a link uses
+an unsupported host, save the file locally and ask MAGE to read it.
+
+The viewer draws the default pose of self-contained triangle meshes with vertex
+colors and embedded base-color textures. For animations, compressed geometry,
+external resources or full material effects, open the original in a 3D application.
+Preview limits are 96 MiB, 1.5 million vertices and 1.5 million triangles.
+
 ## Hooks
 
 Hooks run your commands at points in a turn. They use Claude Code's format and contract,

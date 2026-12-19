@@ -24,6 +24,13 @@ a loopback learning review. Keep the scripted tasks fixed when comparing version
 
 ## Providers (needs an account or key)
 
+- [ ] **Meshy and Tripo Studio with real accounts.** Both official MCP endpoints
+  returned a sign-in challenge in an isolated MAGE configuration. With each account,
+  open `/mcp`, sign in, list tasks, restart and verify the connection. With permission
+  to use credits, generate a Meshy image and a model on each service. Request GLB,
+  confirm the signed download works, reopen the session offline, check the texture
+  and camera controls, and compare with the exported files. Check cancellation,
+  expired links, quota errors and logout. Test the viewer on macOS and Windows.
 - [ ] **Input limits across live providers.** The mock covers Chat Completions,
   Responses and Anthropic Messages. With a local server and a paid API, request a
   browser lookup, verify on-demand tool loading, and compare `/usage` with reported
@@ -454,6 +461,11 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- 2026-12-18 **Inline MCP assets on Linux.** Ran the MAGE window under Xvfb with
+  software Vulkan and the local server in `tests/data/media_mcp.py`. Checked both
+  studio choices in `/mcp`, the PNG and textured GLB side by side, and a change in
+  the projected model after dragging and scrolling. The headless test checks that
+  the files save correctly and their base64 data stays out of the model prompt.
 - 2026-12-18 **Research turns over the default warning threshold on Linux.**
   Used the MAGE window under Xvfb with software Vulkan and a mock ChatGPT
   endpoint. Loaded webfetch and fetched three loopback pages. The final request

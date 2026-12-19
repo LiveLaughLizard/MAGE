@@ -64,6 +64,9 @@ ignore = "0.4"
 grep = "0.4"
 termcolor = "1"
 base64 = "0.22"
+# Read self-contained binary glTF models without importing external resources.
+gltf = { version = "1.4", default-features = false, features = ["utils"] }
+glam = "0.29"
 # Reading documents and images with the read tool.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 lopdf = "0.38"

@@ -803,6 +803,17 @@ impl MageView {
                     .gap(px(8.));
                 for (n, file) in files.lines().enumerate() {
                     let path = std::path::PathBuf::from(file);
+                    if path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
+                    {
+                        gallery = gallery.child(super::model_preview::Preview {
+                            path,
+                            entry: index,
+                            slot: n,
+                        });
+                        continue;
+                    }
                     if matches!(
                         path.extension().and_then(|e| e.to_str()),
                         Some("mp4" | "webm" | "mov")

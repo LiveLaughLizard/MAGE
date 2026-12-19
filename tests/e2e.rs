@@ -2902,3 +2902,30 @@ fn the_user_profile_is_kept_and_reaches_new_sessions_once() {
         "only the copy already in the history: {second}"
     );
 }
+
+#[test]
+fn mcp_media_is_saved_outside_the_model_prompt() {
+    let env = Env::new("mcp-media");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/media_mcp.py");
+    std::fs::write(
+        env.root.join("config/config.toml"),
+        format!(
+            "[mcp.art]\ncommand = 'python3'\nargs = ['{}']\n[permissions]\nallow = ['mcp__art']\n",
+            fixture.display()
+        ),
+    )
+    .unwrap();
+    let events = env.run(&steps(json!([["mcp__art__gem", {}]])), &[]);
+    let outputs = results(&events);
+    let text = &outputs[0].1;
+    assert!(text.contains("Created a gem."), "{text}");
+    let file = |ext: &str| PathBuf::from(text.lines().find(|line| line.ends_with(ext)).unwrap());
+    let glb = file(".glb");
+    assert_eq!(std::fs::read(&glb).unwrap(), include_bytes!("data/gem.glb"));
+    assert!(std::fs::read(file(".png")).unwrap().starts_with(b"\x89PNG"));
+    let requests = env.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[1].contains("iVBORw0KGgo") && !requests[1].contains("Z2xURg"));
+    let read = env.run(&steps(json!([["read",{"path":glb}]])), &[]);
+    assert!(results(&read)[0].1.contains("binary glTF model"));
+}

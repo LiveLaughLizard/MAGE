@@ -87,6 +87,25 @@ fn expanded(mut config: McpServerConfig) -> McpServerConfig {
     config
 }
 
+/// These servers are opt-in. A stored OAuth grant reconnects on the next launch.
+pub fn studios() -> &'static [(&'static str, &'static str, &'static str)] {
+    if !cfg!(feature = "cloud") || crate::org::get().disables("mcp") {
+        return &[];
+    }
+    &[
+        ("meshy", "Meshy", "https://mcp.meshy.ai/mcp"),
+        ("tripo", "Tripo Studio", "https://msapi.tripo3d.ai/mcp"),
+    ]
+}
+
+fn studio_config(url: &str) -> McpServerConfig {
+    McpServerConfig {
+        url: Some(url.into()),
+        timeout: Some(300),
+        ..Default::default()
+    }
+}
+
 /// All configured servers: `.mcp.json` from the project root down to the working
 /// directory, then mage's config (which wins on a name clash).
 pub fn configured(cwd: &Path, config: &Config) -> BTreeMap<String, McpServerConfig> {
@@ -114,6 +133,16 @@ pub fn configured(cwd: &Path, config: &Config) -> BTreeMap<String, McpServerConf
         }
     }
     out.extend(config.mcp.clone());
+    if let Ok(path) = credentials_file() {
+        for &(id, _, url) in studios() {
+            if !out.values().any(|s| s.url.as_deref() == Some(url))
+                && config::load_mcp_oauth(&path, url).is_some()
+            {
+                out.entry(id.to_owned())
+                    .or_insert_with(|| studio_config(url));
+            }
+        }
+    }
     out.into_iter()
         .map(|(name, server)| (name, expanded(server)))
         .collect()
@@ -353,6 +382,15 @@ impl McpHub {
         })
     }
 
+    pub fn connected_studio(&self) -> bool {
+        self.servers.lock().unwrap().iter().any(|s| {
+            s.status == Status::Connected
+                && studios()
+                    .iter()
+                    .any(|(_, _, url)| s.config.url.as_deref() == Some(*url))
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.servers.lock().unwrap().is_empty()
     }
@@ -487,8 +525,20 @@ impl McpHub {
         ))
     }
 
-    /// Calls a tool by its exposed name. Returns the text and whether it is an error.
+    /// Hooks use only the text. The transcript also consumes structured media.
     pub async fn call(&self, exposed: &str, arguments: Value) -> anyhow::Result<(String, bool)> {
+        let (result, _) = self.call_raw(exposed, arguments).await?;
+        Ok((
+            render_content(&result),
+            result["isError"].as_bool().unwrap_or(false),
+        ))
+    }
+
+    pub async fn call_raw(
+        &self,
+        exposed: &str,
+        arguments: Value,
+    ) -> anyhow::Result<(Value, Option<String>)> {
         let (server, tool) = self
             .tools()
             .into_iter()
@@ -505,11 +555,14 @@ impl McpHub {
         let result = tokio::time::timeout(timeout, client.call_tool(params))
             .await
             .map_err(|_| anyhow!("the MCP tool took longer than {}s", timeout.as_secs()))??;
-        let result = serde_json::to_value(&result)?;
-        Ok((
-            render_content(&result),
-            result["isError"].as_bool().unwrap_or(false),
-        ))
+        let url = self
+            .servers
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.name == server)
+            .and_then(|s| s.config.url.clone());
+        Ok((serde_json::to_value(&result)?, url))
     }
 
     /// Reads a resource's contents as text (binary parts are described).
@@ -578,7 +631,20 @@ impl McpHub {
         open: impl FnOnce(String) + Send,
     ) -> anyhow::Result<()> {
         let url = {
-            let servers = self.servers.lock().unwrap();
+            let mut servers = self.servers.lock().unwrap();
+            if !servers.iter().any(|s| s.name == name)
+                && let Some(&(_, _, url)) = studios().iter().find(|(id, _, _)| *id == name)
+            {
+                servers.push(Server {
+                    name: name.to_owned(),
+                    config: studio_config(url),
+                    status: Status::NeedsAuth,
+                    tools: Vec::new(),
+                    resources: Vec::new(),
+                    prompts: Vec::new(),
+                    client: None,
+                });
+            }
             let server = servers
                 .iter()
                 .find(|s| s.name == name)
@@ -792,7 +858,7 @@ impl CredentialStore for FileStore {
 }
 
 /// Tool results as text: text parts joined; other kinds described.
-fn render_content(result: &Value) -> String {
+pub(crate) fn render_content(result: &Value) -> String {
     let mut parts = Vec::new();
     for item in result["content"].as_array().into_iter().flatten() {
         match item["type"].as_str().unwrap_or_default() {

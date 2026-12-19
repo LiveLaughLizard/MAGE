@@ -3209,6 +3209,18 @@ impl MageView {
                 }
             })
             .collect();
+        for &(id, label, _) in crate::mcp::studios() {
+            if items.iter().any(|item| item.title == id) {
+                continue;
+            }
+            items.push(PickerItem {
+                id: format!("signin:{id}"),
+                title: format!("Connect {label}"),
+                description: Some("Create 3D assets using your account credits".into()),
+                footer: Some("Enter opens sign-in in your browser".into()),
+                ..Default::default()
+            });
+        }
         if items.is_empty() {
             items.push(PickerItem {
                 title: "No MCP servers configured".into(),

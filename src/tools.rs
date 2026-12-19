@@ -1685,6 +1685,25 @@ async fn read(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     if path.is_dir() {
         return list(&json!({"path": raw}), ctx).await;
     }
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
+        && path.is_file()
+    {
+        anyhow::ensure!(
+            !path.to_string_lossy().contains(['\n', '\r']),
+            "Invalid model path."
+        );
+        return Ok(ToolOutput::ok(
+            format!("{shown}: binary glTF model. Opened in the transcript viewer."),
+            ToolMeta {
+                kind: DisplayKind::Media,
+                title: format!("Model · {shown}"),
+                detail: Some(path.display().to_string()),
+                ..Default::default()
+            },
+        ));
+    }
     let bytes = tokio::fs::read(&path).await?;
     // Images, PDFs, notebooks and Office files.
     if crate::docs::handles(&path) {
@@ -2273,8 +2292,21 @@ async fn run_mcp(
     ctx: &ToolContext,
     title: &str,
 ) -> anyhow::Result<ToolOutput> {
-    let (text, is_error) = ctx.mcp.call(name, input.clone()).await?;
-    let text = truncate_middle(&text, MAX_OUTPUT);
+    let (result, server) = ctx.mcp.call_raw(name, input.clone()).await?;
+    let is_error = result["isError"].as_bool().unwrap_or(false);
+    let mut text = truncate_middle(&crate::mcp::render_content(&result), MAX_OUTPUT);
+    let mut media = None;
+    if !is_error {
+        let saved = crate::mcp_media::collect(server.as_deref(), &result).await;
+        if !saved.files.is_empty() {
+            let paths = saved.files.join("\n");
+            text.push_str(&format!("\nSaved in the transcript and on disk:\n{paths}"));
+            media = Some(paths);
+        }
+        if saved.failed {
+            text.push_str("\nA preview could not be saved. Keep the task ID and use the provider's download or export tool for GLB or images.");
+        }
+    }
     Ok(ToolOutput {
         is_error,
         content: if text.is_empty() {
@@ -2284,7 +2316,12 @@ async fn run_mcp(
         },
         meta: ToolMeta {
             title: title.to_owned(),
-            detail: is_error.then_some(text),
+            kind: if media.is_some() {
+                DisplayKind::Media
+            } else {
+                DisplayKind::Inline
+            },
+            detail: media.or_else(|| is_error.then_some(text)),
             ..Default::default()
         },
         sandbox_blocked: false,

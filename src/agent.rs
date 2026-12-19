@@ -495,6 +495,14 @@ pub(crate) async fn turn_loop(
     // `@server:uri` resources and a `/server:prompt` the user typed.
     if !ctx.mcp.is_empty() {
         added.extend(ctx.mcp.expand_prompt(&prompt).await);
+        if config.agent == tools::Agent::Build
+            && ctx.mcp.connected_studio()
+            && ["meshy", "tripo", "3d model", "3d asset"]
+                .iter()
+                .any(|term| prompt.to_lowercase().contains(term))
+        {
+            added.push("For Meshy or Tripo use the requested MCP server. Track the original task instead of resubmitting. For interactive 3D previews request an uncompressed GLB via download_model (Meshy) or tripo_export_model (Tripo). Respect credit and download limits. MAGE displays saved assets inline.".into());
+        }
     }
     // A custom or plugin `/command`.
     {

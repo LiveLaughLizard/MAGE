@@ -47,6 +47,7 @@ mod local_voice;
 mod logging;
 mod lsp;
 mod mcp;
+mod mcp_media;
 #[cfg(feature = "cloud")]
 mod media;
 mod memory;

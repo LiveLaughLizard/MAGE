@@ -9,6 +9,7 @@ mod input;
 mod kanban;
 mod markdown;
 mod memory;
+mod model_preview;
 mod picker;
 mod providers;
 pub mod render;

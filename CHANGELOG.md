@@ -5,6 +5,13 @@ release's description, so write it before tagging.
 
 ## Unreleased
 
+### Meshy and Tripo Studio
+
+- Connect either service through `/mcp` and ask the Build agent for an image or
+  3D asset. The desktop transcript displays images and interactive GLB previews.
+  Drag to rotate, scroll to zoom, or open the original file. See
+  [setup and examples](docs/extending.md#meshy-and-tripo-studio).
+
 ## v0.5.0
 
 ### Input usage and budgets
