@@ -74,7 +74,7 @@ pub enum AgentEvent {
     /// note the user sent mid-turn, which `aside` holds as they typed it).
     Injected {
         text: String,
-        aside: Option<String>,
+        aside: Option<FollowUp>,
         append: bool,
     },
     /// The model has been asked for a summary to make room (Compacted, or a notice
@@ -98,29 +98,97 @@ pub enum AgentEvent {
     },
 }
 
-/// Plain messages waiting for the next model request. Unlike urgent notes, these
+#[derive(Clone, Debug)]
+pub struct Attachment {
+    pub name: String,
+    pub media_type: String,
+    pub data: String,
+}
+
+/// Keep each caption and its images together through removal, promotion and interrupts.
+#[derive(Clone, Debug, Default)]
+pub struct FollowUp {
+    pub text: String,
+    pub images: Vec<Attachment>,
+}
+
+impl FollowUp {
+    pub fn label(&self) -> String {
+        let mut label = self.text.clone();
+        for image in &self.images {
+            label.push_str(&format!(" [{}]", image.name));
+        }
+        label
+    }
+
+    fn deliver(self, history: &mut Vec<Message>, events: &Events, append: bool, urgent: bool) {
+        let text = if urgent {
+            format!(
+                "<user_aside>\nThe user sent this while you were working. Take it into account and carry on:\n\n{}\n</user_aside>",
+                self.text
+            )
+        } else {
+            format!("<user_message>\n{}\n</user_message>", self.text)
+        };
+        // Some providers group all images after a message's text. Keep captions separate.
+        let append = append
+            || !self.images.is_empty()
+            || history
+                .last()
+                .is_some_and(|m| m.parts.iter().any(|p| matches!(p, Part::Image { .. })));
+        inject_with_mode(history, &text, append);
+        self.attach_to(history);
+        let _ = events.send(AgentEvent::Injected {
+            text,
+            aside: Some(self),
+            append,
+        });
+    }
+
+    pub fn attach_to(&self, history: &mut [Message]) {
+        if let Some(message) = history.last_mut() {
+            message
+                .parts
+                .extend(self.images.iter().map(|image| Part::Image {
+                    media_type: image.media_type.clone(),
+                    data: image.data.clone(),
+                }));
+        }
+    }
+}
+
+impl From<&str> for FollowUp {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
+}
+
+/// Messages waiting for the next model request. Unlike urgent notes, these
 /// never cancel a stream. A fresh queue belongs to each running turn.
 #[derive(Clone, Default)]
-pub struct StepQueue(Arc<std::sync::Mutex<Vec<Arc<str>>>>);
+pub struct StepQueue(Arc<std::sync::Mutex<Vec<Arc<FollowUp>>>>);
 
 impl StepQueue {
-    pub fn push(&self, text: String) {
+    pub fn push(&self, text: FollowUp) {
         self.0.lock().unwrap().push(text.into());
     }
 
-    pub fn pending(&self) -> Vec<Arc<str>> {
+    pub fn pending(&self) -> Vec<Arc<FollowUp>> {
         self.0.lock().unwrap().clone()
     }
 
-    pub fn remove(&self, item: &Arc<str>) {
+    pub fn remove(&self, item: &Arc<FollowUp>) {
         // A click may arrive after the worker drained the displayed rows. Never
         // delete a new message at the same index, even if the text is identical.
         self.0.lock().unwrap().retain(|s| !Arc::ptr_eq(s, item));
     }
 
-    pub fn take(&self) -> Vec<String> {
+    pub fn take(&self) -> Vec<FollowUp> {
         let messages = std::mem::take(&mut *self.0.lock().unwrap());
-        messages.into_iter().map(|s| s.to_string()).collect()
+        messages.into_iter().map(Arc::unwrap_or_clone).collect()
     }
 
     fn deliver(&self, history: &mut Vec<Message>, events: &Events, append: bool) -> bool {
@@ -129,13 +197,7 @@ impl StepQueue {
             return false;
         }
         for message in messages {
-            let text = format!("<user_message>\n{message}\n</user_message>");
-            inject_with_mode(history, &text, append);
-            let _ = events.send(AgentEvent::Injected {
-                text,
-                aside: Some(message),
-                append,
-            });
+            message.deliver(history, events, append, false);
         }
         true
     }
@@ -165,7 +227,7 @@ pub struct TurnConfig {
     pub session_rules: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// Notes the user sends while the turn runs (`/btw`); each reaches the model before
     /// its next request. What's left when the turn ends is the caller's to send.
-    pub asides: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    pub asides: std::sync::Arc<std::sync::Mutex<Vec<FollowUp>>>,
     pub next_step: StepQueue,
     /// The permission mode now. It starts as `policy.mode`; the window changes it when
     /// the user switches mode while the turn runs, so the switch applies at once.
@@ -724,15 +786,7 @@ pub(crate) async fn turn_loop(
         // Notes the user sent while the model worked, before its next request.
         let asides = std::mem::take(&mut *config.asides.lock().unwrap());
         for aside in asides {
-            let text = format!(
-                "<user_aside>\nThe user sent this while you were working. Take it into account and carry on:\n\n{aside}\n</user_aside>"
-            );
-            inject_with_mode(history, &text, append);
-            let _ = events.send(AgentEvent::Injected {
-                text,
-                aside: Some(aside),
-                append,
-            });
+            aside.deliver(history, events, append, true);
         }
         // Trim old tool output first: it keeps the conversation itself, and one trim
         // costs one prompt-cache rewrite, so it runs in batches well before compacting.
@@ -1803,7 +1857,7 @@ fn last_thought(message: &Message) -> Option<String> {
 }
 
 /// Resolves once the user has sent a note for the running turn.
-async fn aside_waiting(asides: &std::sync::Mutex<Vec<String>>) {
+async fn aside_waiting(asides: &std::sync::Mutex<Vec<FollowUp>>) {
     loop {
         if !asides.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             return;
@@ -2893,12 +2947,51 @@ mod tests {
             else {
                 panic!("missing user message");
             };
-            assert_eq!(text, expected);
+            assert_eq!(text.text, expected);
         }
         assert!(rx.try_recv().is_err());
         queue.push("first".into());
         queue.remove(&rows[0]);
-        assert_eq!(worker.take(), ["first"]);
+        assert_eq!(worker.take()[0].text, "first");
+    }
+
+    #[test]
+    fn follow_up_images_stay_with_their_caption_in_the_request_and_session() {
+        for urgent in [false, true] {
+            let mut history = calls(1, 10);
+            let mut session = crate::session::Session::new(&std::env::temp_dir());
+            session.messages = history.clone();
+            let queue = StepQueue::default();
+            let (events, mut rx) = mpsc::unbounded_channel();
+            queue.push(FollowUp {
+                text: "match this".into(),
+                images: vec![Attachment {
+                    name: "sample.png".into(),
+                    media_type: "image/png".into(),
+                    data: "abc".into(),
+                }],
+            });
+            queue.push("next instruction".into());
+            if urgent {
+                for message in queue.take() {
+                    message.deliver(&mut history, &events, false, true);
+                }
+            } else {
+                assert!(queue.deliver(&mut history, &events, false));
+            }
+            while let Ok(event) = rx.try_recv() {
+                session.apply(&event, Agent::Build, "m");
+            }
+            assert_eq!(json!(history), json!(session.messages));
+            assert_eq!(history.len(), 5);
+            assert!(history[3].text().contains("match this"));
+            assert!(matches!(&history[3].parts[1], Part::Image { data, .. } if data == "abc"));
+            assert_eq!(history[4].parts.len(), 1);
+            assert!(history[4].text().contains("next instruction"));
+            assert!(
+                matches!(&session.entries[0], crate::session::Entry::Aside { text } if text == "match this [sample.png]")
+            );
+        }
     }
 
     #[test]
@@ -2964,7 +3057,7 @@ mod tests {
         let sender = asides.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            sender.lock().unwrap().push("use port 8080".to_owned());
+            sender.lock().unwrap().push("use port 8080".into());
         });
         tokio::time::timeout(std::time::Duration::from_secs(2), aside_waiting(&asides))
             .await

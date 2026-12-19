@@ -289,9 +289,9 @@ async fn run_once(
             () = aside_waiting(&config.asides) => {
                 let asides = std::mem::take(&mut *config.asides.lock().unwrap());
                 for aside in asides {
-                    write_line(&mut stdin, &user_message(vec![json!({"type": "text", "text": aside})])).await?;
-                    crate::agent::inject(history, &aside);
-                    let _ = events.send(AgentEvent::Injected { text: aside.clone(), aside: Some(aside), append: false });
+                    write_line(&mut stdin, &user_message(vec![json!({"type": "text", "text": aside.text})])).await?;
+                    crate::agent::inject(history, &aside.text);
+                    let _ = events.send(AgentEvent::Injected { text: aside.text.clone(), aside: Some(aside), append: false });
                 }
                 continue;
             }
@@ -523,7 +523,7 @@ pub(crate) fn result_meta(name: &str, input: &Value, content: &str) -> ToolMeta 
     }
 }
 
-async fn aside_waiting(asides: &std::sync::Mutex<Vec<String>>) {
+async fn aside_waiting(asides: &std::sync::Mutex<Vec<crate::agent::FollowUp>>) {
     loop {
         if !asides.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             return;

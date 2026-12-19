@@ -5,7 +5,7 @@ use super::markdown::{self, Block};
 use super::picker::{Picker, PickerEvent, PickerItem, PickerKind};
 use super::providers::{ProvidersDialog, ProvidersEvent};
 use super::*;
-use crate::agent::{self, AgentEvent};
+use crate::agent::{self, AgentEvent, FollowUp};
 use crate::providers::{Effort, Registry, Role};
 use crate::session::{Entry, ModelChoice, Session};
 use crate::tools::{Agent, Todo};
@@ -33,7 +33,7 @@ pub(super) struct Running {
     /// When the turn began compacting the conversation, while it does.
     pub compacting: Option<Instant>,
     /// Notes for the running turn (`/btw`, ctrl-enter), read before its next request.
-    pub asides: Arc<Mutex<Vec<String>>>,
+    pub asides: Arc<Mutex<Vec<FollowUp>>>,
     pub next_step: agent::StepQueue,
     /// Only ordinary prompts with the same model and agent can join this turn.
     step_settings: Option<(ModelChoice, Agent)>,
@@ -42,7 +42,7 @@ pub(super) struct Running {
 }
 
 impl Running {
-    fn unread(&self) -> Vec<String> {
+    fn unread(&self) -> Vec<FollowUp> {
         let mut left = std::mem::take(&mut *self.asides.lock().unwrap());
         left.extend(self.next_step.take());
         left
@@ -338,7 +338,7 @@ pub struct MageView {
     /// "Allow for this session" rules of the active tab.
     pub(super) session_rules: Arc<Mutex<Vec<String>>>,
     /// Messages that need their own turn, or that the previous turn didn't read.
-    pub(super) queued: Vec<String>,
+    pub(super) queued: Vec<FollowUp>,
     /// Text selected in the transcript.
     pub(super) text_selection: super::select::TextSelection,
     /// Tool calls waiting for approval, by tab.
@@ -405,7 +405,7 @@ pub struct MageView {
     /// The Settings page, while it's open.
     pub(super) settings_page: Option<super::settings_page::Page>,
     /// Images to send with the next message.
-    pub(super) attachments: Vec<super::attach::Attachment>,
+    pub(super) attachments: Vec<agent::Attachment>,
     recent_models: Vec<String>,
     pub(super) discovering: bool,
     /// The window title last set; updated when the session or directory changes.
@@ -823,7 +823,8 @@ impl MageView {
                 } else if let Some(running) = &self.running {
                     let queued = running.next_step.take();
                     if !queued.is_empty() {
-                        self.send_aside(queued.join("\n\n"), cx);
+                        running.asides.lock().unwrap().extend(queued);
+                        cx.notify();
                     }
                 }
             }
@@ -1071,12 +1072,18 @@ impl MageView {
         }
         if let Some(running) = &self.running {
             // Don't overtake an earlier follow-up or skip the normal turn setup
-            // for attachments, shell context, skills, agent mentions or hooks.
+            // for shell context, skills, agent mentions or hooks.
+            let message = FollowUp {
+                text,
+                images: std::mem::take(&mut self.attachments),
+            };
             if self.queued.is_empty()
-                && self.attachments.is_empty()
                 && self.shell_context.is_empty()
-                && !text.starts_with('/')
-                && !text.split_whitespace().any(|word| word.starts_with('@'))
+                && !message.text.starts_with('/')
+                && !message
+                    .text
+                    .split_whitespace()
+                    .any(|word| word.starts_with('@'))
                 && running
                     .step_settings
                     .as_ref()
@@ -1085,9 +1092,9 @@ impl MageView {
                             && *choice == ModelChoice::current(&self.selection)
                     })
             {
-                running.next_step.push(text);
+                running.next_step.push(message);
             } else {
-                self.queued.push(text);
+                self.queued.push(message);
             }
             cx.notify();
             return;
@@ -2304,7 +2311,9 @@ impl MageView {
     pub(super) fn send_queued(&mut self, cx: &mut Context<Self>) {
         if self.running.is_none() && !self.queued.is_empty() {
             let next = self.queued.remove(0);
-            self.start_turn(next, cx);
+            let draft = std::mem::replace(&mut self.attachments, next.images);
+            self.start_turn(next.text, cx);
+            self.attachments.extend(draft);
         }
     }
 
@@ -2319,11 +2328,27 @@ impl MageView {
             );
             return;
         }
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|r| r.step_settings.is_none())
+            && !self.attachments.is_empty()
+        {
+            self.queued.push(FollowUp {
+                text,
+                images: std::mem::take(&mut self.attachments),
+            });
+            cx.notify();
+            return;
+        }
         match &self.running {
             Some(running) => {
                 let mut urgent = running.asides.lock().unwrap();
                 urgent.extend(running.next_step.take());
-                urgent.push(text);
+                urgent.push(FollowUp {
+                    text,
+                    images: std::mem::take(&mut self.attachments),
+                });
                 drop(urgent);
                 self.show_toast("Sent: the model sees it before its next step", false, cx);
             }
@@ -3290,7 +3315,7 @@ pub(super) struct TabState {
     /// What was typed in the prompt but not sent.
     pub draft: String,
     /// Messages waiting for the running turn to end.
-    pub queued: Vec<String>,
+    pub queued: Vec<FollowUp>,
 }
 
 impl MageView {

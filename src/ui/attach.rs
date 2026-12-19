@@ -10,12 +10,7 @@ use super::view::MageView;
 /// Providers reject images over about 5 MB once encoded.
 const MAX_BYTES: usize = 3_750_000;
 
-#[derive(Clone)]
-pub struct Attachment {
-    pub name: String,
-    pub media_type: String,
-    pub data: String,
-}
+use crate::agent::Attachment;
 
 fn media_type(format: ImageFormat) -> Option<&'static str> {
     Some(match format {

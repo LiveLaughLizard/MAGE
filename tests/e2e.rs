@@ -349,6 +349,18 @@ fn runs_tools_and_answers() {
 #[test]
 #[ignore = "Requires Xvfb, xdotool and a Vulkan driver for the GPUI window."]
 fn enter_delivers_messages_with_the_next_tool_result() {
+    check_step_delivery(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "Requires Xvfb, xdotool, xclip and a Vulkan driver for the GPUI window."]
+fn enter_delivers_a_pasted_image_with_the_next_tool_result() {
+    check_step_delivery(true);
+}
+
+#[cfg(target_os = "linux")]
+fn check_step_delivery(paste_image: bool) {
     struct Process(std::process::Child);
     impl Drop for Process {
         fn drop(&mut self) {
@@ -430,6 +442,24 @@ fn enter_delivers_messages_with_the_next_tool_result() {
         }
     };
     wait(&|| env.project.join("ready").exists());
+    let _clipboard = paste_image.then(|| {
+        let file = env.project.join("red.png");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([255u8, 0, 0]))
+            .save(&file)
+            .unwrap();
+        let process = Process(
+            Command::new("xclip")
+                .args(["-selection", "clipboard", "-t", "image/png", "-quiet", "-i"])
+                .arg(file)
+                .env("DISPLAY", &display)
+                .spawn()
+                .unwrap(),
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        input(&["key", "ctrl+v"]);
+        std::thread::sleep(Duration::from_millis(300));
+        process
+    });
     send("first correction");
     send("second correction");
     std::thread::sleep(Duration::from_millis(300));
@@ -438,13 +468,31 @@ fn enter_delivers_messages_with_the_next_tool_result() {
     let requests = env.requests();
     let next: Value = serde_json::from_str(&requests[1]).unwrap();
     let messages = next["messages"].as_array().unwrap();
-    let result = &messages[messages.len() - 2];
+    let result = &messages[messages.len() - 2 - usize::from(paste_image)];
     assert_eq!(result["role"], "tool");
     assert_eq!(result["content"], "boundary");
     let user = messages.last().unwrap();
     assert_eq!(user["role"], "user");
     let text = user["content"].as_str().unwrap();
-    assert!(text.find("first correction").unwrap() < text.find("second correction").unwrap());
+    if paste_image {
+        let caption = &messages[messages.len() - 2]["content"];
+        assert!(
+            caption[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("first correction")
+        );
+        assert!(
+            caption[1]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+        assert!(text.contains("second correction"));
+        assert_eq!(requests[2].matches("data:image/png;base64,").count(), 1);
+    } else {
+        assert!(text.find("first correction").unwrap() < text.find("second correction").unwrap());
+    }
     assert_eq!(requests[2].matches("first correction").count(), 1);
 }
 

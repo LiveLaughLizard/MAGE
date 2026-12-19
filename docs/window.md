@@ -49,14 +49,14 @@ message still opens the rewind menu; a drag doesn't.
 
 **While a turn runs**, you can keep typing:
 
-- `enter` queues plain text for the **next model request**. MAGE lets the current
+- `enter` queues text and attached images for the **next model request**. MAGE lets the current
   reply and its tool calls finish, then sends your messages in order with the results,
   even if you switch tabs. Click × to remove a message before it goes out.
 - `ctrl-enter` (or `/btw <note>`) is for urgent corrections. It can restart a streaming
   reply but won't stop a running tool. With an empty prompt, `ctrl-enter` promotes
   messages waiting for the next step. Delivered notes appear as **You · mid-turn**.
 - **Queued for the next turn** means the message needs fresh setup, for example
-  attachments, mentions, a different model or a prompt submission hook. Providers
+  mentions, shell output, a different model or a prompt submission hook. Providers
   that run their own agent loop also use this queue. If you interrupt a turn, unread
   messages wait; press `enter` on an empty prompt to send the next one.
 

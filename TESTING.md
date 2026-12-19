@@ -248,6 +248,10 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## The window (needs a person clicking)
 
+- **Mid-turn images on a live vision model.** Paste a screenshot with a correction
+  during a slow tool call. Verify the next reply uses a detail visible only in
+  that screenshot. Repeat with Ctrl+Enter and with an interrupt followed by Enter.
+
 - [ ] **Prompt shortcuts and scrolling on other platforms.** On Windows, Wayland and
   macOS, select all and extend by words (Cmd-A and Option-Shift-arrows on macOS).
   With a long chat open, scroll to both ends of a dialog and check the chat stays
@@ -466,6 +470,11 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   in GitHub Actions.
 
 ## Checked
+
+- 2026-12-19 **Mid-turn images on Linux.** In two isolated GPUI windows under
+  Xvfb with the mock provider, verified that Enter delivered plain messages
+  and a clipboard PNG with its caption and a second correction on the first
+  request after a blocked tool finished. The image appeared once in history.
 
 - 2026-12-19 **Tripo hammer preview on Linux.** Loaded a real textured meshopt
   export in the renderer and in a MAGE window under Xvfb. Verified the hammer

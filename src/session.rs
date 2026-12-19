@@ -429,8 +429,9 @@ impl Session {
                 let index = self.messages.len() - 1;
                 self.saved_messages = self.saved_messages.min(index);
                 if let Some(aside) = aside {
+                    aside.attach_to(&mut self.messages);
                     self.entries.push(Entry::Aside {
-                        text: aside.clone(),
+                        text: aside.label(),
                     });
                 }
             }

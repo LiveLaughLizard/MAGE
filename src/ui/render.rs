@@ -366,10 +366,7 @@ impl MageView {
                 .gap(px(2.))
                 .pb(px(6.))
                 .text_size(theme::SMALL_SIZE);
-            let rows = pending
-                .iter()
-                .map(|s| s.as_ref())
-                .chain(self.queued.iter().map(String::as_str));
+            let rows = pending.iter().map(|s| s.as_ref()).chain(self.queued.iter());
             for (i, text) in rows.enumerate() {
                 if i == 0 || i == pending.len() {
                     let label = if i < pending.len() {
@@ -399,7 +396,7 @@ impl MageView {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(theme::text_soft())
-                                .child(text.replace('\n', " ")),
+                                .child(text.label().replace('\n', " ")),
                         )
                         .child(
                             div()
