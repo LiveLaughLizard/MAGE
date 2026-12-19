@@ -78,6 +78,13 @@ In Build mode, ask MAGE to use the service by name. Try these prompts.
 MAGE calls the official [Meshy](https://docs.meshy.ai/en/api/remote-mcp) and
 [Tripo Studio](https://www.tripo3d.ai/product-doc/studio/mcp/mcp-guide) MCP tools.
 Your MAGE model directs the task. No separate vendor chat session is required.
+To use an existing reference, paste or drop it into the prompt and ask “Use
+Tripo to make a 3D model from this image.” You can also send it during a tool
+call. MAGE passes the image directly to Tripo through the upload tool after
+the usual permission checks. The first image is `attachment:1`, the second
+is `attachment:2`, and so on. To reuse a reference still in the conversation,
+ask “Use Tripo on my last attached image.” Tool thumbnails are excluded.
+
 When you request a concept image first, choose an [image service](tools.md#generating-images)
 in the prompt, set `image_model`, or pick one when MAGE asks. Tripo Studio sign-in
 covers modeling. Each image service uses its own credentials or local endpoint.

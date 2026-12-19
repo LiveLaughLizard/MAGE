@@ -460,7 +460,11 @@ fn check_step_delivery(paste_image: bool) {
         std::thread::sleep(Duration::from_millis(300));
         process
     });
-    send("first correction");
+    if paste_image {
+        send("first correction use tripo for this model");
+    } else {
+        send("first correction");
+    }
     send("second correction");
     std::thread::sleep(Duration::from_millis(300));
     std::fs::write(env.project.join("release"), "").unwrap();
@@ -489,6 +493,9 @@ fn check_step_delivery(paste_image: bool) {
                 .starts_with("data:image/png;base64,")
         );
         assert!(text.contains("second correction"));
+        if cfg!(feature = "cloud") {
+            assert!(text.contains("attachment:1") && text.contains("tripo_image_to_model"));
+        }
         assert_eq!(requests[2].matches("data:image/png;base64,").count(), 1);
     } else {
         assert!(text.find("first correction").unwrap() < text.find("second correction").unwrap());

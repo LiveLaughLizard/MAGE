@@ -513,7 +513,7 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
                 continue;
             }
             if ctx.mcp.tripo_upload(&tool.exposed) {
-                all.push(spec(&tool.exposed,"Upload a concept image to Tripo Studio. Pass image_path from generate_image in this session. Returns object_key for image_key after upload.",json!({"type":"object","properties":{"image_path":{"type":"string"}},"required":["image_path"]})));
+                all.push(spec(&tool.exposed,"Upload an image to Tripo Studio. Use image_path attachment:1 for the first user reference or a path returned by generate_image in this session. Returns object_key for image_key after upload.",json!({"type":"object","properties":{"image_path":{"type":"string"}},"required":["image_path"]})));
                 continue;
             }
             let description = if tool.description.is_empty() {
@@ -887,6 +887,16 @@ pub fn title(name: &str, input: &Value) -> String {
 }
 
 pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> ToolOutput {
+    run_with_images(name, input, ctx, agent, &[]).await
+}
+
+pub async fn run_with_images(
+    name: &str,
+    input: &Value,
+    ctx: &ToolContext,
+    agent: Agent,
+    images: &[String],
+) -> ToolOutput {
     let title = title(name, input);
     if let Some(raw) = input.get("__invalid_json") {
         return ToolOutput::error(
@@ -1313,7 +1323,7 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
             // MCP servers can change files too.
             let tracker = ctx.checkpoint.clone();
             let _ = tokio::task::spawn_blocking(move || tracker.before_change()).await;
-            run_mcp(mcp, input, ctx, &title).await
+            run_mcp(mcp, input, ctx, &title, images).await
         }
         other => Err(anyhow::anyhow!("unknown tool '{other}'")),
     };
@@ -2308,10 +2318,11 @@ async fn run_mcp(
     input: &Value,
     ctx: &ToolContext,
     title: &str,
+    images: &[String],
 ) -> anyhow::Result<ToolOutput> {
     if ctx.mcp.tripo_upload(name) {
         return Ok(ToolOutput::ok(
-            crate::mcp_media::upload_concept(ctx, name, input).await?,
+            crate::mcp_media::upload_concept(ctx, name, input, images).await?,
             ToolMeta {
                 title: title.to_owned(),
                 ..Default::default()

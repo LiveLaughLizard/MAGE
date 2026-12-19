@@ -507,6 +507,93 @@ fn tripo_concept(prompt: &str) -> bool {
                     .any(|s| prompt.contains(s))))
 }
 
+/// Only user attachments can be references. A tool can also return images,
+/// including thumbnails from earlier tasks.
+fn tripo_references(history: &[Message]) -> Vec<String> {
+    let mut captions = Vec::new();
+    let mut images = Vec::new();
+    for message in history.iter().rev() {
+        if message.role != Role::User
+            || message
+                .parts
+                .iter()
+                .any(|p| matches!(p, Part::ToolResult { .. }))
+        {
+            break;
+        }
+        if let Some(Part::Text { text }) = message.parts.first() {
+            captions.push(text.to_lowercase());
+        }
+        for part in message.parts.iter().rev() {
+            if let Part::Image { data, .. } = part {
+                images.push(data);
+            }
+        }
+    }
+    let caption = captions.join(" ");
+    if images.is_empty() {
+        // Reuse a prior reference only on an explicit request. Never take an
+        // image from a tool result or a previous session.
+        if caption.contains("tripo") && caption.contains("last attached image") {
+            return history
+                .iter()
+                .rev()
+                .filter(|m| {
+                    m.role == Role::User
+                        && !m.parts.iter().any(|p| matches!(p, Part::ToolResult { .. }))
+                })
+                .flat_map(|m| m.parts.iter().rev())
+                .find_map(|p| match p {
+                    Part::Image { data, .. } => Some(vec![data.clone()]),
+                    _ => None,
+                })
+                .unwrap_or_default();
+        }
+        return Vec::new();
+    }
+    // A correction like "this is the model I meant" can follow a Tripo export.
+    let correction = !caption.contains("meshy")
+        && ["model", "3d", "instead", "wrong", "reference"]
+            .iter()
+            .any(|word| caption.contains(word))
+        && history
+            .iter()
+            .rev()
+            .flat_map(|m| m.parts.iter().rev())
+            .find_map(|p| match p {
+                Part::ToolUse { name, .. }
+                    if name.contains("__tripo_") || name.contains("__meshy_") =>
+                {
+                    Some(name.contains("__tripo_"))
+                }
+                _ => None,
+            })
+            .unwrap_or(false);
+    if caption.contains("tripo") || correction {
+        images.into_iter().rev().cloned().collect()
+    } else {
+        Vec::new()
+    }
+}
+
+fn load_tripo_tools(ctx: &ToolContext) {
+    tools::load_mcp(
+        &ctx.session_id,
+        ctx.mcp
+            .tools()
+            .into_iter()
+            .filter(|t| {
+                matches!(
+                    t.name.as_str(),
+                    "tripo_create_image_upload_grant" | "tripo_image_to_model"
+                )
+            })
+            .map(|t| t.exposed),
+    );
+}
+
+const TRIPO_REFERENCE: &str = "For the requested Tripo model use the user's attached image directly. Call tripo_create_image_upload_grant with image_path \"attachment:1\" (images numbered from 1 in order). MAGE handles the upload. Pass the returned object_key as image_key to tripo_image_to_model. Never search disk, generate a substitute or use text-to-model. If the tool is unavailable or fails, stop and explain. Track the returned task ID without resubmitting.";
+
 fn tripo_fallback(name: &str) -> bool {
     name == "browser" || (name.starts_with("mcp__") && name.ends_with("__tripo_text_to_model"))
 }
@@ -599,9 +686,18 @@ pub(crate) async fn turn_loop(
         .skip(1)
         .find(|m| m.parts.iter().any(|p| matches!(p, Part::Text { .. })) && m.role == Role::User)
         .is_some_and(|m| m.text().contains(TRIPO_IMAGE));
-    let image_first = cfg!(feature = "cloud")
-        && config.agent == tools::Agent::Build
-        && (tripo_concept(&prompt) || resume_image);
+    let can_upload = cfg!(feature = "cloud") && config.agent == tools::Agent::Build;
+    let mut references = if can_upload {
+        tripo_references(history)
+    } else {
+        Vec::new()
+    };
+    if !references.is_empty() {
+        added.push(TRIPO_REFERENCE.into());
+        load_tripo_tools(ctx);
+    }
+    let image_first =
+        references.is_empty() && can_upload && (tripo_concept(&prompt) || resume_image);
     #[cfg(feature = "cloud")]
     let mut picked_image: Option<String> = None;
     #[cfg(not(feature = "cloud"))]
@@ -631,19 +727,7 @@ pub(crate) async fn turn_loop(
             .or(ctx.config.image_model.as_deref())
             .unwrap_or("none");
         added.push(format!("{TRIPO_IMAGE} Image model selection: {default}."));
-        tools::load_mcp(
-            &ctx.session_id,
-            ctx.mcp
-                .tools()
-                .into_iter()
-                .filter(|t| {
-                    matches!(
-                        t.name.as_str(),
-                        "tripo_create_image_upload_grant" | "tripo_image_to_model"
-                    )
-                })
-                .map(|t| t.exposed),
-        );
+        load_tripo_tools(ctx);
     }
     // `@server:uri` resources and a `/server:prompt` the user typed.
     if !ctx.mcp.is_empty() {
@@ -735,6 +819,7 @@ pub(crate) async fn turn_loop(
         context = estimate_tokens(history);
     }
 
+    let mut new_input = false;
     loop {
         let (active_endpoint, active_model) = fallback
             .map(|i| (&config.fallbacks[i].endpoint, &config.fallbacks[i].model))
@@ -785,6 +870,7 @@ pub(crate) async fn turn_loop(
         }
         // Notes the user sent while the model worked, before its next request.
         let asides = std::mem::take(&mut *config.asides.lock().unwrap());
+        new_input |= !asides.is_empty();
         for aside in asides {
             aside.deliver(history, events, append, true);
         }
@@ -810,10 +896,10 @@ pub(crate) async fn turn_loop(
                 _ => trim_retry_at = context + window / 20,
             }
         }
-        if image_first {
+        if image_first || !references.is_empty() {
             specs.retain(|s| !tripo_fallback(&s.name));
         }
-        let catalog = tools::compact::catalog(&specs, &loaded);
+        let mut catalog = tools::compact::catalog(&specs, &loaded);
         // Make room before the conversation outgrows the context window.
         let compact_for_cache = uncached.should_compact() && fallback.is_none() && !final_reply;
         if (compact_for_cache
@@ -893,7 +979,23 @@ pub(crate) async fn turn_loop(
         // Take queued input as late as possible, after tool results, compaction
         // and the step limit. A forced final reply cannot act on new requests.
         if !final_reply {
-            config.next_step.deliver(history, events, append);
+            new_input |= config.next_step.deliver(history, events, append);
+        }
+        if std::mem::take(&mut new_input) && can_upload {
+            let incoming = tripo_references(history);
+            if !incoming.is_empty() && incoming != references {
+                references = incoming;
+                load_tripo_tools(ctx);
+                specs = turn_specs(config, ctx);
+                specs.retain(|s| !tripo_fallback(&s.name));
+                catalog = tools::compact::catalog(&specs, &loaded);
+                inject_with_mode(history, TRIPO_REFERENCE, append);
+                let _ = events.send(AgentEvent::Injected {
+                    text: TRIPO_REFERENCE.into(),
+                    aside: None,
+                    append,
+                });
+            }
         }
         // A fallback can change the backend; never replay another target's turn state.
         if routing_target != fallback {
@@ -1100,6 +1202,7 @@ pub(crate) async fn turn_loop(
             if config.max_steps.is_none_or(|max| steps < max)
                 && config.next_step.deliver(history, events, append)
             {
+                new_input = true;
                 continue;
             }
             // A subagent with a message still to read isn't done yet.
@@ -1253,6 +1356,9 @@ pub(crate) async fn turn_loop(
                     .is_none_or(|s| s.trim().is_empty());
             let block = if let Some(reason) = pre.block {
                 Some(format!("Blocked by a hook: {reason}"))
+            } else if !references.is_empty() && (name == "generate_image" || tripo_fallback(&name))
+            {
+                Some(TRIPO_REFERENCE.to_owned())
             } else if missing_choice {
                 Some(
                     "Ask which image provider to use and pass image_model. No image was generated."
@@ -1510,7 +1616,10 @@ pub(crate) async fn turn_loop(
                         ),
                         tools::title(&p.name, &p.input),
                     ),
-                    _ => tools::run(&p.name, &p.input, ctx, config.agent).await,
+                    _ => {
+                        tools::run_with_images(&p.name, &p.input, ctx, config.agent, &references)
+                            .await
+                    }
                 };
                 done.push((i, output));
             }
@@ -2912,6 +3021,37 @@ pub(crate) fn inject_with_mode(history: &mut Vec<Message>, text: &str, append: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tripo_corrections_use_only_user_images_in_attachment_order() {
+        let mut history = calls(1, 5);
+        let image = |data: &str| Part::Image {
+            media_type: "image/png".into(),
+            data: data.into(),
+        };
+        history[2].parts.push(image("tool thumbnail"));
+        let mut message = Message::user_text("This is the model I meant");
+        message.parts.extend([image("first"), image("second")]);
+        history.push(message);
+        assert!(tripo_references(&history).is_empty());
+        if let Part::ToolUse { name, .. } = &mut history[1].parts[1] {
+            *name = "mcp__studio__tripo_get_model_export".into();
+        }
+        assert_eq!(tripo_references(&history), ["first", "second"]);
+        history.extend(calls(1, 5));
+        history
+            .last_mut()
+            .unwrap()
+            .parts
+            .push(image("another thumbnail"));
+        history.push(Message::user_text("Use Tripo on my last attached image"));
+        assert_eq!(tripo_references(&history), ["second"]);
+        history.pop();
+        assert!(tripo_references(&history).is_empty());
+        let mut prompt = Message::user_text("Use Tripo on this");
+        prompt.parts.push(image("new"));
+        assert_eq!(tripo_references(&[prompt]), ["new"]);
+    }
 
     #[test]
     fn tripo_concept_requests_keep_the_image_step() {

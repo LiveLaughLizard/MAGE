@@ -24,6 +24,11 @@ a loopback learning review. Keep the scripted tasks fixed when comparing version
 
 ## Providers (needs an account or key)
 
+- **Tripo Studio reference upload.** With credit approval, paste a PNG during
+  a Tripo task. Check that the grant uses `attachment:1`, the signed upload
+  succeeds, and image-to-model uses its object key once. Verify the exported
+  GLB matches the pasted image. Repeat with “Use Tripo on my last attached image.”
+
 - [ ] **Tripo concept to model with credits.** With an image provider configured,
   request a concept and textured model. Check the image, upload, image key,
   original model task and GLB. Repeat with xAI, OpenAI, a local image server
@@ -470,6 +475,12 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   in GitHub Actions.
 
 ## Checked
+
+- 2026-12-19 **Tripo reference selection on Linux.** Pasted a PNG during
+  a blocked tool in a GPUI window under Xvfb. The next mock request included
+  the image once and instructions to upload `attachment:1`. Started a new
+  CLI process with a saved test conversation and verified “Use Tripo on my
+  last attached image” selected the image for the mock request.
 
 - 2026-12-19 **Mid-turn images on Linux.** In two isolated GPUI windows under
   Xvfb with the mock provider, verified that Enter delivered plain messages

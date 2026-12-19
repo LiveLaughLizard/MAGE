@@ -228,35 +228,56 @@ pub async fn collect(server: Option<&str>, result: &Value) -> Saved {
     saved
 }
 
-/// Only send files made by generate_image in this session. Keep the grant
-/// (including signed URL and required headers) out of messages and hooks.
-pub async fn upload_concept(
-    ctx: &crate::tools::ToolContext,
-    name: &str,
-    input: &Value,
-) -> anyhow::Result<String> {
+/// Attachment handles resolve only to user images selected for this turn.
+/// Never put the encoded image into tool arguments, logs or approval prompts.
+async fn upload_bytes(session: &str, source: &str, images: &[String]) -> Result<Vec<u8>> {
     use anyhow::Context;
-    let path = std::path::Path::new(
-        input["image_path"]
-            .as_str()
-            .context("Pass image_path from generate_image.")?,
+    if let Some(index) = source.strip_prefix("attachment:") {
+        let data = index
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| images.get(i))
+            .context("No such reference image. Ask the user to attach it again.")?;
+        return Ok(STANDARD.decode(data)?);
+    }
+    ensure!(
+        images.is_empty(),
+        "Use attachment:1 for the supplied reference. Do not substitute a generated image."
     );
-    let dir = crate::config::data_dir()
-        .join("generated")
-        .join(&ctx.session_id);
+    let path = std::path::Path::new(source);
+    let dir = crate::config::data_dir().join("generated").join(session);
     ensure!(
         path.parent() == Some(dir.as_path())
             && path
                 .file_name()
                 .is_some_and(|s| s.to_string_lossy().starts_with("image-")),
-        "Choose an image generated in this session."
+        "Use attachment:1 for the supplied image or a path from generate_image in this session. Do not search the filesystem."
     );
     let meta = tokio::fs::symlink_metadata(path).await?;
     ensure!(
         meta.is_file() && (1..=20 * 1024 * 1024).contains(&meta.len()),
         "Expected a regular image up to 20 MiB."
     );
-    let bytes = tokio::fs::read(path).await?;
+    Ok(tokio::fs::read(path).await?)
+}
+
+/// Keep the signed grant and required headers out of messages and hooks.
+pub async fn upload_concept(
+    ctx: &crate::tools::ToolContext,
+    name: &str,
+    input: &Value,
+    images: &[String],
+) -> anyhow::Result<String> {
+    use anyhow::Context;
+    let source = input["image_path"]
+        .as_str()
+        .context("Pass attachment:1 or an image_path from generate_image.")?;
+    let bytes = upload_bytes(&ctx.session_id, source, images).await?;
+    ensure!(
+        (1..=20 * 1024 * 1024).contains(&bytes.len()),
+        "Expected an image up to 20 MiB."
+    );
     let mime = match image::guess_format(&bytes)? {
         image::ImageFormat::Png => "image/png",
         image::ImageFormat::Jpeg => "image/jpeg",
@@ -336,6 +357,24 @@ fn upload_url(raw: &str) -> Option<Url> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn tripo_handles_select_only_supplied_images() {
+        let images = [STANDARD.encode(b"first"), STANDARD.encode(b"second")];
+        assert_eq!(
+            upload_bytes("test", "attachment:2", &images).await.unwrap(),
+            b"second"
+        );
+        for source in [
+            "attachment:0",
+            "attachment:3",
+            "attachment:../1",
+            "/tmp/unknown.png",
+        ] {
+            assert!(upload_bytes("test", source, &images).await.is_err());
+        }
+        assert!(upload_bytes("test", "attachment:1", &[]).await.is_err());
+    }
 
     #[test]
     fn grants_require_the_tripo_bucket() {
