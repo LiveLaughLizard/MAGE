@@ -482,6 +482,13 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- 2026-12-19 **Grouped tools and usage notices on Linux.** In a GPUI window
+  under Xvfb, opened three grouped commands, dragged the scrollbar through 75
+  lines of output and watched the running and queued commands finish. Back
+  and Escape returned to the conversation. Reopened a mock session with the
+  five reported notices between calls. They stayed hidden, the hard budget
+  error remained visible and the sidebar link opened the usage report.
+
 - 2026-12-19 **Shell commands in a batch on Linux.** In a GPUI window under
   Xvfb, the mock requested three commands together. While the second waited
   for a file, the first showed its output, the second had the only tool

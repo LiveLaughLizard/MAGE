@@ -170,9 +170,9 @@ returns comes back to the model, with a count of the calls it made.
 
 ## Background commands
 
-When a reply includes several shell commands, MAGE starts them in order. The
-window shows **Queued** until a command starts. The spinner and timer follow
-the active command, and completed rows show their output immediately. A command
+When a reply includes several shell commands, MAGE starts them in order. Click
+the [tool count](window.md#the-interface) to see queued commands, the active
+command and the output of commands that have already finished. A command
 that reaches its foreground timeout (120 seconds by default) moves to the
 background so the next command can start.
 

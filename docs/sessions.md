@@ -56,8 +56,10 @@ use. A new session resets the session allowance. The daily limit resets at midni
 UTC. Windows and headless processes sharing a MAGE data directory share counters.
 Separate data directories have independent limits.
 
-MAGE displays an estimate before sending requests of 12,000 input tokens or more.
-Open `/usage` to check reservations, actual cache reads and recent prefix changes.
+The window keeps advisory warnings in a single **View usage** link in the
+sidebar. Open it or use `/usage` to check reservations, actual cache reads and
+recent prefix changes. Headless runs still report estimates before sending
+requests of 12,000 input tokens or more.
 
 Before each send, MAGE reserves an estimate for the full request, including tools
 and instructions, assuming no cache hit. If the estimate exceeds an explicit

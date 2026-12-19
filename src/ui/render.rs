@@ -2,6 +2,7 @@
 
 use super::picker::PickerKind;
 use super::theme;
+use super::tool_calls::{Row, Transcript};
 use super::view::MageView;
 use super::*;
 use crate::context;
@@ -17,7 +18,7 @@ use gpui::{ListOffset, list};
 use std::time::{Duration, Instant};
 
 /// Three pulsing dots, drawn rather than typed so they show in any font.
-fn spinner(id: impl Into<gpui::ElementId>, color: Hsla) -> AnyElement {
+pub(super) fn spinner(id: impl Into<gpui::ElementId>, color: Hsla) -> AnyElement {
     div()
         .flex_none()
         .flex()
@@ -711,7 +712,7 @@ impl MageView {
             .into_any_element()
     }
 
-    fn render_tool(
+    pub(super) fn render_tool(
         &self,
         index: usize,
         id: &str,
@@ -1310,14 +1311,24 @@ impl MageView {
         // after a rewind) starts over; new entries are added at the end.
         // The row count comes from the list itself, so a list swapped in from another tab (or
         // a fresh one) is never mistaken for being up to date.
-        let count = self.session.entries.len();
+        let changed = self.transcript_for.0 != self.session.id;
+        if changed || self.transcript_for.1 != self.session.entries.len() {
+            self.transcript = Transcript::new(&self.session.entries);
+            self.transcript_for = (self.session.id.clone(), self.session.entries.len());
+        }
+        if let Some(page) = &self.tool_page {
+            if let Some(Row::Calls(indices)) = self.transcript.rows.get(page.row) {
+                return self.render_tool_page(page, indices, cx);
+            }
+            self.close_tool_page(window, cx);
+        }
+        let count = self.transcript.rows.len();
         let had = self.scroll.item_count();
-        if self.transcript_for.0 != self.session.id || count < had {
+        if changed || count < had {
             self.scroll.reset(count);
         } else if count > had {
             self.scroll.splice(had..had, count - had);
         }
-        self.transcript_for = (self.session.id.clone(), count);
         self.text_selection.show(&self.session.id);
         if self.follow && count > 0 {
             // Past the end: the list settles with the last entry at the bottom.
@@ -1353,15 +1364,19 @@ impl MageView {
             .child(
                 list(self.scroll.clone(), move |ix, _window, cx| {
                     view.update(cx, |this, cx| {
-                        let Some(entry) = this.session.entries.get(ix).cloned() else {
-                            return div().into_any_element();
+                        let content = match this.transcript.rows.get(ix) {
+                            Some(Row::Entry(index)) => {
+                                this.render_entry(*index, &this.session.entries[*index], cx)
+                            }
+                            Some(Row::Calls(indices)) => this.render_tool_summary(ix, indices, cx),
+                            None => return div().into_any_element(),
                         };
-                        let last = ix + 1 == this.session.entries.len();
+                        let last = ix + 1 == this.transcript.rows.len();
                         div()
                             .px(px(24.))
                             .pt(px(if ix == 0 { 20. } else { 14. }))
                             .when(last, |d| d.pb(px(12.)))
-                            .child(this.render_entry(ix, &entry, cx))
+                            .child(content)
                             .into_any_element()
                     })
                 })
@@ -1467,6 +1482,17 @@ impl MageView {
         // From the usage log: every request at its own model's price, subagents included.
         if self.session.cost > 0.0 {
             context_section = context_section.child(format!("${:.2} spent", self.session.cost));
+        }
+        if self.transcript.usage_warning {
+            context_section = context_section.child(
+                div()
+                    .id("usage-warning")
+                    .cursor_pointer()
+                    .text_color(theme::warning())
+                    .hover(|d| d.underline())
+                    .child("High input usage · View usage ›")
+                    .on_click(cx.listener(|this, _, _, cx| this.show_usage(cx))),
+            );
         }
         column = column.child(context_section);
 
@@ -1893,7 +1919,7 @@ impl Render for MageView {
             window.focus(&self.approval_focus);
             self.focus_approval = false;
         }
-        let sidebar = self.sidebar_visible(window);
+        let sidebar = self.tool_page.is_none() && self.sidebar_visible(window);
         let main = if self.session.is_empty() {
             self.render_home(window, cx)
         } else {
@@ -1964,7 +1990,17 @@ impl Render for MageView {
             .on_action(cx.listener(|this, _: &CycleAgent, _, cx| this.cycle_agent(cx)))
             .on_action(cx.listener(|this, _: &CycleEffort, _, cx| this.cycle_effort(cx)))
             .on_action(cx.listener(|this, _: &CycleRecentModel, _, cx| this.cycle_recent_model(cx)))
-            .on_action(cx.listener(|this, _: &Interrupt, _, cx| this.interrupt(cx)))
+            .on_action(cx.listener(|this, _: &Interrupt, window, cx| {
+                if this.tool_page.is_some()
+                    && this.diff_view.is_none()
+                    && this.settings_page.is_none()
+                    && this.stats.is_none()
+                {
+                    this.close_tool_page(window, cx);
+                } else {
+                    this.interrupt(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo(cx)))
             .on_action(cx.listener(|this, _: &ShowDiff, _, cx| this.show_session_diff(cx)))
@@ -1983,13 +2019,19 @@ impl Render for MageView {
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_by(-1., cx)))
             .on_action(cx.listener(|this, _: &ScrollTop, _, cx| this.scroll_by(1_000., cx)))
             .on_action(cx.listener(|this, _: &ScrollBottom, _, cx| {
+                if this.tool_page.is_some() {
+                    this.scroll_by(-1_000., cx);
+                    return;
+                }
                 this.follow = true;
                 cx.notify();
             }))
             // ctrl-c copies selected text; with nothing selected it only ever clears the
             // prompt. Quitting is ctrl-x q or the close button.
             .on_action(cx.listener(|this, _: &ClearPrompt, _, cx| {
-                if let Some(text) = this.input.read(cx).selected_text() {
+                if this.tool_page.is_some() {
+                    this.copy_selection(cx);
+                } else if let Some(text) = this.input.read(cx).selected_text() {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 } else if !this.copy_selection(cx) {
                     this.input.update(cx, |input, cx| input.set_text("", cx));
@@ -2153,8 +2195,11 @@ impl MageView {
                 "esc interrupt",
             ));
         }
-        if let Some((title, started)) = running.active_tool(&self.session) {
-            let title: String = title.chars().take(60).collect();
+        if let Some((id, title, started)) = running.active_tool(&self.session) {
+            let title = self
+                .transcript
+                .active_label(&self.session.entries, id)
+                .unwrap_or_else(|| title.chars().take(60).collect());
             return Some(self.status_row(
                 format!("Running {title}"),
                 running.started,

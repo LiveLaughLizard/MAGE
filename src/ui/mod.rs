@@ -22,6 +22,7 @@ mod stats;
 mod terminal;
 mod theme;
 mod titlebar;
+mod tool_calls;
 mod undo;
 mod video;
 mod view;

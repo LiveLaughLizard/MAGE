@@ -58,9 +58,9 @@ impl Running {
         }
     }
 
-    pub(super) fn active_tool<'a>(&self, session: &'a Session) -> Option<(&'a str, Instant)> {
+    pub(super) fn active_tool<'a>(&self, session: &'a Session) -> Option<(&str, &'a str, Instant)> {
         let (id, started) = self.active_tools.last()?;
-        Some((&session.tool_meta(id)?.title, *started))
+        Some((id, &session.tool_meta(id)?.title, *started))
     }
 
     fn unread(&self) -> Vec<FollowUp> {
@@ -306,6 +306,8 @@ pub struct MageView {
     pub(super) scroll: ListState,
     /// The session the transcript list was built for, and how many entries it had.
     pub(super) transcript_for: (String, usize),
+    pub(super) transcript: super::tool_calls::Transcript,
+    pub(super) tool_page: Option<super::tool_calls::ToolPage>,
     /// A repaint is scheduled while subagents work in the background.
     pub(super) team_tick: bool,
     /// The start screen's recent sessions, cached per (project, current session).
@@ -499,6 +501,8 @@ impl MageView {
             session,
             input,
             transcript_for: (String::new(), 0),
+            transcript: Default::default(),
+            tool_page: None,
             team_tick: false,
             recent: None,
             sidebar_scroll: ScrollHandle::new(),
@@ -1289,19 +1293,7 @@ impl MageView {
             Some("import") => self.import_session(args, window, cx),
             Some("move") => self.move_session(args, cx),
             Some("settings") => self.open_settings_page(window, cx),
-            Some("usage") => {
-                let project = crate::memory::project_key(&self.ws.cwd);
-                let session = crate::usage::get()
-                    .session_report(&self.session.id)
-                    .unwrap_or_else(|e| format!("Could not load session usage. {e}"));
-                let report = format!("{session}\n{}", crate::usage::report(30, Some(&project)));
-                self.diff_view = Some(super::undo::DiffView {
-                    title: "Usage".into(),
-                    lines: report.lines().map(|l| l.to_owned().into()).collect(),
-                    scroll: ScrollHandle::new(),
-                });
-                cx.notify();
-            }
+            Some("usage") => self.show_usage(cx),
             Some("remember") => self.remember(args, cx),
             Some("export-memory") => self.export_memory(cx),
             Some("trust-hooks") => {
@@ -1414,6 +1406,7 @@ impl MageView {
             self.show_toast("Wait for the turn to finish first.", true, cx);
             return;
         }
+        self.tool_page = None;
         self.session = Session::new(&self.ws.cwd);
         *self.todos.lock().unwrap() = Vec::new();
         self.expanded.clear();
@@ -2378,6 +2371,20 @@ impl MageView {
         true
     }
 
+    pub(super) fn show_usage(&mut self, cx: &mut Context<Self>) {
+        let project = crate::memory::project_key(&self.ws.cwd);
+        let session = crate::usage::get()
+            .session_report(&self.session.id)
+            .unwrap_or_else(|e| format!("Could not load session usage. {e}"));
+        let report = format!("{session}\n{}", crate::usage::report(30, Some(&project)));
+        self.diff_view = Some(super::undo::DiffView {
+            title: "Usage".into(),
+            lines: report.lines().map(|l| l.to_owned().into()).collect(),
+            scroll: ScrollHandle::new(),
+        });
+        cx.notify();
+    }
+
     /// Opens a background command from the sidebar: the whole command and the end of
     /// its output, in the scrolling overlay (esc or a click outside closes it).
     pub(super) fn show_background_shell(
@@ -2540,6 +2547,12 @@ impl MageView {
     }
 
     pub(super) fn scroll_by(&mut self, pages: f32, cx: &mut Context<Self>) {
+        if let Some(page) = &self.tool_page {
+            page.scroll
+                .scroll_by(-page.scroll.viewport_bounds().size.height * pages * 0.9);
+            cx.notify();
+            return;
+        }
         let height = self.scroll.viewport_bounds().size.height;
         // `pages` counts upward (page up is 1); the list scrolls down for positive distances.
         self.scroll.scroll_by(-height * pages * 0.9);
@@ -3335,6 +3348,7 @@ impl MageView {
         let draft = self.input.read(cx).text().to_owned();
         // The list being stashed goes with its tab; the fresh one belongs to no session yet.
         self.transcript_for = (String::new(), 0);
+        self.tool_page = None;
         TabState {
             session: std::mem::replace(&mut self.session, Session::new(&self.ws.cwd)),
             model_choice: ModelChoice::current(&self.selection),
@@ -3363,7 +3377,7 @@ impl MageView {
         self.follow = tab.follow;
         self.scroll = tab.scroll;
         // The restored list was built for this tab's session.
-        self.transcript_for = (self.session.id.clone(), self.scroll.item_count());
+        self.transcript_for = (self.session.id.clone(), usize::MAX);
         self.esc_armed = tab.esc_armed;
         self.queued = tab.queued;
         self.autocomplete.clear();
@@ -3392,6 +3406,7 @@ impl MageView {
 
     /// Replaces the active tab's conversation with one read from the store.
     pub(super) fn show_session(&mut self, session: Session) {
+        self.tool_page = None;
         ModelChoice::resume(&session, &self.selection, &self.ws.registry)
             .activate(&mut self.selection, &self.ws.registry);
         *self.todos.lock().unwrap() = session.todos.clone();
@@ -3634,7 +3649,7 @@ impl MageView {
     fn compact_now(&mut self, cx: &mut Context<Self>) {
         if let Some(running) = &self.running {
             let (doing, started) = match running.active_tool(&self.session) {
-                Some((title, started)) => (
+                Some((_, title, started)) => (
                     format!(
                         "`{}` has been running",
                         title.chars().take(80).collect::<String>()
@@ -3888,6 +3903,7 @@ impl MageView {
         cx: &mut Context<Self>,
     ) {
         if tab == self.tab_id {
+            self.tool_page = None;
             self.focus_approval = true;
         }
         if !self.window_active {

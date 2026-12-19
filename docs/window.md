@@ -35,6 +35,18 @@ Slash commands: `/connect`, `/new`, `/sessions`, `/models`, `/effort [level]`, `
 `/learn [what to keep]`, and `/<skill-name> [request]`. To change folders by mouse, click
 the directory at the foot of the sidebar or the start screen ("change…").
 
+**Tool calls.** Two or more consecutive calls appear together as a count,
+such as **3 tool calls**. While the turn runs, the count shows which calls
+are running, queued or waiting for approval. Failures stay marked. Click
+the count to see each command, its arguments, status and available output.
+Scroll through the list or drag the scrollbar. **Back** or **Esc** returns
+to the conversation. Single calls still appear inline.
+
+The window hides routine notices about background updates, request estimates
+and trimming old results, including when you reopen a session. If a provider
+crossed an advisory input threshold, click **View usage** in the sidebar or
+open `/usage` to check the totals. Errors and hard budget stops stay visible.
+
 **When the model has a question** (its `question` tool, for choices that are yours to
 make), a card shows each question with options to click. Enter sends; anything typed
 in the prompt goes with the answer, and esc skips (the model decides and says what it
