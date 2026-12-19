@@ -1,16 +1,18 @@
 name: Release
 
-# Pushing a version tag (v0.2.0, ...) builds every build type and publishes a
-# GitHub Release with the archives and third-party license notices.
+# Rebuild the published tag on compatible Linux runners without moving it.
+# All jobs use the same pinned source, including the release notes and voice files.
 on:
   push:
-    tags: ["v*"]
+    branches: ["release/v0.5.0"]
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  RELEASE_TAG: v0.5.0
+  RELEASE_COMMIT: 7574e3e28ff751e290fe0e05fb13f28bb117b491
 
 jobs:
   build:
@@ -29,6 +31,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v0.5.0
+      - name: Verify the original release commit
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+        shell: bash
 
       - name: Install system libraries
         run: |
@@ -52,8 +59,8 @@ jobs:
 
       - name: Check the tag matches Cargo.toml
         run: |
-          test "${GITHUB_REF_NAME#v}" = "$(just version)" || {
-            echo "Tag $GITHUB_REF_NAME doesn't match version $(just version) in Cargo.toml" >&2
+          test "${RELEASE_TAG#v}" = "$(just version)" || {
+            echo "Tag $RELEASE_TAG doesn't match version $(just version) in Cargo.toml" >&2
             exit 1
           }
 
@@ -84,6 +91,11 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v0.5.0
+      - name: Verify the original release commit
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+        shell: bash
 
       - uses: taiki-e/install-action@v2
         with:
@@ -114,6 +126,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v0.5.0
+      - name: Verify the original release commit
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+        shell: bash
 
       - name: Install Rust
         run: rustup toolchain install
@@ -127,7 +144,7 @@ jobs:
       - name: Check the tag matches Cargo.toml
         run: |
           version=$(sed -nE 's/^version = "([^"]+)".*/\1/p' Cargo.toml)
-          test "${GITHUB_REF_NAME#v}" = "$version" || { echo "Tag $GITHUB_REF_NAME doesn't match $version" >&2; exit 1; }
+          test "${RELEASE_TAG#v}" = "$version" || { echo "Tag $RELEASE_TAG doesn't match $version" >&2; exit 1; }
 
       - name: Build
         run: cargo build --release
@@ -180,13 +197,18 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v0.5.0
+      - name: Verify the original release commit
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+        shell: bash
 
       # The release's description is its section of CHANGELOG.md, from its heading to
       # the next one, so the release page lists what changed.
       - name: Release notes
         run: |
-          awk -v tag="$GITHUB_REF_NAME" -f packaging/release-notes.awk CHANGELOG.md > $RUNNER_TEMP/notes.md
-          grep -q . $RUNNER_TEMP/notes.md || { echo "CHANGELOG.md has no section for $GITHUB_REF_NAME" >&2; exit 1; }
+          awk -v tag="$RELEASE_TAG" -f packaging/release-notes.awk CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q . "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md has no section for $RELEASE_TAG" >&2; exit 1; }
 
       - uses: actions/download-artifact@v4
         with:
@@ -194,7 +216,7 @@ jobs:
           merge-multiple: true
 
       - name: Checksums
-        run: cd dist && sha256sum *.tar.gz *.AppImage *.zip > SHA256SUMS
+        run: cd dist && sha256sum -- *.tar.gz *.AppImage *.zip > SHA256SUMS
 
       # mage update only installs releases whose SHA256SUMS is signed with this key
       # (its public half is built into mage). Add the secret key as the repository
@@ -205,12 +227,13 @@ jobs:
         run: |
           test -n "$MINISIGN_SECRET_KEY" || { echo "MINISIGN_SECRET_KEY isn't set" >&2; exit 1; }
           sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
-          printf '%s\n' "$MINISIGN_SECRET_KEY" > $RUNNER_TEMP/minisign.key
-          minisign -S -s $RUNNER_TEMP/minisign.key -m dist/SHA256SUMS -t "mage ${GITHUB_REF_NAME}"
-          rm $RUNNER_TEMP/minisign.key
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          minisign -S -s "$RUNNER_TEMP/minisign.key" -m dist/SHA256SUMS -t "mage ${RELEASE_TAG}"
+          rm "$RUNNER_TEMP/minisign.key"
 
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: v0.5.0
           files: |
             dist/*.tar.gz
             dist/*.AppImage
