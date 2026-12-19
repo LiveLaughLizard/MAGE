@@ -13,12 +13,21 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolState {
+    /// The model is still sending the input.
     Pending,
+    /// The call has its input and is waiting to run.
+    Queued,
     /// Waiting for the user to approve it.
     Waiting,
     Running,
     Done,
     Error,
+}
+
+impl ToolState {
+    fn unfinished(self) -> bool {
+        !matches!(self, Self::Done | Self::Error)
+    }
 }
 
 /// One row of the transcript.
@@ -286,9 +295,15 @@ impl Session {
                     },
                 });
             }
-            AgentEvent::ToolCall { id, name, input } => {
+            AgentEvent::ToolQueued { id, name, input }
+            | AgentEvent::ToolCall { id, name, input } => {
                 self.close_thinking();
                 let title = crate::tools::title(name, input);
+                let next = if matches!(event, AgentEvent::ToolQueued { .. }) {
+                    ToolState::Queued
+                } else {
+                    ToolState::Running
+                };
                 match self.tool_entry(id) {
                     Some(Entry::Tool {
                         input: i,
@@ -297,14 +312,14 @@ impl Session {
                         ..
                     }) => {
                         *i = input.clone();
-                        *state = ToolState::Running;
+                        *state = next;
                         meta.title = title;
                     }
                     _ => self.entries.push(Entry::Tool {
                         id: id.clone(),
                         name: name.clone(),
                         input: input.clone(),
-                        state: ToolState::Running,
+                        state: next,
                         meta: ToolMeta {
                             title,
                             ..Default::default()
@@ -312,14 +327,21 @@ impl Session {
                     }),
                 }
             }
-            AgentEvent::ToolResult {
-                id,
-                is_error,
-                meta,
-                content,
+            AgentEvent::ToolRunning { id } => {
+                if let Some(Entry::Tool { state, meta, .. }) = self.tool_entry(id) {
+                    *state = ToolState::Running;
+                    meta.detail = None;
+                }
+            }
+            AgentEvent::ToolFinished { id, is_error, meta }
+            | AgentEvent::ToolResult {
+                id, is_error, meta, ..
             } => {
                 let mut meta = meta.clone();
-                if *is_error && meta.detail.is_none() {
+                if *is_error
+                    && meta.detail.is_none()
+                    && let AgentEvent::ToolResult { content, .. } = event
+                {
                     meta.detail = Some(content.clone());
                 }
                 if let Some(Entry::Tool { state, meta: m, .. }) = self.tool_entry(id) {
@@ -468,10 +490,7 @@ impl Session {
                 // Calls that never ran (interrupted) are marked as failed.
                 for (index, entry) in self.entries.iter_mut().enumerate() {
                     if let Entry::Tool { state, .. } = entry
-                        && matches!(
-                            state,
-                            ToolState::Pending | ToolState::Running | ToolState::Waiting
-                        )
+                        && state.unfinished()
                     {
                         *state = ToolState::Error;
                         self.dirty_from = self.dirty_from.min(index);
@@ -487,6 +506,13 @@ impl Session {
                 self.updated = now();
             }
         }
+    }
+
+    pub fn tool_meta(&self, tool_id: &str) -> Option<&ToolMeta> {
+        self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Tool { id, meta, .. } if id == tool_id => Some(meta),
+            _ => None,
+        })
     }
 
     fn tool_entry(&mut self, tool_id: &str) -> Option<&mut Entry> {
@@ -574,10 +600,7 @@ impl Session {
             if let Entry::Tool {
                 state, meta, id, ..
             } = entry
-                && matches!(
-                    state,
-                    ToolState::Pending | ToolState::Running | ToolState::Waiting
-                )
+                && state.unfinished()
             {
                 *state = ToolState::Error;
                 meta.detail = Some("mage closed before this finished".into());
@@ -774,8 +797,72 @@ fn to_json<T: serde::Serialize>(value: &T) -> String {
 }
 
 #[cfg(test)]
-mod title_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn interrupting_a_batch_preserves_completed_calls() {
+        let mut session = Session::new(&std::env::temp_dir());
+        let mut apply = |event| session.apply(&event, Agent::Build, "m");
+        for id in ["first", "second", "third"] {
+            apply(AgentEvent::ToolStart {
+                id: id.into(),
+                name: "bash".into(),
+            });
+            apply(AgentEvent::ToolQueued {
+                id: id.into(),
+                name: "bash".into(),
+                input: serde_json::json!({"command": id}),
+            });
+        }
+        apply(AgentEvent::ToolRunning { id: "first".into() });
+        apply(AgentEvent::ToolFinished {
+            id: "first".into(),
+            is_error: false,
+            meta: ToolMeta {
+                title: "$ first".into(),
+                detail: Some("inspected".into()),
+                ..Default::default()
+            },
+        });
+        apply(AgentEvent::Approval {
+            id: "second".into(),
+            reason: "approve".into(),
+        });
+        apply(AgentEvent::ToolRunning {
+            id: "second".into(),
+        });
+        apply(AgentEvent::Done {
+            interrupted: true,
+            seconds: 1.0,
+        });
+        assert!(matches!(
+            session.entries.as_slice(),
+            [
+                Entry::Tool {
+                    state: ToolState::Done,
+                    ..
+                },
+                Entry::Tool {
+                    state: ToolState::Error,
+                    ..
+                },
+                Entry::Tool {
+                    state: ToolState::Error,
+                    ..
+                },
+                Entry::Footer {
+                    interrupted: true,
+                    ..
+                }
+            ]
+        ));
+        assert_eq!(
+            session.tool_meta("first").unwrap().detail.as_deref(),
+            Some("inspected")
+        );
+        assert!(session.tool_meta("second").unwrap().detail.is_none());
+    }
 
     #[test]
     fn a_model_title_replaces_only_the_automatic_one() {

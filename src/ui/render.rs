@@ -722,10 +722,9 @@ impl MageView {
     ) -> AnyElement {
         let expanded = self.expanded.contains(id);
         let failed = state == ToolState::Error;
-        let running = matches!(state, ToolState::Pending | ToolState::Running);
+        let running = state == ToolState::Running;
 
-        let block = !failed
-            && !running
+        let block = state == ToolState::Done
             && matches!(
                 meta.kind,
                 DisplayKind::Shell | DisplayKind::Diff | DisplayKind::Write | DisplayKind::Todos
@@ -742,6 +741,15 @@ impl MageView {
                     .text_color(theme::warning())
                     .font_weight(FontWeight::BOLD)
                     .child("?")
+                    .into_any_element()
+            } else if matches!(state, ToolState::Pending | ToolState::Queued) {
+                div()
+                    .text_color(theme::secondary())
+                    .child(if state == ToolState::Queued {
+                        "Queued"
+                    } else {
+                        "Preparing"
+                    })
                     .into_any_element()
             } else if running {
                 spinner(("tool-spin", index), theme::muted())
@@ -765,7 +773,7 @@ impl MageView {
                             .flex()
                             .flex_row()
                             .gap(px(8.))
-                            .child(div().w(px(22.)).flex_none().child(icon))
+                            .child(div().min_w(px(22.)).flex_none().child(icon))
                             .child(
                                 div().flex_1().min_w_0().truncate().child(
                                     self.text_selection.line((index, 0), meta.title.clone()),
@@ -2145,6 +2153,15 @@ impl MageView {
                 "esc interrupt",
             ));
         }
+        if let Some((title, started)) = running.active_tool(&self.session) {
+            let title: String = title.chars().take(60).collect();
+            return Some(self.status_row(
+                format!("Running {title}"),
+                running.started,
+                Some(started),
+                "esc interrupt",
+            ));
+        }
         let model = self
             .selection
             .model
@@ -2152,37 +2169,19 @@ impl MageView {
             .map(|m| m.split_once('/').map_or(m, |(_, name)| name))
             .unwrap_or("the model")
             .to_owned();
-        let tool_running = matches!(
-            self.session.entries.last(),
-            Some(Entry::Tool {
-                state: ToolState::Pending | ToolState::Running,
-                ..
-            })
-        );
-        let step = running.step_started;
         let label = match self.session.entries.last() {
             Some(Entry::Thinking { done: false, .. }) => "Thinking".to_owned(),
             Some(Entry::Tool {
-                state: ToolState::Pending | ToolState::Running,
-                meta,
+                state: ToolState::Pending | ToolState::Queued,
                 ..
-            }) => {
-                let title: String = meta.title.chars().take(60).collect();
-                format!("Running {title}")
-            }
+            }) => "Preparing tools".to_owned(),
             Some(Entry::Text { .. }) if running.last_event.elapsed() < Duration::from_secs(2) => {
                 "Writing".to_owned()
             }
             Some(Entry::Text { .. }) => format!("{model} is working"),
             _ => format!("Waiting for {model}"),
         };
-        let started = running.started;
-        Some(self.status_row(
-            label,
-            started,
-            tool_running.then_some(step),
-            "esc interrupt",
-        ))
+        Some(self.status_row(label, running.started, None, "esc interrupt"))
     }
 
     /// The status line: a spinner, `label` with the seconds since `started` (and since

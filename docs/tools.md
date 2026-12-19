@@ -170,6 +170,12 @@ returns comes back to the model, with a count of the calls it made.
 
 ## Background commands
 
+When a reply includes several shell commands, MAGE starts them in order. The
+window shows **Queued** until a command starts. The spinner and timer follow
+the active command, and completed rows show their output immediately. A command
+that reaches its foreground timeout (120 seconds by default) moves to the
+background so the next command can start.
+
 The model can start long-running commands (dev servers, watchers, long builds) with
 `run_in_background`. It reads their new output with `bash_output` (optionally filtered
 by a regex) and stops them with `kill_shell`. An output read is immediate by default.

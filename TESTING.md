@@ -476,6 +476,12 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- 2026-12-19 **Shell commands in a batch on Linux.** In a GPUI window under
+  Xvfb, the mock requested three commands together. While the second waited
+  for a file, the first showed its output, the second had the only tool
+  spinner and the status timer, and the third showed Queued. Creating the
+  file let all three results appear in order.
+
 - 2026-12-19 **Tripo reference selection on Linux.** Pasted a PNG during
   a blocked tool in a GPUI window under Xvfb. The next mock request included
   the image once and instructions to upload `attachment:1`. Started a new

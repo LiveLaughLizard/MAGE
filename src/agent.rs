@@ -28,11 +28,28 @@ pub enum AgentEvent {
         id: String,
         name: String,
     },
-    /// A tool call's input is complete and it is about to run.
+    /// The model supplied the input. Hooks, approval or earlier calls may still be pending.
+    ToolQueued {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    /// An external agent reported a call that it runs itself.
     ToolCall {
         id: String,
         name: String,
         input: Value,
+    },
+    /// The scheduler dispatched a queued call.
+    ToolRunning {
+        id: String,
+    },
+    /// Show the outcome while other calls in this batch are still running.
+    /// Only ToolResult carries the final content after hooks run in order.
+    ToolFinished {
+        id: String,
+        is_error: bool,
+        meta: ToolMeta,
     },
     ToolResult {
         id: String,
@@ -1329,7 +1346,7 @@ pub(crate) async fn turn_loop(
             {
                 input["image_model"] = json!(choice);
             }
-            let _ = events.send(AgentEvent::ToolCall {
+            let _ = events.send(AgentEvent::ToolQueued {
                 id: id.clone(),
                 name: name.clone(),
                 input: input.clone(),
@@ -1472,6 +1489,27 @@ pub(crate) async fn turn_loop(
             }
         }
 
+        // Report execution separately from the ordered results. A slow call can hold
+        // up the rest of the batch, including the results of calls that already ran.
+        let started = |p: &Prepared| {
+            let _ = events.send(AgentEvent::ToolRunning { id: p.id.clone() });
+        };
+        let batched = prepared.len() > 1;
+        let finished = |p: &Prepared, output: &tools::ToolOutput| {
+            if batched {
+                let _ = events.send(AgentEvent::ToolFinished {
+                    id: p.id.clone(),
+                    is_error: output.is_error,
+                    meta: output.meta.clone(),
+                });
+            }
+        };
+        for p in &prepared {
+            if let Some(output) = &p.outcome {
+                finished(p, output);
+            }
+        }
+
         // A fork continues this conversation: everything before the reply that started it.
         let forking = prepared
             .iter()
@@ -1489,6 +1527,7 @@ pub(crate) async fn turn_loop(
                 .enumerate()
                 .filter(|(_, p)| p.outcome.is_none() && is_team_tool(&p.name))
                 .map(|(i, p)| async move {
+                    started(p);
                     let output = match &config.subagents {
                         Some(env) if p.name == "task" => {
                             crate::delegate::run(
@@ -1518,6 +1557,7 @@ pub(crate) async fn turn_loop(
                             tools::title(&p.name, &p.input),
                         ),
                     };
+                    finished(p, &output);
                     (i, output)
                 }),
         );
@@ -1552,16 +1592,16 @@ pub(crate) async fn turn_loop(
                     while batch.len() < 4 && pending.peek().is_some_and(|(_, p)| independent(p)) {
                         batch.push(pending.next().unwrap());
                     }
-                    let mut jobs = Vec::new();
-                    let mut indices = Vec::new();
-                    for (index, item) in batch {
-                        indices.push(index);
-                        jobs.push(tools::run(&item.name, &item.input, ctx, config.agent));
-                    }
-                    let results = futures::future::join_all(jobs).await;
-                    done.extend(indices.into_iter().zip(results));
+                    let jobs = batch.into_iter().map(|(index, item)| async move {
+                        started(item);
+                        let output = tools::run(&item.name, &item.input, ctx, config.agent).await;
+                        finished(item, &output);
+                        (index, output)
+                    });
+                    done.extend(futures::future::join_all(jobs).await);
                     continue;
                 }
+                started(p);
                 let output = match (&config.team_link, p.name.as_str()) {
                     (Some(link), "message_main") => crate::delegate::message_main(link, &p.input),
                     (Some(link), "message_agent") => crate::delegate::message_agent(link, &p.input),
@@ -1621,6 +1661,7 @@ pub(crate) async fn turn_loop(
                             .await
                     }
                 };
+                finished(p, &output);
                 done.push((i, output));
             }
             done

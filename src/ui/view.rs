@@ -28,8 +28,8 @@ pub(super) struct Running {
     pub started: Instant,
     /// When the model last sent anything; a long gap shows a "working" row.
     pub last_event: Instant,
-    /// When the current tool call (or model request) began, for the status line.
-    pub step_started: Instant,
+    /// Keep the start time of each active tool when several run together.
+    active_tools: Vec<(String, Instant)>,
     /// When the turn began compacting the conversation, while it does.
     pub compacting: Option<Instant>,
     /// Notes for the running turn (`/btw`, ctrl-enter), read before its next request.
@@ -42,6 +42,27 @@ pub(super) struct Running {
 }
 
 impl Running {
+    fn observe(&mut self, event: &AgentEvent) {
+        self.last_event = Instant::now();
+        self.compacting = matches!(event, AgentEvent::Compacting).then_some(self.last_event);
+        match event {
+            AgentEvent::ToolRunning { id } | AgentEvent::ToolCall { id, .. } => {
+                self.active_tools.push((id.clone(), self.last_event));
+            }
+            AgentEvent::ToolFinished { id, .. }
+            | AgentEvent::ToolResult { id, .. }
+            | AgentEvent::Approval { id, .. } => {
+                self.active_tools.retain(|(tool, _)| tool != id);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn active_tool<'a>(&self, session: &'a Session) -> Option<(&'a str, Instant)> {
+        let (id, started) = self.active_tools.last()?;
+        Some((&session.tool_meta(id)?.title, *started))
+    }
+
     fn unread(&self) -> Vec<FollowUp> {
         let mut left = std::mem::take(&mut *self.asides.lock().unwrap());
         left.extend(self.next_step.take());
@@ -1535,7 +1556,7 @@ impl MageView {
             mode,
             started: Instant::now(),
             last_event: Instant::now(),
-            step_started: Instant::now(),
+            active_tools: Vec::new(),
             compacting: None,
         });
 
@@ -1592,17 +1613,7 @@ impl MageView {
         }
         self.session.apply(&event, agent, model);
         if let Some(running) = self.running.as_mut() {
-            running.last_event = Instant::now();
-            running.compacting = match event {
-                AgentEvent::Compacting => Some(Instant::now()),
-                _ => None,
-            };
-            if matches!(
-                event,
-                AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }
-            ) {
-                running.step_started = Instant::now();
-            }
+            running.observe(&event);
         }
         if let AgentEvent::Done { interrupted, .. } = event {
             let budget = self.running.as_ref().map(|r| r.budget.clone());
@@ -3565,17 +3576,7 @@ impl MageView {
         };
         state.session.apply(&event, agent, model);
         if let Some(running) = state.running.as_mut() {
-            running.last_event = Instant::now();
-            running.compacting = match event {
-                AgentEvent::Compacting => Some(Instant::now()),
-                _ => None,
-            };
-            if matches!(
-                event,
-                AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }
-            ) {
-                running.step_started = Instant::now();
-            }
+            running.observe(&event);
         }
         if let AgentEvent::Done { .. } = event {
             if let Some(running) = state.running.take() {
@@ -3632,18 +3633,19 @@ impl MageView {
     /// Summarizes the active tab's conversation now (`/compact`).
     fn compact_now(&mut self, cx: &mut Context<Self>) {
         if let Some(running) = &self.running {
-            let doing = match self.session.entries.last() {
-                Some(Entry::Tool { meta, .. }) => {
+            let (doing, started) = match running.active_tool(&self.session) {
+                Some((title, started)) => (
                     format!(
                         "`{}` has been running",
-                        meta.title.chars().take(80).collect::<String>()
-                    )
-                }
-                _ => "The reply has been running".to_owned(),
+                        title.chars().take(80).collect::<String>()
+                    ),
+                    started,
+                ),
+                None => ("The reply has been running".to_owned(), running.started),
             };
             let note = format!(
                 "Can't compact yet: {doing} for {}s. Press Esc to stop the turn, then /compact.",
-                running.step_started.elapsed().as_secs()
+                started.elapsed().as_secs()
             );
             let agent = self.selection.agent;
             let model = self.selection.model.clone().unwrap_or_default();

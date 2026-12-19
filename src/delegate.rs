@@ -1183,9 +1183,13 @@ fn start(
         };
         let watch_events = async {
             while let Some(event) = rx.recv().await {
+                session.apply(&event, Agent::Build, &model_ref);
                 match &event {
-                    AgentEvent::ToolCall { name, input, .. } => {
-                        let text = crate::tools::title(name, input);
+                    AgentEvent::ToolRunning { id } | AgentEvent::ToolCall { id, .. } => {
+                        let Some(meta) = session.tool_meta(id) else {
+                            continue;
+                        };
+                        let text = meta.title.clone();
                         let steps = {
                             let mut i = lock(&info);
                             i.steps += 1;
@@ -1207,7 +1211,6 @@ fn start(
                     }
                     _ => {}
                 }
-                session.apply(&event, Agent::Build, &model_ref);
                 // Saved as it goes, so it can be resumed if mage closes mid-task.
                 if matches!(event, AgentEvent::Message(_)) {
                     let _ = session.save();

@@ -928,6 +928,49 @@ fn notes_lookups_past_the_budget_are_not_run() {
 }
 
 #[test]
+fn a_shell_batch_shows_which_command_is_running() {
+    let env = Env::new("shell-batch");
+    let prompt = steps(json!([[
+        ["bash", {"command": "echo inspected"}],
+        ["bash", {"command": "touch started; until test -f proceed; do sleep 0.05; done", "timeout": 20}],
+        ["bash", {"command": "touch built; echo built"}]
+    ]]));
+    let mut child = env
+        .command(&prompt, &["--permission-mode", "auto"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Hold the middle command until its live transcript has reached the database.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut states = String::new();
+    while Instant::now() < deadline && child.try_wait().unwrap().is_none() {
+        if env.project.join("started").exists() {
+            let db = rusqlite::Connection::open(env.root.join("data/mage.db")).unwrap();
+            states = db.query_row(
+                "SELECT COALESCE(group_concat(json_extract(data, '$.state'), ',' ORDER BY seq), '')
+                 FROM entries WHERE json_extract(data, '$.type') = 'tool'",
+                [], |row| row.get(0),
+            ).unwrap();
+            if states == "done,running,queued" {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let ran_early = env.project.join("built").exists();
+    std::fs::write(env.project.join("proceed"), "").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(states, "done,running,queued");
+    assert!(!ran_early && env.project.join("built").exists());
+    let events = parse(&String::from_utf8_lossy(&output.stdout));
+    let results = results(&events);
+    assert_eq!(results.len(), 3);
+    assert!(results[0].1.contains("inspected"));
+    assert!(results[2].1.contains("built"));
+}
+
+#[test]
 fn commands_still_running_at_the_timeout_move_to_the_background() {
     // A server run in the foreground: it isn't killed at the timeout but kept running,
     // and the model is told so, with what it printed.

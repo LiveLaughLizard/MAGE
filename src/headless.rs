@@ -354,6 +354,7 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
             if matches!(
                 event,
                 AgentEvent::Message(_)
+                    | AgentEvent::ToolRunning { .. }
                     | AgentEvent::ToolResult { .. }
                     | AgentEvent::Checkpoint { .. }
             ) {
@@ -365,9 +366,12 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
                         AgentEvent::Text(t) => json!({"type": "text", "text": t}),
                         AgentEvent::Thinking(t) => json!({"type": "thinking", "text": t}),
                         AgentEvent::ToolStart { .. }
+                        | AgentEvent::ToolRunning { .. }
+                        | AgentEvent::ToolFinished { .. }
                         | AgentEvent::Message(_)
                         | AgentEvent::Approval { .. } => continue,
-                        AgentEvent::ToolCall { id, name, input } => {
+                        AgentEvent::ToolQueued { id, name, input }
+                        | AgentEvent::ToolCall { id, name, input } => {
                             json!({"type": "tool_call", "id": id, "name": name, "input": input})
                         }
                         AgentEvent::ToolResult {
@@ -429,7 +433,8 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
                         stdout.flush()?;
                         at_line_start = t.ends_with('\n');
                     }
-                    AgentEvent::ToolCall { name, input, .. } => {
+                    AgentEvent::ToolQueued { name, input, .. }
+                    | AgentEvent::ToolCall { name, input, .. } => {
                         if !at_line_start {
                             writeln!(stdout)?;
                             at_line_start = true;
