@@ -269,7 +269,7 @@ speed = 1.0                               # Kokoro's speed, 0.5 to 2
 
 ## Session titles
 
-On ChatGPT, MAGE uses the beginning of the first prompt unless you enable titles
+When MAGE runs the turn, it uses the beginning of the first prompt unless you enable titles
 or [configure a local helper](providers.md#use-your-chatgpt-plan). With automatic titles enabled,
 a new session is named by a model when you send the first prompt, using the provider's
 small model when it has one (the `explorer_model` if you set it), otherwise the
@@ -294,7 +294,7 @@ exchange becomes part of the session and may be included in subsequent requests.
     In the window, `/usage` also shows the current session totals and its ten most
     recent logged requests, with uncached input, cached input and output shown
     separately. It reads the local log without asking a model.
-    For ChatGPT it includes session and daily input used or reserved. Each recent
+    It shows session and daily input used or reserved for each provider. Each recent
     estimate appears beside actual cache reads and a comparison with the previous
     request on that transcript in this process. The comparison flags changes in
     settings, tool definitions, instructions or input items. An unchanged prefix

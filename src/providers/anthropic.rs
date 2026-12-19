@@ -153,6 +153,7 @@ fn read_aws_credentials_file(profile: &str) -> Option<AwsKeys> {
 
 #[derive(Clone, Debug)]
 pub struct AnthropicEndpoint {
+    pub policy: super::budget::Policy,
     pub platform: Platform,
     pub auth: Auth,
     pub headers: Vec<(String, String)>,
@@ -381,10 +382,12 @@ impl AnthropicEndpoint {
         client: &reqwest::Client,
         request: ChatRequest<'_>,
         sink: EventSink<'_>,
+        routing: Option<&super::TurnRouting<'_>>,
     ) -> anyhow::Result<Completion> {
         let request_model = request.model;
         let url = self.url(request.model);
-        let body = serde_json::to_vec(&self.body(&request))?;
+        let (body, meter) =
+            super::budget::Meter::prepare(&self.policy, &request, &self.body(&request), routing)?;
         super::dump_request(&body);
         let mut betas: Vec<&str> = Vec::new();
         if self.first_party() {
@@ -422,6 +425,7 @@ impl AnthropicEndpoint {
         };
         let response = super::send_with_retry(
             || async {
+                meter.reserve()?;
                 let mut builder = client
                     .post(&url)
                     .header("content-type", "application/json")
@@ -475,6 +479,7 @@ impl AnthropicEndpoint {
 
         let mut completion =
             read_stream(response, sink, super::family::stream_idle(request_model)).await?;
+        meter.finish(completion.usage);
         // Signed thinking is only valid for the model that signed it.
         for part in &mut completion.message.parts {
             if let Part::Thinking {
@@ -939,6 +944,7 @@ mod tests {
     #[test]
     fn first_party_body_replays_signed_thinking_and_sets_effort() {
         let endpoint = AnthropicEndpoint {
+            policy: Default::default(),
             platform: Platform::Direct {
                 base_url: "https://api.anthropic.com".into(),
             },
@@ -975,6 +981,7 @@ mod tests {
     fn vertex_and_bedrock_shapes() {
         let messages = history();
         let vertex = AnthropicEndpoint {
+            policy: Default::default(),
             platform: Platform::Vertex {
                 project: "p".into(),
                 region: "global".into(),
@@ -997,6 +1004,7 @@ mod tests {
             "https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/anthropic/models/claude-sonnet-5-5:streamRawPredict"
         );
         let bedrock = AnthropicEndpoint {
+            policy: Default::default(),
             platform: Platform::Bedrock {
                 region: "us-west-2".into(),
             },
@@ -1020,6 +1028,7 @@ mod tests {
     #[test]
     fn legacy_models_use_budget_tokens() {
         let endpoint = AnthropicEndpoint {
+            policy: Default::default(),
             platform: Platform::Direct {
                 base_url: "https://api.anthropic.com".into(),
             },
@@ -1040,6 +1049,7 @@ mod compaction_tests {
 
     fn endpoint(base_url: &str) -> AnthropicEndpoint {
         AnthropicEndpoint {
+            policy: Default::default(),
             platform: Platform::Direct {
                 base_url: base_url.into(),
             },

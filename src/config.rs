@@ -86,7 +86,7 @@ pub struct Config {
     /// Project memory: `remember`/`recall` and reminders before each turn (default true).
     pub memory: Option<bool>,
     /// After a turn, a background review of the conversation saves memories and
-    /// creates or improves skills (default true).
+    /// creates or improves skills. Managed providers default to a configured local helper.
     pub learning: Option<bool>,
     /// Review for memories after this many user turns without one saved (default 10).
     pub learning_memory_turns: Option<u32>,
@@ -99,7 +99,7 @@ pub struct Config {
     pub muse_contributor_mode: Option<bool>,
     /// Archive skills mage created when unused for this many days; 0 keeps them (default 30).
     pub skill_archive_days: Option<u64>,
-    /// Have a model name each new session after its first request (default true).
+    /// Have a model name each new session after its first request when enabled or a local helper is configured.
     pub auto_title: Option<bool>,
     /// Keep the prompt cache warm while a session sits idle, for this many minutes
     /// after each turn (a small request every 4½ minutes; off by default).
@@ -206,6 +206,10 @@ pub struct ProviderConfig {
     pub max_output_tokens: Option<u32>,
     /// A local server: shown only when it answers.
     pub local: Option<bool>,
+    pub turn_budget: Option<u64>,
+    pub session_budget: Option<u64>,
+    pub daily_budget: Option<u64>,
+    pub uncached_compact_at: Option<u64>,
     /// Talk to the server's Responses API (`/responses`) instead of chat completions.
     /// Default: for GPT-5 and Codex on api.openai.com.
     pub responses: Option<bool>,
@@ -232,6 +236,10 @@ impl ProviderConfig {
             replay_reasoning,
             max_output_tokens,
             local,
+            turn_budget,
+            session_budget,
+            daily_budget,
+            uncached_compact_at,
             responses
         );
         if self.api_key_env.is_empty() {

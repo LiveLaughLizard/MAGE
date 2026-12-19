@@ -257,7 +257,10 @@ async fn review(
 ) -> anyhow::Result<Vec<String>> {
     // The same tools as the turn, so the cached prefix is reused; what may run is
     // decided here.
-    let specs = crate::agent::turn_specs(config, ctx);
+    let specs = crate::tools::compact::catalog(
+        &crate::agent::turn_specs(config, ctx),
+        &crate::tools::compact::preloaded(true),
+    );
     let offered: HashSet<&str> = specs.iter().map(|s| s.name.as_str()).collect();
     let mut allowed: Vec<&str> =
         ["skill", "search_sessions", "read", "glob", "grep", "list"].to_vec();

@@ -24,6 +24,12 @@ a loopback learning review. Keep the scripted tasks fixed when comparing version
 
 ## Providers (needs an account or key)
 
+- [ ] **Input limits across live providers.** The mock covers Chat Completions,
+  Responses and Anthropic Messages. With a local server and a paid API, request a
+  browser lookup, verify on-demand tool loading, and compare `/usage` with reported
+  cache reads and writes. Set `turn_budget = 1` for just the paid provider and
+  confirm it stops before sending while a local turn still works. Remove the override.
+
 - [ ] **Qwen4 35B on vLLM.** Repeat the live `nova-code` check below with a native
   model ID and the `nova` alias. Try low, minimal and max effort; verify minimal
   disables thinking and max uses xhigh. Compare tokens and retries with a build
@@ -445,6 +451,11 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   in GitHub Actions.
 
 ## Checked
+
+- 2026-12-18 **Local provider usage in the Linux window.** Ran MAGE with Xvfb
+  and software Vulkan against a loopback Chat Completions server. After one
+  list call, `/usage` showed both requests, session and daily totals, and an
+  unchanged prefix. Opening the report sent no further request.
 
 - 2026-12-18 **ChatGPT diagnostics and local questions on Linux.** Used Xvfb,
   software Vulkan and loopback providers in a GPUI window. A two-call turn showed

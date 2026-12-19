@@ -64,13 +64,14 @@ For GPT reasoning models, MAGE sends skill descriptions once and puts the date a
 branch after the reusable instructions. ChatGPT plan requests use the same session ID and
 cache key across turns. When ChatGPT returns a routing token, MAGE reuses it for follow-ups
 within that turn only. Each subagent uses its own transcript ID for routing and
-shares the [input budget](sessions.md#chatgpt-plan-limits) with its parent.
+shares the [input budget](sessions.md#provider-input-limits) with its parent.
 Other Responses API endpoints keep a cache key based on the model,
 instructions and tool names. OpenAI still decides which matching tokens to reuse.
 MAGE uses the known GPT-6 model context windows for [automatic trimming and
 compaction](sessions.md#long-conversations).
 
-On ChatGPT, automatic titles and background learning are off by default. You can
+For all providers where MAGE runs the turn, automatic titles and background
+learning are off by default. You can
 opt in separately with `auto_title = true` and `learning = true`. To use a local
 OpenAI-compatible model instead, start the server and set a top-level option,
 for example `local_helper_model = "ollama/qwen3-coder"`. The provider must point

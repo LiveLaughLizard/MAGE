@@ -184,9 +184,7 @@ pub struct TurnConfig {
     pub context_window: Option<u64>,
     /// Compact when the context passes this share of the window.
     pub compact_at: f64,
-    /// Compact early after repeated expensive ChatGPT plan requests. Zero disables it.
-    pub chatgpt_uncached_compact_at: u64,
-    /// Trim old tool output when the context passes this share of the window.
+    /// Trim old tool output at this fraction of the window, capped at a 40k window.
     pub trim_at: f64,
     /// How many recent tool results trimming leaves whole.
     pub trim_keep: usize,
@@ -374,8 +372,6 @@ pub(crate) fn turn_specs(
     ctx: &ToolContext,
 ) -> Vec<crate::providers::ToolSpec> {
     let mut specs = tools::specs(config.agent, ctx);
-    let compact = crate::providers::family::is_qwen4_35b(&config.model)
-        || config.endpoint.uses_chatgpt_plan();
     // Some models already have the catalog in their instructions. Custom prompts
     // without that catalog still need the full tool description.
     if config.system.contains(crate::context::COMPACT_SKILLS)
@@ -389,7 +385,7 @@ pub(crate) fn turn_specs(
             .as_ref()
             .is_none_or(|a| a.iter().any(|t| t == "task"))
     {
-        specs.extend(env.specs(config.agent, compact));
+        specs.extend(env.specs(config.agent, true));
     }
     // `apply_patch` only for the models trained on it.
     // GPT-5 and Codex edit with `apply_patch` alone (they misuse text replacement);
@@ -413,9 +409,7 @@ pub(crate) fn turn_specs(
         specs.push(crate::delegate::message_main_spec());
         specs.push(crate::delegate::message_agent_spec());
     }
-    if compact {
-        tools::compact::descriptions(&mut specs);
-    }
+    tools::compact::descriptions(&mut specs);
     specs
 }
 
@@ -438,16 +432,11 @@ pub(crate) async fn turn_loop(
             }),
     );
     let mut specs = turn_specs(config, ctx);
-    let mut loaded = std::collections::BTreeSet::new();
+    let mut loaded = tools::compact::preloaded(config.learning.is_some());
     let mut mcp_loaded = tools::mcp_loaded(&ctx.session_id).len();
     let mut steps = 0;
     let mut context = config.context_tokens.max(estimate_tokens(history));
-    let plan = config.endpoint.uses_chatgpt_plan();
-    let uncached_limit = if plan {
-        config.chatgpt_uncached_compact_at
-    } else {
-        0
-    };
+    let uncached_limit = config.endpoint.uncached_compact_at();
     let mut uncached = UncachedContext::default();
     let mut compact_failed = false;
     // After a trim that freed too little, wait for the context to grow before retrying.
@@ -465,7 +454,6 @@ pub(crate) async fn turn_loop(
     // Replies cut off by the output limit, and turns ended on a promise, that the model
     // was sent back to finish.
     let mut length_continuations = 0;
-    let mut stall_nudges = 0;
     // Replies with only thinking (no answer, no call) sent back to act.
     let mut silent_nudges = 0;
     // A local question with no tools, or a sandbox refusal, gets one final reply.
@@ -577,7 +565,7 @@ pub(crate) async fn turn_loop(
         let _ = events.send(AgentEvent::UserContext(text));
     }
 
-    if plan && let Some(short) = compact_completed_turns(history) {
+    if let Some(short) = compact_completed_turns(history) {
         let _ = events.send(AgentEvent::Compacted {
             messages: short.clone(),
             before: context,
@@ -650,19 +638,13 @@ pub(crate) async fn turn_loop(
         // Trim old tool output first: it keeps the conversation itself, and one trim
         // costs one prompt-cache rewrite, so it runs in batches well before compacting.
         // Skipped when Claude clears old tool results itself.
-        let trim_window = if plan {
-            Some(config.context_window.unwrap_or(40_000).min(40_000))
-        } else {
-            config.context_window
-        };
-        if let Some(window) = trim_window
-            && config.trim_at < config.compact_at
+        let window = config.context_window.unwrap_or(40_000).min(40_000);
+        if config.trim_at < config.compact_at
             && context as f64 > window as f64 * config.trim_at
             && context >= trim_retry_at
             && !(config.clear_tool_results && config.endpoint.is_first_party_claude())
         {
-            let claude = matches!(config.endpoint, crate::providers::Endpoint::Anthropic(_));
-            match trim_tool_output(history, config.trim_keep, claude || plan) {
+            match trim_tool_output(history, config.trim_keep, true) {
                 Some((trimmed, outputs, freed)) if freed >= window / 20 => {
                     let _ = events.send(AgentEvent::Trimmed {
                         messages: trimmed.clone(),
@@ -675,6 +657,7 @@ pub(crate) async fn turn_loop(
                 _ => trim_retry_at = context + window / 20,
             }
         }
+        let catalog = tools::compact::catalog(&specs, &loaded);
         // Make room before the conversation outgrows the context window.
         let compact_for_cache = uncached.should_compact() && fallback.is_none() && !final_reply;
         if (compact_for_cache
@@ -686,8 +669,7 @@ pub(crate) async fn turn_loop(
         {
             if compact_for_cache {
                 let _ = events.send(AgentEvent::Notice(
-                    "Compacting early after three ChatGPT requests with large uncached inputs."
-                        .into(),
+                    "Compacting early after three requests with large uncached inputs.".into(),
                 ));
             }
             let outcome = config
@@ -696,7 +678,7 @@ pub(crate) async fn turn_loop(
                 .await;
             notify(events, &outcome.notices);
             let _ = events.send(AgentEvent::Compacting);
-            match compact(config, history, &specs, &client).await {
+            match compact(config, history, &catalog, &client).await {
                 Ok((summary, usage)) => {
                     record_usage(config, ctx, &usage, events);
                     let _ = events.send(AgentEvent::Compacted {
@@ -762,9 +744,7 @@ pub(crate) async fn turn_loop(
             routing = crate::providers::TurnRouting::new(route_id);
             routing_target = fallback;
         }
-        let on_plan = endpoint.uses_chatgpt_plan();
-        let catalog = on_plan.then(|| tools::compact::catalog(&specs, &loaded));
-        let offered = catalog.as_deref().unwrap_or(&specs);
+        let offered = catalog.as_slice();
         let request = endpoint.complete_with_routing(
             &client,
             ChatRequest {
@@ -823,7 +803,7 @@ pub(crate) async fn turn_loop(
                         .into(),
                 ));
                 let _ = events.send(AgentEvent::Compacting);
-                let (summary, usage) = compact(config, history, &specs, &client).await?;
+                let (summary, usage) = compact(config, history, &catalog, &client).await?;
                 record_usage(config, ctx, &usage, events);
                 let _ = events.send(AgentEvent::Compacted {
                     messages: summary.clone(),
@@ -894,7 +874,13 @@ pub(crate) async fn turn_loop(
             let _ = events.send(AgentEvent::Cost(cost.unwrap_or(0.0)));
         } else {
             record_usage(config, ctx, &completion.usage, events);
-            uncached.observe(completion.usage.input_tokens, uncached_limit);
+            uncached.observe(
+                completion
+                    .usage
+                    .input_tokens
+                    .saturating_add(completion.usage.cache_write_tokens),
+                uncached_limit,
+            );
         }
         context = completion.usage.context() + completion.usage.output_tokens;
         if just_compacted {
@@ -982,22 +968,11 @@ pub(crate) async fn turn_loop(
                 let _ = events.send(AgentEvent::Message(message));
                 continue;
             }
-            // Ended on a promise ("I'll now run the tests.") without the tool call: ask for
-            // the call (twice at most). Avoid replaying the prompt on ChatGPT.
-            if !on_plan
-                && stall_nudges < 2
-                && crate::providers::family::of(&config.model)
-                    != crate::providers::family::Family::Claude
-                && let Some(promise) = unkept_promise(&completion.message.text())
-            {
-                stall_nudges += 1;
-                let message = Message::user_text(format!(
-                    "You ended with \"{promise}\" but made no tool call. Make the call now; if \
-                     you're actually finished, give the final answer instead."
+            // Flag an unfinished reply without paying to replay the entire prompt.
+            if unkept_promise(&completion.message.text()).is_some() {
+                let _ = events.send(AgentEvent::Notice(
+                    "The model described a next step but stopped without calling a tool.".into(),
                 ));
-                history.push(message.clone());
-                let _ = events.send(AgentEvent::Message(message));
-                continue;
             }
             if misquote_nudges < 1
                 && let Some(note) = misquoted(history, &completion.message.text())
@@ -1276,8 +1251,7 @@ pub(crate) async fn turn_loop(
                 // Only batch adjacent independent lookups. A write, shell, or other
                 // call is a barrier. Authorization and hook results stay in order.
                 let independent = |p: &Prepared| {
-                    on_plan
-                        && p.repeats < LOOP_REFUSE
+                    p.repeats < LOOP_REFUSE
                         && matches!(
                             p.name.as_str(),
                             "read"
@@ -1313,7 +1287,7 @@ pub(crate) async fn turn_loop(
                         crate::org::get().refusal(&format!("The {name} tool")),
                         tools::title(name, &p.input),
                     ),
-                    (_, "load_tools") if on_plan => {
+                    (_, "load_tools") => {
                         let available =
                             offered
                                 .iter()
@@ -1417,7 +1391,7 @@ pub(crate) async fn turn_loop(
             {
                 output.content = replacement;
             }
-            if on_plan && ctx.trim_output && !output.is_error && !output.sandbox_blocked {
+            if ctx.trim_output && !output.is_error && !output.sandbox_blocked {
                 let duplicate = matches!(
                     name.as_str(),
                     "read"
@@ -1783,7 +1757,7 @@ pub fn estimate_tokens(history: &[Message]) -> u64 {
     (chars / 4) as u64
 }
 
-/// For a long ChatGPT session, keep a local digest of completed turns. Preserve
+/// For a long session, keep a local digest of completed turns. Preserve
 /// roles and the entire new request, including attachments. Never split a tool round.
 fn compact_completed_turns(history: &[Message]) -> Option<Vec<Message>> {
     let (current, prior) = history.split_last()?;
@@ -1793,6 +1767,10 @@ fn compact_completed_turns(history: &[Message]) -> Option<Vec<Message>> {
             .iter()
             .any(|p| matches!(p, Part::ToolResult { .. }))
         || estimate_tokens(prior) < 12_000
+        || prior
+            .iter()
+            .flat_map(|m| &m.parts)
+            .any(|p| matches!(p, Part::Compaction { .. }))
     {
         return None;
     }
@@ -2620,7 +2598,10 @@ pub async fn warm_cache(
     ctx: ToolContext,
 ) -> anyhow::Result<Usage> {
     config.budget.bind(&ctx.session_id);
-    let specs = turn_specs(&config, &ctx);
+    let specs = tools::compact::catalog(
+        &turn_specs(&config, &ctx),
+        &tools::compact::preloaded(config.learning.is_some()),
+    );
     history.push(Message::user_text(
         "(This is an automatic keep-alive request to keep the prompt cache warm, not a \
          message from the user. Reply with just: ok)",

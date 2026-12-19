@@ -46,6 +46,7 @@ pub enum ReasoningParam {
 
 #[derive(Clone, Debug)]
 pub struct OpenAiEndpoint {
+    pub policy: super::budget::Policy,
     pub base_url: String,
     pub auth: Auth,
     pub headers: Vec<(String, String)>,
@@ -431,10 +432,12 @@ impl OpenAiEndpoint {
             return super::responses::complete(self, client, request, sink, routing).await;
         }
         let url = self.url("chat/completions");
-        let body = serde_json::to_vec(&self.body(&request))?;
+        let (body, meter) =
+            super::budget::Meter::prepare(&self.policy, &request, &self.body(&request), routing)?;
         super::dump_request(&body);
         let response = super::send_with_retry(
             || async {
+                meter.reserve()?;
                 let builder = client
                     .post(&url)
                     .header("content-type", "application/json")
@@ -444,7 +447,9 @@ impl OpenAiEndpoint {
             self.key_ring(),
         )
         .await?;
-        read_stream(response, sink, request_model).await
+        let completion = read_stream(response, sink, request_model).await?;
+        meter.finish(completion.usage);
+        Ok(completion)
     }
 }
 
@@ -817,6 +822,7 @@ mod tests {
 
     fn endpoint(reasoning: ReasoningParam, replay: bool) -> OpenAiEndpoint {
         OpenAiEndpoint {
+            policy: Default::default(),
             base_url: "http://x/v1".into(),
             auth: Auth::None,
             headers: vec![],

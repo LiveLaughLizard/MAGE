@@ -11,7 +11,8 @@ use crate::providers::Usage;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS plan_requests (
     id INTEGER PRIMARY KEY, turn TEXT NOT NULL, session TEXT NOT NULL, day INTEGER NOT NULL,
-    input INTEGER NOT NULL, estimate INTEGER NOT NULL, cached INTEGER, diagnostic TEXT NOT NULL);
+    input INTEGER NOT NULL, estimate INTEGER NOT NULL, cached INTEGER, diagnostic TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT 'chatgpt');
 CREATE INDEX IF NOT EXISTS plan_turn ON plan_requests(turn);
 CREATE INDEX IF NOT EXISTS plan_session ON plan_requests(session);
 CREATE INDEX IF NOT EXISTS plan_day ON plan_requests(day);
@@ -50,6 +51,24 @@ impl UsageLog {
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
+        // Older releases recorded only ChatGPT. Recheck under the write lock
+        // in case another window upgraded the database while we waited.
+        let needs_upgrade = || {
+            db.prepare("SELECT provider FROM plan_requests LIMIT 0")
+                .is_err()
+        };
+        if needs_upgrade() {
+            let tx = rusqlite::Transaction::new_unchecked(
+                &db,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            if needs_upgrade() {
+                tx.execute_batch(
+                    "ALTER TABLE plan_requests ADD COLUMN provider TEXT NOT NULL DEFAULT 'chatgpt'",
+                )?;
+            }
+            tx.commit()?;
+        }
         Ok(UsageLog { db: Mutex::new(db) })
     }
 
@@ -107,16 +126,24 @@ impl UsageLog {
             ));
         }
         let day = chrono::Utc::now().timestamp().div_euclid(86400);
-        let (total, today): (i64, i64) = db.query_row(
-            "SELECT (SELECT COALESCE(SUM(input),0) FROM plan_requests WHERE session=?),
-                    (SELECT COALESCE(SUM(input),0) FROM plan_requests WHERE day=?)",
-            params![session, day],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+        let mut totals = db.prepare(
+            "SELECT provider, SUM(CASE WHEN session=?1 THEN input ELSE 0 END),
+             SUM(CASE WHEN day=?2 THEN input ELSE 0 END)
+             FROM plan_requests WHERE session=?1 OR day=?2 GROUP BY provider ORDER BY provider",
         )?;
-        if total > 0 || today > 0 {
-            report.push_str(&format!("\nChatGPT input used or reserved since tracking began\n{total} this session    {today} today across sessions (UTC)\n"));
-            let mut query = db.prepare("SELECT estimate,cached,diagnostic FROM plan_requests WHERE session=? ORDER BY id DESC LIMIT 6")?;
-            let mut rows = query.query([session])?;
+        let mut providers = totals.query(params![session, day])?;
+        let mut query = db.prepare("SELECT estimate,cached,diagnostic FROM plan_requests WHERE session=? AND provider=? ORDER BY id DESC LIMIT 6")?;
+        while let Some(row) = providers.next()? {
+            let provider: String = row.get(0)?;
+            let total: i64 = row.get(1)?;
+            let today: i64 = row.get(2)?;
+            let label = if provider == "chatgpt" {
+                "ChatGPT"
+            } else {
+                &provider
+            };
+            report.push_str(&format!("\n{label} input used or reserved since tracking began\n{total} this session    {today} today across sessions (UTC)\n"));
+            let mut rows = query.query(params![session, provider])?;
             while let Some(row) = rows.next()? {
                 let cached = row
                     .get::<_, Option<i64>>(1)?
@@ -254,6 +281,25 @@ pub fn report(days: i64, project: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_reservations_stay_with_chatgpt() {
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        Connection::open(&path).unwrap().execute_batch(
+            "CREATE TABLE plan_requests(id INTEGER PRIMARY KEY, turn TEXT, session TEXT, day INTEGER, input INTEGER, estimate INTEGER, cached INTEGER, diagnostic TEXT);
+             INSERT INTO plan_requests VALUES(1,'t','s',0,42,100,58,'old');"
+        ).unwrap();
+        for _ in 0..2 {
+            let log = UsageLog::open_at(&path).unwrap();
+            let report = log.session_report("s").unwrap();
+            assert!(
+                report.contains("ChatGPT input")
+                    && report.contains("42 this session")
+                    && report.contains("58 cached")
+            );
+        }
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn records_and_totals() {

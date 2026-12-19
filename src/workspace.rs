@@ -143,12 +143,12 @@ impl Workspace {
 
     pub fn learning_enabled(&self, selection: &Selection) -> bool {
         self.config.learning.unwrap_or_else(|| {
-            let plan = selection
-                .model
-                .as_deref()
-                .and_then(|m| self.registry.resolve(m).ok())
-                .is_some_and(|(p, _)| p.endpoint.uses_chatgpt_plan());
-            !plan || self.local_helper().is_ok()
+            self.local_helper().is_ok()
+                || selection
+                    .model
+                    .as_deref()
+                    .and_then(|m| self.registry.resolve(m).ok())
+                    .is_some_and(|(p, _)| p.endpoint.runs_its_own_turns())
         })
     }
 
@@ -161,8 +161,7 @@ impl Workspace {
         selection: &Selection,
         budget: Option<crate::providers::budget::InputBudget>,
     ) -> anyhow::Result<TurnConfig> {
-        let budget =
-            budget.unwrap_or_else(|| crate::providers::budget::InputBudget::new(&self.config));
+        let budget = budget.unwrap_or_else(crate::providers::budget::InputBudget::new);
         let model_ref = selection.model.as_deref().ok_or_else(|| {
             anyhow::anyhow!(
                 "no model available: set a provider API key (e.g. ANTHROPIC_API_KEY, OPENAI_API_KEY) \
@@ -170,8 +169,8 @@ impl Workspace {
             )
         })?;
         let (provider, model) = self.registry.resolve(model_ref)?;
-        let plan = provider.endpoint.uses_chatgpt_plan();
-        let helper = if plan && self.config.local_helper_model.is_some() {
+        let managed = !provider.endpoint.runs_its_own_turns();
+        let helper = if managed && self.config.local_helper_model.is_some() {
             Some(self.local_helper()?)
         } else {
             None
@@ -194,7 +193,7 @@ impl Workspace {
             Some(note) => system + &note,
             None => system,
         };
-        let system = if plan {
+        let system = if managed {
             format!(
                 "{system}\nBatch independent tool calls in one response. Read only the needed lines. Avoid repeat reads, empty polling and progress-only replies. Act with tools or give the final answer."
             )
@@ -257,7 +256,6 @@ impl Workspace {
             approval_timeout: None,
             context_window: self.registry.caps(&model_ref).context,
             compact_at: self.config.compact_at.unwrap_or(0.8).clamp(0.3, 0.95),
-            chatgpt_uncached_compact_at: self.config.chatgpt_uncached_compact_at.unwrap_or(96_000),
             trim_at: self.config.trim_at.unwrap_or(0.6).clamp(0.2, 1.0),
             trim_keep: self.config.trim_keep.unwrap_or(6),
             server_compaction: self.config.server_compaction.unwrap_or(false),
@@ -269,7 +267,10 @@ impl Workspace {
                 .learning_enabled(selection)
                 .then(|| crate::learn::Settings::from_config(&self.config))
                 .flatten(),
-            titles: self.config.auto_title.unwrap_or(!plan || helper.is_some()),
+            titles: self
+                .config
+                .auto_title
+                .unwrap_or(!managed || helper.is_some()),
             helper,
             fallbacks: self
                 .config

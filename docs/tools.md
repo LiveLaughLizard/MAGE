@@ -7,13 +7,16 @@
 (the boards in the window: list, read, add, move, comment on and update cards), and the
 memory tools. The Plan agent gets the read-only ones.
 
-## ChatGPT input savings
+## Input savings
 
-ChatGPT receives short tool descriptions. It can request specialized tools such as
+Every model that uses MAGE’s tools receives short descriptions. It can request specialized tools such as
 the browser, session search or skill editing with `load_tools`. It can request
 several names at once. The definitions join the next request for the rest of the
 turn. Normal permissions still apply. MAGE runs up to four adjacent independent
-lookups together and returns their results in call order.
+lookups together and returns their results in call order. With learning enabled,
+review tools load up front so the review can reuse the same prompt prefix. If the
+model promises another step and ends the reply without a tool call, MAGE shows a
+notice and skips the automatic retry.
 
 With `trim_output` enabled, identical recent results can be replaced by a short
 notice. MAGE still runs the command or reads the file to check for changes. For

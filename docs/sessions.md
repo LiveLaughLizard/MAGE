@@ -2,8 +2,9 @@
 
 ## Long conversations
 
-At 60% of the model's context window, MAGE trims old tool output: all but the six most
-recent results become a one-line note, while the calls themselves stay, so the model
+MAGE trims old tool output at 60% of the smaller of the model's context window
+and 40,000 tokens. All but the six most recent results become a one-line note.
+The calls themselves stay, so the model
 knows what it ran and can run it again. Trimming happens in batches, so the prompt cache
 is rewritten once per batch rather than on every turn. At 80%, MAGE summarizes the
 conversation and carries on from the summary; `/compact` does that by hand.
@@ -19,44 +20,58 @@ compact_at = 0.8
 `trim_keep` is how many recent tool results stay whole. To turn trimming off, set
 `trim_at` to the same value as `compact_at` or higher.
 
-### ChatGPT plan limits
+### Provider input limits
 
-MAGE checks three limits on uncached ChatGPT input. These are the defaults
-in `config.toml` at the top level.
+MAGE tracks uncached input separately for each provider ID. Models on the same
+provider share its limits. For example, these are the hosted defaults in
+`config.toml` applied to Anthropic.
 
 ```toml
-chatgpt_turn_budget = 50000
-chatgpt_session_budget = 250000
-chatgpt_daily_budget = 500000
+[provider.anthropic]
+turn_budget = 50000
+session_budget = 250000
+daily_budget = 500000
+uncached_compact_at = 96000
 ```
 
-Set any one to `0` to disable that limit. Subagents, automatic goal continuations,
-titles, summaries, prompt hooks and learning reviews share the turn allowance when
-they use ChatGPT. A new prompt starts a new turn. A new session resets the session
-allowance. The daily limit resets at midnight UTC. Windows and headless processes
-sharing the same MAGE data directory use the same counters. Separate profiles with
-their own data directories have independent limits. Counting begins with the first
-request using this version. Earlier usage history stays in the report.
+Use the same keys under any provider, including `[provider.chatgpt]`. Set a
+limit to `0` to disable it. Existing top-level `chatgpt_turn_budget`,
+`chatgpt_session_budget`, `chatgpt_daily_budget` and `chatgpt_uncached_compact_at`
+still work. Provider settings take precedence. Existing ChatGPT reservations carry over.
+
+Local providers and loopback servers start with all three budgets disabled.
+For a proxy on localhost that forwards to a paid API, set `local = false` or
+set explicit limits. ChatGPT sign-in always uses hosted defaults. Claude Code,
+ACP agents and Muse Code run their own turns outside these controls. Connection
+tests also run outside session budgets.
+
+A new prompt starts a new turn. Subagents, goal continuations, titles, summaries,
+prompt hooks and learning reviews share the turn allowance for each provider they
+use. A new session resets the session allowance. The daily limit resets at midnight
+UTC. Windows and headless processes sharing a MAGE data directory share counters.
+Separate data directories have independent limits.
 
 MAGE displays an estimate before sending requests of 12,000 input tokens or more.
 Open `/usage` to check reservations, actual cache reads and recent prefix changes.
 
 Before each send, MAGE reserves an estimate for the full request, including tools
 and instructions, assuming no cache hit. If it won't fit, MAGE stops that request.
-After a reply, only the reported uncached input counts. Interrupted requests and
-replies without usage keep their reservation. Estimates can be high or low, so MAGE
+After a reply, reported uncached input and cache writes count. Cache reads are
+excluded. Interrupted requests and replies without usage keep their reservation.
+Estimates can be high or low, so MAGE
 can stop early or a response can put it over the limit. This setting doesn't measure
 your remaining weekly quota or limit output tokens.
 
 When earlier turns reach about 12,000 tokens, MAGE keeps excerpts of recent dialogue
 and the full new request. It omits old tool activity, reasoning and attachments
-without asking a model for a summary. The transcript stays visible, but you may need
-to repeat older details. During a turn, the default trimming threshold on ChatGPT is
+without asking a model for a summary. Histories containing a provider’s signed
+compaction block keep that block and skip this local step. The transcript stays
+visible, but you may need to repeat older details. During a turn, the default trimming threshold is
 at most 24,000 tokens. The budget and these context settings work independently.
 
 With a higher budget, MAGE can also compact early if three consecutive requests in the
 same turn each report at least 96,000 uncached input tokens. One cold request doesn't
-trigger it. Set `chatgpt_uncached_compact_at` to change the threshold, or to `0` to
+trigger it. Set the provider’s `uncached_compact_at` to change the threshold, or to `0` to
 disable this extra trigger.
 
 For a model MAGE doesn't know, set its context window size so these limits work:

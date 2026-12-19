@@ -635,6 +635,7 @@ fn build_one(id: &str, config: &ProviderConfig) -> Result<Endpoint, String> {
                 }
             };
             Ok(Endpoint::Anthropic(AnthropicEndpoint {
+                policy: super::budget::Policy::new(id, config),
                 platform: Platform::Direct { base_url },
                 auth,
                 headers,
@@ -676,6 +677,7 @@ fn build_one(id: &str, config: &ProviderConfig) -> Result<Endpoint, String> {
                 return Err("add a Bedrock API key or an AWS profile".into());
             };
             Ok(Endpoint::Anthropic(AnthropicEndpoint {
+                policy: super::budget::Policy::new(id, config),
                 platform: Platform::Bedrock { region },
                 auth,
                 headers,
@@ -688,6 +690,7 @@ fn build_one(id: &str, config: &ProviderConfig) -> Result<Endpoint, String> {
                 .clone()
                 .ok_or("add your Google Cloud project ID")?;
             Ok(Endpoint::Anthropic(AnthropicEndpoint {
+                policy: super::budget::Policy::new(id, config),
                 platform: Platform::Vertex {
                     project,
                     region: config.region.clone().unwrap_or_else(|| "global".into()),
@@ -741,6 +744,7 @@ fn build_one(id: &str, config: &ProviderConfig) -> Result<Endpoint, String> {
                 _ => ReasoningParam::Effort,
             };
             Ok(Endpoint::OpenAi(OpenAiEndpoint {
+                policy: super::budget::Policy::new(id, config),
                 base_url,
                 auth,
                 headers,
@@ -800,6 +804,16 @@ impl Registry {
             // The organisation's policy can name the only providers allowed.
             .filter(|(id, _)| crate::org::get().allows_provider(id))
             .map(|(id, provider)| {
+                let mut provider = provider;
+                if id == "chatgpt" {
+                    provider.turn_budget = provider.turn_budget.or(config.chatgpt_turn_budget);
+                    provider.session_budget =
+                        provider.session_budget.or(config.chatgpt_session_budget);
+                    provider.daily_budget = provider.daily_budget.or(config.chatgpt_daily_budget);
+                    provider.uncached_compact_at = provider
+                        .uncached_compact_at
+                        .or(config.chatgpt_uncached_compact_at);
+                }
                 let name = provider.name.clone().unwrap_or_else(|| id.clone());
                 let local = provider.local == Some(true);
                 let models: Vec<ModelInfo> = provider
@@ -833,6 +847,7 @@ impl Registry {
                         id,
                         name,
                         endpoint: Endpoint::OpenAi(OpenAiEndpoint {
+                            policy: Default::default(),
                             base_url: String::new(),
                             auth: openai::Auth::None,
                             headers: vec![],

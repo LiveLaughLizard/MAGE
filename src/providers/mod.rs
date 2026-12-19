@@ -284,8 +284,12 @@ pub enum Endpoint {
 }
 
 impl Endpoint {
-    pub fn uses_chatgpt_plan(&self) -> bool {
-        matches!(self, Self::OpenAi(endpoint) if endpoint.uses_chatgpt_plan())
+    pub fn uncached_compact_at(&self) -> u64 {
+        match self {
+            Self::OpenAi(e) => e.policy.uncached_compact_at,
+            Self::Anthropic(e) => e.policy.uncached_compact_at,
+            _ => 0,
+        }
     }
 
     /// Whether the endpoint is Anthropic's own API, which offers server-side compaction
@@ -419,7 +423,9 @@ impl Endpoint {
             };
             let result = match self {
                 Endpoint::Anthropic(endpoint) => {
-                    endpoint.complete(client, attempt, &mut counting).await
+                    endpoint
+                        .complete(client, attempt, &mut counting, routing)
+                        .await
                 }
                 Endpoint::OpenAi(endpoint) => {
                     endpoint
@@ -801,6 +807,7 @@ mod tests {
 
     fn openai(reasoning: ReasoningParam) -> Endpoint {
         Endpoint::OpenAi(OpenAiEndpoint {
+            policy: Default::default(),
             base_url: "http://x/v1".into(),
             auth: Auth::None,
             headers: vec![],

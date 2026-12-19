@@ -232,75 +232,6 @@ pub(crate) fn body(request: &ChatRequest<'_>) -> Value {
     body
 }
 
-/// Compare the serialized fields that matter for prefix reuse. Only fingerprints
-/// live in memory. The usage log records the category and position of a change.
-#[derive(Default)]
-struct Prefix {
-    settings: u64,
-    tools: u64,
-    items: Vec<u64>,
-}
-
-impl Prefix {
-    fn from_body(body: &Value) -> Self {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        fn fingerprint(value: &Value) -> u64 {
-            let mut h = DefaultHasher::new();
-            value.hash(&mut h);
-            h.finish()
-        }
-        Self {
-            settings: fingerprint(&json!([
-                body["model"],
-                body["reasoning"],
-                body["prompt_cache_key"],
-                body["text"]
-            ])),
-            tools: fingerprint(&body["tools"]),
-            items: body["input"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(fingerprint)
-                .collect(),
-        }
-    }
-
-    fn compare(&self, next: &Self) -> String {
-        if self.settings != next.settings {
-            return "Model, routing or settings changed".into();
-        }
-        if self.tools != next.tools {
-            return "Tool definitions changed".into();
-        }
-        match self.items.iter().zip(&next.items).position(|(a, b)| a != b) {
-            Some(0) => "Instructions changed".into(),
-            Some(i) => format!("First change at input item {}", i + 1),
-            None if self.items.len() > next.items.len() => "Input shortened".into(),
-            None => format!("Prefix unchanged ({} items)", self.items.len()),
-        }
-    }
-}
-
-fn diagnose(route: &str, body: &Value) -> String {
-    use std::sync::{Mutex, OnceLock};
-    static LAST: OnceLock<Mutex<BTreeMap<String, Prefix>>> = OnceLock::new();
-    let next = Prefix::from_body(body);
-    let mut last = LAST
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if last.len() >= 128 && !last.contains_key(route) {
-        last.pop_first();
-    }
-    let note = last.get(route).map_or_else(
-        || "First request in this process".into(),
-        |prior| prior.compare(&next),
-    );
-    last.insert(route.to_owned(), next);
-    note
-}
-
 pub(crate) async fn complete(
     endpoint: &OpenAiEndpoint,
     client: &reqwest::Client,
@@ -314,6 +245,7 @@ pub(crate) async fn complete(
     // The ChatGPT backend uses session-id for cache affinity, independently of the
     // request body's routing key. Other Responses endpoints retain their own behavior.
     let plan = endpoint.uses_chatgpt_plan();
+    let route = routing;
     let routing = routing.filter(|_| plan);
     if let Some(routing) = routing {
         body["prompt_cache_key"] = json!(routing.session_id);
@@ -344,34 +276,10 @@ pub(crate) async fn complete(
             _ => {}
         }
     }
-    let diagnostic = routing.map_or_else(
-        || "Auxiliary request".into(),
-        |route| diagnose(route.session_id, &body),
-    );
-    let reservation = std::sync::atomic::AtomicI64::new(0);
-    let body = bytes::Bytes::from(serde_json::to_vec(&body)?);
-    // Include instructions and tool schemas. Encoded images are charged by size
-    // in pixels, so count them separately from the JSON text.
-    let budget = request.budget.filter(|_| plan);
-    let mut estimate = 0;
-    if budget.is_some() {
-        let mut bytes = body.len();
-        for part in request.messages.iter().flat_map(|m| &m.parts) {
-            if let Part::Image { data, .. } = part {
-                bytes = bytes.saturating_sub(data.len());
-                estimate += 1600;
-            }
-        }
-        estimate += (bytes as u64).div_ceil(3);
-    }
+    let (body, meter) = super::budget::Meter::prepare(&endpoint.policy, &request, &body, route)?;
     let response = super::send_with_retry(
         || async {
-            if let Some(budget) = budget {
-                reservation.store(
-                    budget.reserve(estimate, &diagnostic)?,
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-            }
+            meter.reserve()?;
             super::dump_request(&body);
             let mut builder = client
                 .post(&url)
@@ -395,15 +303,7 @@ pub(crate) async fn complete(
     }
     let completion =
         read_stream(response, sink, super::family::stream_idle(&model), &model).await?;
-    if budget.is_some()
-        && let Err(error) = super::budget::settle(
-            &crate::usage::get().db(),
-            reservation.into_inner(),
-            completion.usage,
-        )
-    {
-        tracing::warn!("Could not settle the ChatGPT reservation. {error}");
-    }
+    meter.finish(completion.usage);
     Ok(completion)
 }
 
@@ -609,28 +509,6 @@ async fn read_stream(
 mod tests {
     use super::*;
     use crate::providers::ToolSpec;
-
-    #[test]
-    fn diagnoses_prefix_changes_without_recording_content() {
-        let mut body = json!({"model":"gpt","tools":["read"],"input":["instructions","secret"]});
-        let initial = Prefix::from_body(&body);
-        body["input"].as_array_mut().unwrap().push(json!("next"));
-        assert!(
-            initial
-                .compare(&Prefix::from_body(&body))
-                .contains("unchanged")
-        );
-        body["input"][1] = json!("changed");
-        assert_eq!(
-            initial.compare(&Prefix::from_body(&body)),
-            "First change at input item 2"
-        );
-        body["tools"] = json!([]);
-        assert_eq!(
-            initial.compare(&Prefix::from_body(&body)),
-            "Tool definitions changed"
-        );
-    }
 
     #[test]
     fn effort_matches_the_model() {

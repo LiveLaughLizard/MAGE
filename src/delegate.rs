@@ -1085,7 +1085,6 @@ fn start(
         trim_at: config.trim_at,
         trim_keep: config.trim_keep,
         server_compaction: config.server_compaction,
-        chatgpt_uncached_compact_at: config.chatgpt_uncached_compact_at,
         clear_tool_results: config.clear_tool_results,
         server_web_search: config.server_web_search,
         context_tokens: 0,

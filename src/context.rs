@@ -321,9 +321,7 @@ impl SystemPrompt<'_> {
     }
 
     pub fn render(&self) -> String {
-        use crate::providers::family::{self, Family};
-        let qwen = family::is_qwen4_35b(self.model);
-        let compact = qwen || family::of(self.model) == Family::OpenAiReasoning;
+        let qwen = crate::providers::family::is_qwen4_35b(self.model);
         let mut out = String::from(if qwen { QWEN4_PROMPT } else { BASE_PROMPT });
         if qwen {
             if self.agent == Agent::Build {
@@ -337,11 +335,8 @@ impl SystemPrompt<'_> {
                 Search prior work with search_sessions. Never store secrets.\n",
             );
         }
-        if !compact {
-            self.environment(&mut out);
-        }
         let offered: Vec<&Skill> = self.skills.iter().filter(|s| !s.user_only).collect();
-        if compact && !offered.is_empty() {
+        if !offered.is_empty() {
             out.push_str(COMPACT_SKILLS);
             for skill in offered {
                 let description = if qwen {
@@ -356,18 +351,6 @@ impl SystemPrompt<'_> {
                 };
                 out.push_str(&format!("- {}: {description}{suffix}\n", skill.name));
             }
-        } else if !offered.is_empty() {
-            out.push_str(
-                "\n# Skills\nSkills provide specialized instructions for particular tasks. \
-                 When a task matches a skill's description, load it with the `skill` tool first.\n<available_skills>\n",
-            );
-            for skill in offered {
-                out.push_str(&format!(
-                    "<skill><name>{}</name><description>{}</description></skill>\n",
-                    skill.name, skill.description
-                ));
-            }
-            out.push_str("</available_skills>\n");
         }
 
         if !qwen {
@@ -390,9 +373,7 @@ impl SystemPrompt<'_> {
         }
 
         // Keep the date and branch after the cacheable instructions and skill catalog.
-        if compact {
-            self.environment(&mut out);
-        }
+        self.environment(&mut out);
         if self.agent == Agent::Plan {
             out.push('\n');
             out.push_str(PLAN_PROMPT);
@@ -433,6 +414,7 @@ mod tests {
         prompt.model = "node/qwen3-coder";
         let other = prompt.render();
         assert!(other.starts_with(BASE_PROMPT));
+        assert!(other.find(&instructions[0].content).unwrap() < other.find(ENV_HEADER).unwrap());
         assert!(build.len() * 2 < other.len());
     }
 }

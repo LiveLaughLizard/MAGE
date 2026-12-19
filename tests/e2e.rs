@@ -2274,6 +2274,68 @@ fn fake_chatgpt_auth() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>
     (address, seen)
 }
 
+#[test]
+fn managed_providers_defer_tools_and_enforce_their_own_limits() {
+    let env = Env::new("managed-input");
+    for (id, kind, responses) in [
+        ("chat", "openai", false),
+        ("answers", "openai", true),
+        ("messages", "anthropic", false),
+    ] {
+        let model = format!("{id}/mock");
+        let configure = |limit: u64| {
+            std::fs::write(env.root.join("config/config.toml"),format!(
+                "[provider.{id}]\nkind='{kind}'\nauth='none'\nbase_url='{}'\nresponses={responses}\nmodels=['mock']\ndaily_budget={limit}\n",mock_url()
+            )).unwrap();
+        };
+        let run = || {
+            env.command_with(&model, "say: hello", &[])
+                .output()
+                .unwrap()
+        };
+        configure(50_000);
+        let before = env.requests().len();
+        let reply = run();
+        assert!(
+            reply.status.success(),
+            "{}",
+            String::from_utf8_lossy(&reply.stdout)
+        );
+        let requests = env.requests();
+        assert_eq!(requests.len(), before + 1);
+        let request: Value = serde_json::from_str(requests.last().unwrap()).unwrap();
+        let names: Vec<_> = request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| {
+                tool["name"]
+                    .as_str()
+                    .or_else(|| tool["function"]["name"].as_str())
+            })
+            .collect();
+        assert!(
+            names.contains(&"load_tools") && !names.contains(&"browser"),
+            "{names:?}"
+        );
+        configure(1);
+        let denied = run();
+        assert!(
+            String::from_utf8_lossy(&denied.stdout)
+                .contains(&format!("[provider.{id}] daily_budget"))
+        );
+        let db = rusqlite::Connection::open(env.root.join("data/mage.db")).unwrap();
+        let (count, settled): (i64, i64) = db
+            .query_row(
+                "SELECT COUNT(*),COUNT(cached) FROM plan_requests WHERE provider=?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((count, settled), (1, 1), "{id}");
+    }
+}
+
 /// A deterministic cost regression test. The mock counts bytes/4 for input.
 /// All credentials and requests are confined to this test's loopback servers.
 #[test]

@@ -1,4 +1,4 @@
-//! Compact tool help for Qwen4 and ChatGPT. Preserve tool selection, dynamic catalogs and schema
+//! Compact tool help for managed providers. Preserve tool selection, dynamic catalogs and schema
 //! constraints. Only remove field help covered by the summary or field names.
 
 use crate::providers::ToolSpec;
@@ -107,6 +107,23 @@ fn strip_field_help(schema: &mut serde_json::Value) {
     if let Some(items) = schema.get_mut("items") {
         strip_field_help(items);
     }
+}
+
+/// Keep the review tools in the shared prefix when automatic learning is enabled.
+pub fn preloaded(learning: bool) -> std::collections::BTreeSet<String> {
+    if !learning {
+        return Default::default();
+    }
+    [
+        "skill_manage",
+        "search_sessions",
+        "remember",
+        "recall",
+        "user_profile",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
 }
 
 /// Only advertise tools the caller is already authorized to offer. Keep the
