@@ -63,7 +63,9 @@ a loopback learning review. Keep the scripted tasks fixed when comparing version
   `/usage` prefix changes with actual cache reads. Verify that a second window
   stops at a shared daily limit and check reset at midnight UTC.
 - [ ] **ChatGPT input limits on a live account.** Resume a long session and confirm
-  the local excerpts retain enough context for a follow-up. Set a small
+  the local excerpts retain enough context for a follow-up. With default settings,
+  check that a large web research turn continues after a warning and compare
+  the estimate with the actual cache reads in `/usage`. Set a small
   `chatgpt_turn_budget`, delegate a task, and compare the stop notice with the
   requests in `/usage`. Check how the estimate compares with provider counts
   for code, non-English prompts and screenshots.
@@ -451,6 +453,12 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   in GitHub Actions.
 
 ## Checked
+
+- 2026-12-18 **Research turns over the default warning threshold on Linux.**
+  Used the MAGE window under Xvfb with software Vulkan and a mock ChatGPT
+  endpoint. Loaded webfetch and fetched three loopback pages. The final request
+  included all three 56,622-byte results and the turn completed. The headless
+  test also checks the warning and that explicit budgets still block requests.
 
 - 2026-12-18 **Local provider usage in the Linux window.** Ran MAGE with Xvfb
   and software Vulkan against a loopback Chat Completions server. After one

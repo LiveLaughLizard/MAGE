@@ -1990,9 +1990,12 @@ fn the_kanban_tool_uses_this_computers_boards() {
     assert!(env.root.join("data/kanban").exists());
 }
 
-/// A memory service that answers every request with `answer`; the paths it was sent.
-fn memory_service(answer: &'static str) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+/// Return a loopback server with a fixed reply and a record of the paths it received.
+fn fixed_server(
+    answer: impl Into<String>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{Read, Write};
+    let answer = answer.into();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2044,7 +2047,7 @@ fn memory_service(answer: &'static str) -> (String, std::sync::Arc<std::sync::Mu
 #[test]
 fn an_outside_memory_service_gets_memories_and_adds_to_the_reminder() {
     let env = Env::new("memory-service");
-    let (base, seen) = memory_service(r#"{"results": [{"memory": "Prefers tabs in Makefiles."}]}"#);
+    let (base, seen) = fixed_server(r#"{"results": [{"memory": "Prefers tabs in Makefiles."}]}"#);
     std::fs::write(
         env.root.join("config/config.toml"),
         format!("[memory_service]\nkind = \"mem0\"\napi_key = \"k\"\nbase_url = \"{base}\"\n"),
@@ -2417,6 +2420,29 @@ fn chatgpt_input_efficiency() {
         bytes / 4
     );
     assert!(bytes < 42_000);
+
+    // Three full web pages pushed a real follow-up above the default turn threshold.
+    let page = format!("start{}end", "x".repeat(56_000));
+    let (base, seen) = fixed_server(page.clone());
+    let fetches: Vec<_> = (0..3)
+        .map(|i| json!(["webfetch",{"url":format!("{base}/{i}")}]))
+        .collect();
+    let output = invoke(
+        &steps(json!([["load_tools",{"names":["webfetch"]}],fetches])),
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("turn warning threshold"));
+    assert_eq!(seen.lock().unwrap().len(), 3);
+    let sent = requests.try_iter().collect::<Vec<_>>();
+    assert_eq!(sent.len(), 3);
+    let pages = sent.last().unwrap().body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["output"].as_str() == Some(&page))
+        .count();
+    assert_eq!(pages, 3);
 
     // Resume in another process. A denied send must never reach the server.
     configure("chatgpt_session_budget=1");

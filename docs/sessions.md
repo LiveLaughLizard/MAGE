@@ -23,27 +23,32 @@ compact_at = 0.8
 ### Provider input limits
 
 MAGE tracks uncached input separately for each provider ID. Models on the same
-provider share its limits. For example, these are the hosted defaults in
-`config.toml` applied to Anthropic.
+provider share its counters. Hosted providers warn at 50,000 tokens per turn,
+250,000 per session and 500,000 per UTC day. **These warnings let the request
+continue.** Each appears at most once per provider per turn. Local providers
+and loopback servers have no default warnings unless you use ChatGPT sign-in.
+
+To stop a request before it could exceed a budget, set an explicit limit in
+`config.toml`. For example, this enforces a daily limit on Anthropic while
+keeping the default turn and session warnings.
 
 ```toml
 [provider.anthropic]
-turn_budget = 50000
-session_budget = 250000
 daily_budget = 500000
-uncached_compact_at = 96000
 ```
 
-Use the same keys under any provider, including `[provider.chatgpt]`. Set a
-limit to `0` to disable it. Existing top-level `chatgpt_turn_budget`,
-`chatgpt_session_budget`, `chatgpt_daily_budget` and `chatgpt_uncached_compact_at`
-still work. Provider settings take precedence. Existing ChatGPT reservations carry over.
+Use `turn_budget`, `session_budget` and `daily_budget` under any provider, including
+`[provider.chatgpt]`. A positive value sets a hard limit even if it equals the
+warning threshold. Set a value to `0` to disable both the warning and the limit
+for that scope. Remove the setting to restore the default.
 
-Local providers and loopback servers start with all three budgets disabled.
+Existing top-level `chatgpt_turn_budget`, `chatgpt_session_budget`,
+`chatgpt_daily_budget` and `chatgpt_uncached_compact_at` still work. Provider
+settings take precedence. Existing ChatGPT reservations carry over.
+
 For a proxy on localhost that forwards to a paid API, set `local = false` or
-set explicit limits. ChatGPT sign-in always uses hosted defaults. Claude Code,
-ACP agents and Muse Code run their own turns outside these controls. Connection
-tests also run outside session budgets.
+set explicit limits. Claude Code, ACP agents and Muse Code run their own turns
+outside these controls. Connection tests also run outside session budgets.
 
 A new prompt starts a new turn. Subagents, goal continuations, titles, summaries,
 prompt hooks and learning reviews share the turn allowance for each provider they
@@ -55,11 +60,12 @@ MAGE displays an estimate before sending requests of 12,000 input tokens or more
 Open `/usage` to check reservations, actual cache reads and recent prefix changes.
 
 Before each send, MAGE reserves an estimate for the full request, including tools
-and instructions, assuming no cache hit. If it won't fit, MAGE stops that request.
+and instructions, assuming no cache hit. If the estimate exceeds an explicit
+limit’s remaining allowance, MAGE stops the request before sending it.
 After a reply, reported uncached input and cache writes count. Cache reads are
 excluded. Interrupted requests and replies without usage keep their reservation.
-Estimates can be high or low, so MAGE
-can stop early or a response can put it over the limit. This setting doesn't measure
+Estimates can be high or low, so MAGE can stop early or a response can put it
+over the limit. This setting doesn't measure
 your remaining weekly quota or limit output tokens.
 
 When earlier turns reach about 12,000 tokens, MAGE keeps excerpts of recent dialogue
