@@ -144,6 +144,7 @@ impl StepQueue {
 #[derive(Clone)]
 pub struct TurnConfig {
     pub budget: crate::providers::budget::InputBudget,
+    pub helper: Option<Fallback>,
     /// `provider/model`, for the usage log.
     pub model_ref: String,
     /// Prices and limits for the model.
@@ -244,12 +245,14 @@ pub type Events = mpsc::UnboundedSender<AgentEvent>;
 
 /// Runs one user turn to completion. `history` already ends with the user's message.
 pub async fn run_turn(
-    config: TurnConfig,
+    mut config: TurnConfig,
     mut history: Vec<Message>,
     tools: ToolContext,
     events: Events,
     mut cancel: watch::Receiver<bool>,
 ) -> Vec<Message> {
+    config.budget.bind(&tools.session_id);
+    config.budget.report_to(&events);
     let started = Instant::now();
     // The bash tool follows the live mode: YOLO runs commands outside the sandbox
     // (subagents inherit this).
@@ -371,7 +374,8 @@ pub(crate) fn turn_specs(
     ctx: &ToolContext,
 ) -> Vec<crate::providers::ToolSpec> {
     let mut specs = tools::specs(config.agent, ctx);
-    let compact = crate::providers::family::is_qwen4_35b(&config.model);
+    let compact = crate::providers::family::is_qwen4_35b(&config.model)
+        || config.endpoint.uses_chatgpt_plan();
     // Some models already have the catalog in their instructions. Custom prompts
     // without that catalog still need the full tool description.
     if config.system.contains(crate::context::COMPACT_SKILLS)
@@ -434,14 +438,15 @@ pub(crate) async fn turn_loop(
             }),
     );
     let mut specs = turn_specs(config, ctx);
+    let mut loaded = std::collections::BTreeSet::new();
     let mut mcp_loaded = tools::mcp_loaded(&ctx.session_id).len();
     let mut steps = 0;
     let mut context = config.context_tokens.max(estimate_tokens(history));
-    let uncached_limit = match &config.endpoint {
-        Endpoint::OpenAi(endpoint) if endpoint.uses_chatgpt_plan() => {
-            config.chatgpt_uncached_compact_at
-        }
-        _ => 0,
+    let plan = config.endpoint.uses_chatgpt_plan();
+    let uncached_limit = if plan {
+        config.chatgpt_uncached_compact_at
+    } else {
+        0
     };
     let mut uncached = UncachedContext::default();
     let mut compact_failed = false;
@@ -463,9 +468,8 @@ pub(crate) async fn turn_loop(
     let mut stall_nudges = 0;
     // Replies with only thinking (no answer, no call) sent back to act.
     let mut silent_nudges = 0;
-    // The sandbox stopped a command: one more reply, without tools, telling the user
-    // what to run themselves; then the turn ends.
-    let mut final_reply = false;
+    // A local question with no tools, or a sandbox refusal, gets one final reply.
+    let mut final_reply = ctx.allow.as_ref().is_some_and(Vec::is_empty);
     // Answers sent back once to fix numbers copied wrong from the notes or Python.
     let mut misquote_nudges = 0;
     // The last tool call made and how many times in a row (repeats mean a loop).
@@ -573,7 +577,6 @@ pub(crate) async fn turn_loop(
         let _ = events.send(AgentEvent::UserContext(text));
     }
 
-    let plan = matches!(&config.endpoint, Endpoint::OpenAi(e) if e.uses_chatgpt_plan());
     if plan && let Some(short) = compact_completed_turns(history) {
         let _ = events.send(AgentEvent::Compacted {
             messages: short.clone(),
@@ -759,6 +762,9 @@ pub(crate) async fn turn_loop(
             routing = crate::providers::TurnRouting::new(route_id);
             routing_target = fallback;
         }
+        let on_plan = endpoint.uses_chatgpt_plan();
+        let catalog = on_plan.then(|| tools::compact::catalog(&specs, &loaded));
+        let offered = catalog.as_deref().unwrap_or(&specs);
         let request = endpoint.complete_with_routing(
             &client,
             ChatRequest {
@@ -766,7 +772,7 @@ pub(crate) async fn turn_loop(
                 model,
                 system: &config.system,
                 messages: history,
-                tools: if final_reply { &[] } else { &specs },
+                tools: if final_reply { &[] } else { offered },
                 effort: config.effort,
                 max_tokens: fit_output(
                     config.max_tokens,
@@ -977,8 +983,9 @@ pub(crate) async fn turn_loop(
                 continue;
             }
             // Ended on a promise ("I'll now run the tests.") without the tool call: ask for
-            // the call (twice at most). Claude doesn't do this.
-            if stall_nudges < 2
+            // the call (twice at most). Avoid replaying the prompt on ChatGPT.
+            if !on_plan
+                && stall_nudges < 2
                 && crate::providers::family::of(&config.model)
                     != crate::providers::family::Family::Claude
                 && let Some(promise) = unkept_promise(&completion.message.text())
@@ -1258,11 +1265,46 @@ pub(crate) async fn turn_loop(
         );
         let others = async {
             let mut done = Vec::new();
-            for (i, p) in prepared
+            let mut pending = prepared
                 .iter()
                 .enumerate()
                 .filter(|(_, p)| p.outcome.is_none() && !is_team_tool(&p.name))
-            {
+                .collect::<Vec<_>>()
+                .into_iter()
+                .peekable();
+            while let Some((i, p)) = pending.next() {
+                // Only batch adjacent independent lookups. A write, shell, or other
+                // call is a barrier. Authorization and hook results stay in order.
+                let independent = |p: &Prepared| {
+                    on_plan
+                        && p.repeats < LOOP_REFUSE
+                        && matches!(
+                            p.name.as_str(),
+                            "read"
+                                | "glob"
+                                | "list"
+                                | "grep"
+                                | "read_symbol"
+                                | "symbols"
+                                | "find_symbol"
+                        )
+                        && !crate::org::get().disables_tool(&p.name)
+                };
+                if independent(p) {
+                    let mut batch = vec![(i, p)];
+                    while batch.len() < 4 && pending.peek().is_some_and(|(_, p)| independent(p)) {
+                        batch.push(pending.next().unwrap());
+                    }
+                    let mut jobs = Vec::new();
+                    let mut indices = Vec::new();
+                    for (index, item) in batch {
+                        indices.push(index);
+                        jobs.push(tools::run(&item.name, &item.input, ctx, config.agent));
+                    }
+                    let results = futures::future::join_all(jobs).await;
+                    done.extend(indices.into_iter().zip(results));
+                    continue;
+                }
                 let output = match (&config.team_link, p.name.as_str()) {
                     (Some(link), "message_main") => crate::delegate::message_main(link, &p.input),
                     (Some(link), "message_agent") => crate::delegate::message_agent(link, &p.input),
@@ -1271,6 +1313,37 @@ pub(crate) async fn turn_loop(
                         crate::org::get().refusal(&format!("The {name} tool")),
                         tools::title(name, &p.input),
                     ),
+                    (_, "load_tools") if on_plan => {
+                        let available =
+                            offered
+                                .iter()
+                                .find(|t| t.name == "load_tools")
+                                .and_then(|t| {
+                                    t.schema["properties"]["names"]["items"]["enum"].as_array()
+                                });
+                        let names = p.input["names"].as_array().filter(|names| {
+                            !names.is_empty()
+                                && names
+                                    .iter()
+                                    .all(|n| available.is_some_and(|items| items.contains(n)))
+                        });
+                        if let Some(names) = names {
+                            loaded
+                                .extend(names.iter().filter_map(Value::as_str).map(str::to_owned));
+                            tools::ToolOutput::ok(
+                                "Requested tools are available now.",
+                                ToolMeta {
+                                    title: "Load specialized tools".into(),
+                                    ..Default::default()
+                                },
+                            )
+                        } else {
+                            tools::ToolOutput::error(
+                                "Choose names listed in load_tools.",
+                                "Load specialized tools".into(),
+                            )
+                        }
+                    }
                     (_, "question") => ask_user(config, &p.id, &p.input, events).await,
                     (_, "mixture") if config.mixture.is_some() => {
                         run_mixture(config, ctx, &p.input, events).await
@@ -1343,6 +1416,40 @@ pub(crate) async fn turn_loop(
                 && name.starts_with("mcp__")
             {
                 output.content = replacement;
+            }
+            if on_plan && ctx.trim_output && !output.is_error && !output.sandbox_blocked {
+                let duplicate = matches!(
+                    name.as_str(),
+                    "read"
+                        | "read_symbol"
+                        | "grep"
+                        | "glob"
+                        | "list"
+                        | "symbols"
+                        | "git_diff"
+                        | "bash"
+                ) && output.content.len() >= 512
+                    && history
+                        .iter()
+                        .rev()
+                        .take(16)
+                        .flat_map(|m| &m.parts)
+                        .chain(results.iter())
+                        .any(|part| match part {
+                            Part::ToolResult {
+                                content,
+                                is_error: false,
+                                ..
+                            } => content == &output.content,
+                            _ => false,
+                        });
+                if duplicate {
+                    output.content =
+                        "The output is identical to a recent result already in this conversation."
+                            .into();
+                } else if let Some(preview) = crate::noise::preview(&name, &output.content) {
+                    output.content = preview;
+                }
             }
             // What hooks say after a tool goes to the model with its result.
             for note in post.block.iter().chain(&post.context) {
@@ -2512,6 +2619,7 @@ pub async fn warm_cache(
     mut history: Vec<Message>,
     ctx: ToolContext,
 ) -> anyhow::Result<Usage> {
+    config.budget.bind(&ctx.session_id);
     let specs = turn_specs(&config, &ctx);
     history.push(Message::user_text(
         "(This is an automatic keep-alive request to keep the prompt cache warm, not a \

@@ -269,11 +269,20 @@ speed = 1.0                               # Kokoro's speed, 0.5 to 2
 
 ## Session titles
 
-A new session is named by a model as soon as you send the first prompt: the provider's
+On ChatGPT, MAGE uses the beginning of the first prompt unless you enable titles
+or [configure a local helper](providers.md#use-your-chatgpt-plan). With automatic titles enabled,
+a new session is named by a model when you send the first prompt, using the provider's
 small model when it has one (the `explorer_model` if you set it), otherwise the
 session's own. Until then the title is the start of the prompt. `/rename <title>` sets
 your own, which is never replaced. `auto_title = false` turns it off; headless runs
 don't name sessions.
+
+## Ask a local question
+
+With `local_helper_model` configured, use `/local <question>` while idle to send
+one question and the conversation to that helper. It answers without tools or
+fallback models. Your model selection stays the same for the next turn. The local
+exchange becomes part of the session and may be included in subsequent requests.
 
 ## Cost, logs and troubleshooting
 
@@ -285,6 +294,11 @@ don't name sessions.
     In the window, `/usage` also shows the current session totals and its ten most
     recent logged requests, with uncached input, cached input and output shown
     separately. It reads the local log without asking a model.
+    For ChatGPT it includes session and daily input used or reserved. Each recent
+    estimate appears beside actual cache reads and a comparison with the previous
+    request on that transcript in this process. The comparison flags changes in
+    settings, tool definitions, instructions or input items. An unchanged prefix
+    doesn't guarantee a cache hit. Only the comparison result is stored in the log.
   - `mage run --max-cost 0.50` stops a headless run once it has cost 50 cents.
   - Prices come from the built-in table or `[models."provider/model"] input_price = …`.
 - **Logs** go to `~/.local/state/mage/mage.<date>.log`, kept for a week.

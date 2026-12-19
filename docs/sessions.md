@@ -21,11 +21,25 @@ compact_at = 0.8
 
 ### ChatGPT plan limits
 
-MAGE gives each user turn a shared budget of 80,000 uncached input tokens on the
-ChatGPT plan. Subagents, automatic goal continuations, titles, summaries, prompt hooks
-and learning reviews draw from the same allowance when they use ChatGPT. Change
-`chatgpt_turn_budget` in your config to set another limit. Set it to `0` to disable
-the budget. A new user turn gets a new allowance.
+MAGE checks three limits on uncached ChatGPT input. These are the defaults
+in `config.toml` at the top level.
+
+```toml
+chatgpt_turn_budget = 50000
+chatgpt_session_budget = 250000
+chatgpt_daily_budget = 500000
+```
+
+Set any one to `0` to disable that limit. Subagents, automatic goal continuations,
+titles, summaries, prompt hooks and learning reviews share the turn allowance when
+they use ChatGPT. A new prompt starts a new turn. A new session resets the session
+allowance. The daily limit resets at midnight UTC. Windows and headless processes
+sharing the same MAGE data directory use the same counters. Separate profiles with
+their own data directories have independent limits. Counting begins with the first
+request using this version. Earlier usage history stays in the report.
+
+MAGE displays an estimate before sending requests of 12,000 input tokens or more.
+Open `/usage` to check reservations, actual cache reads and recent prefix changes.
 
 Before each send, MAGE reserves an estimate for the full request, including tools
 and instructions, assuming no cache hit. If it won't fit, MAGE stops that request.

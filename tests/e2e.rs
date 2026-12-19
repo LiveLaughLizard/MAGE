@@ -880,8 +880,7 @@ fn commands_still_running_at_the_timeout_move_to_the_background() {
     let events = env.run(
         &steps(json!([
             ["bash", {"command": "echo listening on 3000; sleep 3; echo still here", "timeout": 1}],
-            ["bash", {"command": "sleep 3"}],
-            ["bash_output", {"shell_id": "bg1"}]
+            ["bash_output", {"shell_id": "bg1", "wait_seconds": 5}]
         ])),
         &["--permission-mode", "auto"],
     );
@@ -897,7 +896,8 @@ fn commands_still_running_at_the_timeout_move_to_the_background() {
     );
     assert!(results[0].contains("listening on 3000"), "{}", results[0]);
     // It went on running: what it printed later is in the background log.
-    assert!(results[2].contains("still here"), "{}", results[2]);
+    assert_eq!(results.len(), 2);
+    assert!(results[1].contains("still here"), "{}", results[1]);
 }
 
 #[test]
@@ -2272,6 +2272,112 @@ fn fake_chatgpt_auth() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>
         }
     });
     (address, seen)
+}
+
+/// A deterministic cost regression test. The mock counts bytes/4 for input.
+/// All credentials and requests are confined to this test's loopback servers.
+#[test]
+fn chatgpt_input_efficiency() {
+    let env = Env::new("input-efficiency");
+    let (log, requests) = mpsc::channel();
+    let url = start_mock(Some(log));
+    std::fs::write(env.root.join("config/credentials.toml"),
+        "chatgpt = '{\"tokens\":{\"access_token\":\"mock\",\"refresh_token\":\"mock\",\"expires_at\":4102444800}}'\n").unwrap();
+    let configure = |options: &str| {
+        std::fs::write(
+            env.root.join("config/config.toml"),
+            format!(
+                "{options}\n[provider.chatgpt]\nbase_url = \"{url}\"\nmodels = [\"gpt-5.4\"]\n"
+            ),
+        )
+        .unwrap();
+    };
+    configure("");
+    let invoke = |prompt: &str, extra: &[&str]| {
+        let mut args = vec!["--permission-mode", "auto"];
+        args.extend_from_slice(extra);
+        env.command_with("chatgpt/gpt-5.4", prompt, &args)
+            .output()
+            .unwrap()
+    };
+    let run = |prompt: &str| {
+        let output = invoke(prompt, &[]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        requests.try_iter().collect::<Vec<_>>()
+    };
+    let simple = run("Say hello.");
+    assert_eq!(simple.len(), 1);
+    let first = &simple[0].body;
+    let bytes = first.to_string().len();
+    let tools = first["tools"].to_string().len();
+    eprintln!(
+        "Simple request uses {bytes} bytes including {tools} tool bytes, about {} mock tokens.",
+        bytes / 4
+    );
+    assert!(bytes < 16_000 && tools < 10_000);
+    let offers = |body: &Value, name: &str| {
+        body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == name)
+    };
+    assert!(offers(first, "load_tools") && !offers(first, "browser"));
+    let loaded = run(&steps(
+        json!([["load_tools",{"names":["browser","skill_manage"]}]]),
+    ));
+    assert_eq!(loaded.len(), 2);
+    assert!(offers(&loaded[1].body, "browser") && !offers(&loaded[1].body, "schedule"));
+
+    std::fs::write(env.project.join("short.txt"), "example text\n".repeat(100)).unwrap();
+    std::fs::write(env.project.join("long.txt"), "long output\n".repeat(1400)).unwrap();
+    let batch = run(&steps(
+        json!([[["read",{"path":"long.txt"}],["read",{"path":"short.txt"}],["read",{"path":"short.txt"}]]]),
+    ));
+    assert_eq!(batch.len(), 2);
+    let results: Vec<_> = batch[1].body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["output"].as_str())
+        .collect();
+    assert_eq!(results.len(), 3);
+    assert!(results[1].contains("example text"));
+    assert!(results[2].contains("identical"));
+    assert!(results[0].contains("Read offset"));
+    let bytes: usize = batch.iter().map(|r| r.body.to_string().len()).sum();
+    eprintln!(
+        "Three reads in two requests use {bytes} bytes, about {} mock tokens.",
+        bytes / 4
+    );
+    assert!(bytes < 42_000);
+
+    // Resume in another process. A denied send must never reach the server.
+    configure("chatgpt_session_budget=1");
+    let denied = invoke("again", &["-s", simple[0].session_id.as_deref().unwrap()]);
+    assert!(String::from_utf8_lossy(&denied.stdout).contains("chatgpt_session_budget"));
+    configure("chatgpt_daily_budget=1");
+    let denied = invoke("new session", &[]);
+    assert!(String::from_utf8_lossy(&denied.stdout).contains("chatgpt_daily_budget"));
+    assert!(requests.try_recv().is_err());
+
+    configure("local_helper_model='custom/mock'\nlearning_skill_steps=1");
+    let local = invoke(&steps(json!([["list", {}]])), &["--learn"]);
+    assert!(
+        local.status.success(),
+        "{}",
+        String::from_utf8_lossy(&local.stdout)
+    );
+    assert_eq!(requests.try_iter().count(), 2);
+    assert!(
+        env.requests()
+            .iter()
+            .any(|s| s.contains("<learning_review>") && s.contains("\"model\":\"mock\""))
+    );
 }
 
 fn assert_chatgpt_routing<'a>(

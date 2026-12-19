@@ -7,6 +7,21 @@
 (the boards in the window: list, read, add, move, comment on and update cards), and the
 memory tools. The Plan agent gets the read-only ones.
 
+## ChatGPT input savings
+
+ChatGPT receives short tool descriptions. It can request specialized tools such as
+the browser, session search or skill editing with `load_tools`. It can request
+several names at once. The definitions join the next request for the rest of the
+turn. Normal permissions still apply. MAGE runs up to four adjacent independent
+lookups together and returns their results in call order.
+
+With `trim_output` enabled, identical recent results can be replaced by a short
+notice. MAGE still runs the command or reads the file to check for changes. For
+large file reads, the result includes the next line offset. Long command results
+and patches can include selected diagnostics, patch headers and a path to the saved
+output. Use `read` with an offset and limit for the rest. Treat files in the
+`tool-output` data folder as potentially sensitive.
+
 ## Reading more than text
 
 `read` also reads:
@@ -154,10 +169,13 @@ returns comes back to the model, with a count of the calls it made.
 
 The model can start long-running commands (dev servers, watchers, long builds) with
 `run_in_background`. It reads their new output with `bash_output` (optionally filtered
-by a regex) and stops them with `kill_shell`. Before each turn it's told what's still
-running and what finished. The sidebar's Background section lists them with a stop
-button. They run in the sandbox like other commands, stop when their tab closes or
-MAGE exits, and are cleaned up on the next start if MAGE was killed.
+by a regex) and stops them with `kill_shell`. An output read is immediate by default.
+Use `wait_seconds` (0–30) to wait for new output matching the filter, if any, for the
+command to finish, or for the time limit. This avoids repeated polling while waiting
+for a quiet command. Before each turn the model is told what's still running and
+what finished. The sidebar's Background section lists them with a stop button. They
+run in the sandbox like other commands, stop when their tab closes or MAGE exits,
+and are cleaned up on the next start if MAGE was killed.
 
 ## Built-in ripgrep
 

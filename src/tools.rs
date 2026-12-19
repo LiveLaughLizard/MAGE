@@ -244,12 +244,16 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
         ),
         spec(
             "bash_output",
-            "Read what a background shell (started with bash run_in_background) printed since you last read it, and whether it's still running.",
+            "Read new output and status from a background shell. Use `wait_seconds: 30` instead of repeatedly polling when you need its next output or exit status.",
             json!({
                 "type": "object",
                 "properties": {
                     "shell_id": {"type": "string", "description": "The id bash returned, e.g. bg1."},
-                    "filter": {"type": "string", "description": "Only lines matching this regex."}
+                    "filter": {"type": "string", "description": "Only lines matching this regex."},
+                    "wait_seconds": {
+                        "type": "integer", "minimum": 0, "maximum": BASH_OUTPUT_MAX_WAIT,
+                        "description": "Wait up to this many seconds for new output (matching the filter, if supplied) or for the shell to finish. Omit or use 0 for an immediate snapshot."
+                    }
                 },
                 "required": ["shell_id"]
             }),
@@ -951,23 +955,7 @@ pub async fn run(name: &str, input: &Value, ctx: &ToolContext, agent: Agent) -> 
                 other => other,
             }
         }
-        "bash_output" => {
-            let id = str_arg(input, "shell_id").unwrap_or_default();
-            crate::background::output(id, &ctx.session_id, str_arg(input, "filter")).map(|text| {
-                ToolOutput {
-                    is_error: false,
-                    meta: ToolMeta {
-                        kind: DisplayKind::Shell,
-                        title: format!("Output of {id}"),
-                        detail: Some(text.clone()),
-                        link: None,
-                    },
-                    content: text,
-                    sandbox_blocked: false,
-                    images: Vec::new(),
-                }
-            })
-        }
+        "bash_output" => bash_output(input, ctx).await,
         "kill_shell" => {
             let id = str_arg(input, "shell_id").unwrap_or_default();
             crate::background::kill(id, &ctx.session_id).map(|text| {
@@ -1446,6 +1434,38 @@ fn shell_path() -> std::ffi::OsString {
     }
 }
 
+const BASH_OUTPUT_MAX_WAIT: u64 = 30;
+
+fn bash_output_wait(input: &Value) -> anyhow::Result<Duration> {
+    let seconds = match input.get("wait_seconds") {
+        Some(value) => value
+            .as_u64()
+            .ok_or_else(|| anyhow::anyhow!("wait_seconds must be a nonnegative integer"))?,
+        None => 0,
+    };
+    Ok(Duration::from_secs(seconds.min(BASH_OUTPUT_MAX_WAIT)))
+}
+
+async fn bash_output(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
+    let id = str_arg(input, "shell_id").unwrap_or_default();
+    let text = crate::background::output(
+        id,
+        &ctx.session_id,
+        str_arg(input, "filter"),
+        bash_output_wait(input)?,
+    )
+    .await?;
+    Ok(ToolOutput::ok(
+        text.clone(),
+        ToolMeta {
+            kind: DisplayKind::Shell,
+            title: format!("Output of {id}"),
+            detail: Some(text),
+            link: None,
+        },
+    ))
+}
+
 async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     let command = str_arg(input, "command").ok_or_else(|| anyhow::anyhow!("missing command"))?;
     // `./server &` in a plain call: the shell exits at once but the server holds its
@@ -1482,13 +1502,15 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
         let id = crate::background::start(&argv, command, &workdir, &ctx.session_id, shell_path())?;
         // A moment for it to start, so the model sees "listening on…" or the error.
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        let early = crate::background::output(&id, &ctx.session_id, None).unwrap_or_default();
+        let early = crate::background::output(&id, &ctx.session_id, None, Duration::ZERO)
+            .await
+            .unwrap_or_default();
         return Ok(ToolOutput::ok(
             format!(
                 "The command ended with `&`, so it was started as background shell {id} \
                  (the same as `run_in_background: true`). It is running: don't start it again.\n\n\
-                 Its first output:\n{}\n\nRead more with bash_output (shell_id \"{id}\"); stop it \
-                 with kill_shell.",
+                 Its first output:\n{}\n\nRead more with bash_output (shell_id \"{id}\", \
+                 wait_seconds 30 if waiting for new output); stop it with kill_shell.",
                 if early.trim().is_empty() {
                     "(nothing yet)"
                 } else {
@@ -1506,7 +1528,8 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
         let id = crate::background::start(&argv, command, &workdir, &ctx.session_id, shell_path())?;
         return Ok(ToolOutput::ok(
             format!(
-                "Started {id} in the background. Read its output with bash_output (shell_id \"{id}\"); stop it with kill_shell."
+                "Started {id} in the background. Read its output with bash_output (shell_id \
+                 \"{id}\", wait_seconds 30 if waiting for new output); stop it with kill_shell."
             ),
             ToolMeta {
                 title: format!("$ {command} (background {id})"),
@@ -1586,8 +1609,9 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
                          {id} instead of being stopped. It is running now: do not start it \
                          again, and don't kill it unless the user asks. A server keeps running \
                          like this; that is normal.\n\nOutput so far:\n{shown}\n\n\
-                         Read new output with bash_output (shell_id \"{id}\"); stop it with \
-                         kill_shell. Next time, start servers and watchers with \
+                         Read new output with bash_output (shell_id \"{id}\", wait_seconds 30 \
+                         if waiting for new output); stop it with kill_shell. Next time, start \
+                         servers and watchers with \
                          `run_in_background: true`."
                 ),
                 ToolMeta {
@@ -1604,7 +1628,14 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
         Some(trimmed) => trimmed,
         None => text,
     };
-    let text = truncate_middle(text.trim_end(), MAX_OUTPUT);
+    let mut capped = truncate_middle(text.trim_end(), MAX_OUTPUT);
+    if ctx.trim_output
+        && text.len() > MAX_OUTPUT
+        && let Some(path) = crate::noise::save(&text)
+    {
+        capped.push_str(&format!("\n[Full output saved at {}.]", path.display()));
+    }
+    let text = capped;
     let mut content = text.clone();
     if code != Some(0) {
         content.push_str(&format!(
@@ -2473,6 +2504,26 @@ pub(crate) mod tests {
         assert!(self_kill_note("pkill -9 -f \"./target/debug/image_host\"").is_some());
         assert_eq!(self_kill_note("pkill -x image_host"), None);
         assert_eq!(self_kill_note("cargo test"), None);
+    }
+
+    #[test]
+    fn bash_output_wait_is_opt_in_and_bounded() {
+        assert_eq!(bash_output_wait(&json!({})).unwrap(), Duration::ZERO);
+        assert_eq!(
+            bash_output_wait(&json!({"wait_seconds": 0})).unwrap(),
+            Duration::ZERO
+        );
+        assert_eq!(
+            bash_output_wait(&json!({"wait_seconds": 5})).unwrap(),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            bash_output_wait(&json!({"wait_seconds": 600})).unwrap(),
+            Duration::from_secs(30)
+        );
+        for invalid in [json!(-1), json!(1.5), json!("5")] {
+            assert!(bash_output_wait(&json!({"wait_seconds": invalid})).is_err());
+        }
     }
 
     #[cfg(feature = "yolo")]

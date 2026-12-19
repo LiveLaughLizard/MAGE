@@ -116,6 +116,42 @@ impl Workspace {
         }
     }
 
+    pub fn local_helper(&self) -> anyhow::Result<crate::agent::Fallback> {
+        let name = self.config.local_helper_model.as_deref().ok_or_else(|| {
+            anyhow::anyhow!("Set local_helper_model to a local provider/model first.")
+        })?;
+        let (provider, model) = self.registry.resolve(name)?;
+        let loopback = match &provider.endpoint {
+            crate::providers::Endpoint::OpenAi(e) if !e.uses_chatgpt_plan() => {
+                reqwest::Url::parse(&e.base_url).is_ok_and(|url| {
+                    matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+                })
+            }
+            _ => false,
+        };
+        anyhow::ensure!(
+            loopback && !model.is_empty(),
+            "The local helper needs an OpenAI-compatible server on localhost."
+        );
+        Ok(crate::agent::Fallback {
+            model_ref: name.to_owned(),
+            model,
+            endpoint: provider.endpoint.clone(),
+            caps: self.registry.caps(name),
+        })
+    }
+
+    pub fn learning_enabled(&self, selection: &Selection) -> bool {
+        self.config.learning.unwrap_or_else(|| {
+            let plan = selection
+                .model
+                .as_deref()
+                .and_then(|m| self.registry.resolve(m).ok())
+                .is_some_and(|(p, _)| p.endpoint.uses_chatgpt_plan());
+            !plan || self.local_helper().is_ok()
+        })
+    }
+
     pub fn turn_config(&self, selection: &Selection) -> anyhow::Result<TurnConfig> {
         self.turn_with_budget(selection, None)
     }
@@ -125,11 +161,8 @@ impl Workspace {
         selection: &Selection,
         budget: Option<crate::providers::budget::InputBudget>,
     ) -> anyhow::Result<TurnConfig> {
-        let budget = budget.unwrap_or_else(|| {
-            crate::providers::budget::InputBudget::new(
-                self.config.chatgpt_turn_budget.unwrap_or(80_000),
-            )
-        });
+        let budget =
+            budget.unwrap_or_else(|| crate::providers::budget::InputBudget::new(&self.config));
         let model_ref = selection.model.as_deref().ok_or_else(|| {
             anyhow::anyhow!(
                 "no model available: set a provider API key (e.g. ANTHROPIC_API_KEY, OPENAI_API_KEY) \
@@ -137,6 +170,12 @@ impl Workspace {
             )
         })?;
         let (provider, model) = self.registry.resolve(model_ref)?;
+        let plan = provider.endpoint.uses_chatgpt_plan();
+        let helper = if plan && self.config.local_helper_model.is_some() {
+            Some(self.local_helper()?)
+        } else {
+            None
+        };
         let system = SystemPrompt {
             cwd: &self.cwd,
             agent: selection.agent,
@@ -154,6 +193,13 @@ impl Workspace {
         let system = match self.config.shell.describe() {
             Some(note) => system + &note,
             None => system,
+        };
+        let system = if plan {
+            format!(
+                "{system}\nBatch independent tool calls in one response. Read only the needed lines. Avoid repeat reads, empty polling and progress-only replies. Act with tools or give the final answer."
+            )
+        } else {
+            system
         };
         let model_ref = model_ref.to_owned();
         let mixture = self.mixture(&model_ref, provider, &model);
@@ -184,7 +230,10 @@ impl Workspace {
                     self.registry.clone(),
                     &self.cwd,
                     model_ref.to_owned(),
-                    self.config.explorer_model.clone(),
+                    self.config
+                        .explorer_model
+                        .clone()
+                        .or_else(|| helper.as_ref().map(|h| h.model_ref.clone())),
                     self.instructions.clone(),
                     self.config.max_parallel_agents.unwrap_or(15),
                     self.config.subagent_max_steps.unwrap_or(60),
@@ -216,8 +265,12 @@ impl Workspace {
             server_web_search: self.config.web_search.as_deref() == Some("anthropic"),
             context_tokens: 0,
             team_link: None,
-            learning: crate::learn::Settings::from_config(&self.config),
-            titles: self.config.auto_title.unwrap_or(true),
+            learning: self
+                .learning_enabled(selection)
+                .then(|| crate::learn::Settings::from_config(&self.config))
+                .flatten(),
+            titles: self.config.auto_title.unwrap_or(!plan || helper.is_some()),
+            helper,
             fallbacks: self
                 .config
                 .fallback

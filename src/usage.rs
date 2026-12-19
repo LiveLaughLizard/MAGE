@@ -9,6 +9,12 @@ use rusqlite::{Connection, params};
 use crate::providers::Usage;
 
 const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS plan_requests (
+    id INTEGER PRIMARY KEY, turn TEXT NOT NULL, session TEXT NOT NULL, day INTEGER NOT NULL,
+    input INTEGER NOT NULL, estimate INTEGER NOT NULL, cached INTEGER, diagnostic TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS plan_turn ON plan_requests(turn);
+CREATE INDEX IF NOT EXISTS plan_session ON plan_requests(session);
+CREATE INDEX IF NOT EXISTS plan_day ON plan_requests(day);
 CREATE TABLE IF NOT EXISTS usage_log (
     id INTEGER PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL, project TEXT NOT NULL,
     model TEXT NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL,
@@ -47,7 +53,7 @@ impl UsageLog {
         Ok(UsageLog { db: Mutex::new(db) })
     }
 
-    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -99,6 +105,28 @@ impl UsageLog {
                 row.get::<_, i64>(4)?,
                 row.get::<_, String>(1)?
             ));
+        }
+        let day = chrono::Utc::now().timestamp().div_euclid(86400);
+        let (total, today): (i64, i64) = db.query_row(
+            "SELECT (SELECT COALESCE(SUM(input),0) FROM plan_requests WHERE session=?),
+                    (SELECT COALESCE(SUM(input),0) FROM plan_requests WHERE day=?)",
+            params![session, day],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if total > 0 || today > 0 {
+            report.push_str(&format!("\nChatGPT input used or reserved since tracking began\n{total} this session    {today} today across sessions (UTC)\n"));
+            let mut query = db.prepare("SELECT estimate,cached,diagnostic FROM plan_requests WHERE session=? ORDER BY id DESC LIMIT 6")?;
+            let mut rows = query.query([session])?;
+            while let Some(row) = rows.next()? {
+                let cached = row
+                    .get::<_, Option<i64>>(1)?
+                    .map_or_else(|| "pending".to_string(), |n| format!("{n} cached"));
+                report.push_str(&format!(
+                    "~{} input, {cached}    {}\n",
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(2)?
+                ));
+            }
         }
         Ok(report)
     }

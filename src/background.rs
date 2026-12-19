@@ -13,10 +13,15 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::time::{Instant as Deadline, sleep_until};
 
 /// The most output one `bash_output` call returns (the middle is cut beyond this).
 const MAX_READ: usize = 30_000;
+/// The logs are ordinary files. Check for appended bytes without blocking the executor.
+const OUTPUT_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -208,33 +213,74 @@ fn describe(status: &Status) -> String {
     }
 }
 
-/// New output since the last call (lines matching `filter`, when given).
-pub fn output(id: &str, session: &str, filter: Option<&str>) -> anyhow::Result<String> {
-    let (log, from, status) = {
+/// New output since the last call (lines matching `filter`, when given). Wait at most
+/// `wait` for visible output or a stopped shell. An immediate snapshot uses zero.
+pub async fn output(
+    id: &str,
+    session: &str,
+    filter: Option<&str>,
+    wait: Duration,
+) -> anyhow::Result<String> {
+    let deadline = Deadline::now() + wait;
+    let (log, from) = {
         let shells = shells();
         let shell = shells
             .get(id)
             .filter(|s| s.session == session)
             .ok_or_else(|| anyhow::anyhow!("no background shell '{id}' in this session"))?;
-        (shell.log.clone(), shell.read, shell.status.clone())
+        (shell.log.clone(), shell.read)
     };
-    let bytes = std::fs::read(&log).unwrap_or_default();
-    let start = (from as usize).min(bytes.len());
-    let mut text = String::from_utf8_lossy(&bytes[start..]).into_owned();
+    let regex = filter
+        .map(regex::Regex::new)
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("filter isn't a valid regex: {e}"))?;
+    let mut file = tokio::fs::File::open(log).await.ok();
+    if let Some(open) = &mut file
+        && from != 0
+        && open.seek(std::io::SeekFrom::Start(from)).await.is_err()
+    {
+        file = None;
+    }
+    let mut bytes = Vec::new();
+    let mut text = String::new();
+    let status = loop {
+        // Read the log after checking status, so a final snapshot can include output
+        // written just before the shell exited.
+        let status = shells()[id].status.clone();
+        let before = bytes.len();
+        if let Some(file) = &mut file
+            && let Ok(metadata) = file.metadata().await
+        {
+            // Read only the bytes already present; a busy shell could keep
+            // appending faster than a read to EOF can finish.
+            let available = metadata.len().saturating_sub(from + before as u64);
+            if available != 0 {
+                let _ = file.take(available).read_to_end(&mut bytes).await;
+            }
+        }
+        if bytes.len() != before {
+            let raw = String::from_utf8_lossy(&bytes);
+            text = match &regex {
+                Some(regex) => raw
+                    .lines()
+                    .filter(|line| regex.is_match(line))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                None => raw.into_owned(),
+            };
+        }
+        let now = Deadline::now();
+        if !text.trim().is_empty() || status != Status::Running || now >= deadline {
+            break status;
+        }
+        sleep_until((now + OUTPUT_CHECK_INTERVAL).min(deadline)).await;
+    };
     if let Some(shell) = shells().get_mut(id) {
-        shell.read = bytes.len() as u64;
+        // A concurrent read may already have consumed more of the log.
+        shell.read = shell.read.max(from + bytes.len() as u64);
         if status != Status::Running {
             shell.reported = true;
         }
-    }
-    if let Some(pattern) = filter {
-        let regex = regex::Regex::new(pattern)
-            .map_err(|e| anyhow::anyhow!("filter isn't a valid regex: {e}"))?;
-        text = text
-            .lines()
-            .filter(|l| regex.is_match(l))
-            .collect::<Vec<_>>()
-            .join("\n");
     }
     if text.len() > MAX_READ {
         text = crate::tools::truncate_middle(&text, MAX_READ);
@@ -376,17 +422,18 @@ mod tests {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let id = start(&argv, "printer", &std::env::temp_dir(), "s-test", path).unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        let first = output(&id, "s-test", None).unwrap();
+        let first = output(&id, "s-test", None, Duration::ZERO).await.unwrap();
         assert!(first.contains("one\ntwo"), "{first}");
         assert!(first.contains("running"));
         // Only new output the second time.
         assert!(
-            output(&id, "s-test", None)
+            output(&id, "s-test", None, Duration::ZERO)
+                .await
                 .unwrap()
                 .starts_with("(no new output)")
         );
         // Other sessions can't see it.
-        assert!(output(&id, "other", None).is_err());
+        assert!(output(&id, "other", None, Duration::ZERO).await.is_err());
         assert!(reminder("s-test").unwrap().contains("running"));
         kill(&id, "s-test").unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -406,9 +453,67 @@ mod tests {
         assert!(note.contains("exited with code 3"), "{note}");
         assert!(reminder("s-done").is_none());
         assert!(
-            output(&id, "s-done", Some("done"))
+            output(&id, "s-done", Some("done"), Duration::ZERO)
+                .await
                 .unwrap()
                 .contains("done")
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_returns_matching_output_while_shell_is_running() {
+        let argv = [
+            "bash",
+            "-c",
+            "echo ignored; sleep 0.35; echo wanted; sleep 30",
+        ]
+        .map(String::from);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let session = "s-wait-filter";
+        let id = start(&argv, "filtered", &std::env::temp_dir(), session, path).unwrap();
+        let result = output(&id, session, Some("^wanted$"), Duration::from_secs(3)).await;
+        let following = output(&id, session, None, Duration::ZERO).await;
+        kill(&id, session).unwrap();
+        assert_eq!(result.unwrap(), format!("wanted\n\n[{id}: running]"));
+        assert!(
+            following.unwrap().starts_with("(no new output)"),
+            "The filtered read should consume all output up to its snapshot."
+        );
+    }
+
+    #[tokio::test]
+    async fn silent_running_shell_waits_until_deadline() {
+        let argv = ["bash", "-c", "sleep 30"].map(String::from);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let session = "s-wait-deadline";
+        let id = start(&argv, "silent", &std::env::temp_dir(), session, path).unwrap();
+        let wait = Duration::from_millis(50);
+        let start = Deadline::now();
+        let result = output(&id, session, None, wait).await;
+        kill(&id, session).unwrap();
+        assert!(start.elapsed() >= wait);
+        assert_eq!(
+            result.unwrap(),
+            format!("(no new output)\n\n[{id}: running]")
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_returns_on_exit_even_without_matching_output() {
+        let argv = ["bash", "-c", "sleep 0.35; echo ignored; exit 7"].map(String::from);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let session = "s-wait-exit";
+        let id = start(&argv, "exit", &std::env::temp_dir(), session, path).unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(4),
+            output(&id, session, Some("^wanted$"), Duration::from_secs(30)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            result,
+            format!("(no new output)\n\n[{id}: exited with code 7]")
         );
     }
 }

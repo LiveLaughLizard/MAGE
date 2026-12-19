@@ -61,6 +61,9 @@ pub fn spawn_if_first(config: &TurnConfig, history: &[Message], events: &Events,
 
 /// The provider's small model when there is one, else the session's.
 pub(crate) fn pick_model(config: &TurnConfig) -> (String, Endpoint, String) {
+    if let Some(h) = &config.helper {
+        return (h.model_ref.clone(), h.endpoint.clone(), h.model.clone());
+    }
     let same = (
         config.model_ref.clone(),
         config.endpoint.clone(),

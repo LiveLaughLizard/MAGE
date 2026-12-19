@@ -37,6 +37,10 @@ pub struct Config {
     pub chatgpt_uncached_compact_at: Option<u64>,
     /// Uncached ChatGPT input reserved across a turn and its subagents. Zero disables the limit.
     pub chatgpt_turn_budget: Option<u64>,
+    pub chatgpt_session_budget: Option<u64>,
+    pub chatgpt_daily_budget: Option<u64>,
+    /// Use this explicitly selected local provider for auxiliary work.
+    pub local_helper_model: Option<String>,
     /// How `websearch` searches: `auto` (default), `zai`, `searxng`, `duckduckgo` or `off`.
     pub web_search: Option<String>,
     /// Trim long, noisy shell output before the model sees it (default true).
@@ -355,6 +359,15 @@ impl Config {
         self.models.extend(layer.models);
         if layer.compact_at.is_some() {
             self.compact_at = layer.compact_at;
+        }
+        if layer.chatgpt_session_budget.is_some() {
+            self.chatgpt_session_budget = layer.chatgpt_session_budget;
+        }
+        if layer.chatgpt_daily_budget.is_some() {
+            self.chatgpt_daily_budget = layer.chatgpt_daily_budget;
+        }
+        if layer.local_helper_model.is_some() {
+            self.local_helper_model = layer.local_helper_model;
         }
         if layer.chatgpt_turn_budget.is_some() {
             self.chatgpt_turn_budget = layer.chatgpt_turn_budget;

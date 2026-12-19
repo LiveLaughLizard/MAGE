@@ -116,9 +116,11 @@ pub fn run(mut workspace: Workspace, options: RunOptions) -> anyhow::Result<i32>
         config.max_steps = options.max_steps;
         // A one-shot run learns only when asked: the review costs a few more requests,
         // and the run waits for it before exiting.
-        if !options.learn {
-            config.learning = None;
-        }
+        config.learning = if options.learn {
+            crate::learn::Settings::from_config(&workspace.config)
+        } else {
+            None
+        };
         // Naming the session would hold the run open for another request.
         config.titles = false;
         if options.host_permissions {

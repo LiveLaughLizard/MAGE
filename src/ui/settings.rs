@@ -133,7 +133,7 @@ impl MageView {
         items.push(item(
             "learning",
             "Learn from sessions",
-            if self.ws.config.learning.unwrap_or(true) {
+            if self.ws.learning_enabled(&self.selection) {
                 "on".into()
             } else {
                 "off".into()
@@ -458,8 +458,7 @@ impl MageView {
             "sandbox" => self.toggle_sandbox(false, cx),
             "network" => self.toggle_sandbox(true, cx),
             "learning" => {
-                // On unless turned off (see crate::learn::Settings::from_config).
-                let on = !self.ws.config.learning.unwrap_or(true);
+                let on = !self.ws.learning_enabled(&self.selection);
                 self.ws.config.learning = Some(on);
                 match crate::config::set_user_top_value(key, on.into()) {
                     Ok(path) => self.show_toast(format!("Saved to {}", path.display()), false, cx),

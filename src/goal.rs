@@ -143,6 +143,7 @@ pub async fn judge(
     history: &[Message],
     session: &str,
 ) -> anyhow::Result<Verdict> {
+    config.budget.bind(session);
     let (model_ref, endpoint, model) = crate::title::pick_model(config);
     let messages = [Message::user_text(format!(
         "<goal>\n{objective}\n</goal>\n\n<latest_turn>\n{}\n</latest_turn>",

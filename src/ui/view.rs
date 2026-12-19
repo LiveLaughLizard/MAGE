@@ -231,6 +231,11 @@ pub(super) const COMMANDS: &[(&str, &str, &[&str])] = &[
         "Remember something for future sessions: /remember <text>",
         &[],
     ),
+    (
+        "local",
+        "Ask the configured local helper once with /local <question>",
+        &[],
+    ),
     ("export-memory", "Export memories to .mage/MEMORY.md", &[]),
     (
         "commit",
@@ -1103,6 +1108,22 @@ impl MageView {
             .find(|(n, _, aliases)| *n == name || aliases.contains(&name))
             .map(|(n, _, _)| *n);
         match resolved {
+            Some("local") => {
+                if self.running.is_some() || args.trim().is_empty() {
+                    self.show_toast(
+                        "While idle, use /local followed by your question.",
+                        false,
+                        cx,
+                    );
+                } else {
+                    match self.ws.local_helper() {
+                        Ok(helper) => {
+                            self.start_selected(args.to_owned(), None, Some(helper.model_ref), cx)
+                        }
+                        Err(e) => self.show_toast(e.to_string(), true, cx),
+                    }
+                }
+            }
             Some("new") => self.new_session(cx),
             Some("sessions") => self.open_picker(PickerKind::Session, window, cx),
             Some("models") => self.open_picker(PickerKind::Model, window, cx),
@@ -1384,6 +1405,16 @@ impl MageView {
         budget: Option<crate::providers::budget::InputBudget>,
         cx: &mut Context<Self>,
     ) {
+        self.start_selected(text, budget, None, cx);
+    }
+
+    fn start_selected(
+        &mut self,
+        text: String,
+        budget: Option<crate::providers::budget::InputBudget>,
+        local: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         // The first prompt means the welcome has done its job.
         self.dismiss_welcome(cx);
         if self.session.id.starts_with("sub-") {
@@ -1394,12 +1425,23 @@ impl MageView {
         self.ws.refresh_skills();
         // A code review only reads: it runs as the Plan agent whatever is selected.
         let mut selection = self.selection.clone();
+        if let Some(name) = &local {
+            selection.model = Some(name.clone());
+        }
         if self.ws.reads_only(&text) {
             selection.agent = Agent::Plan;
         }
         // The model may have been picked before discovery finished.
         let config = match self.ws.turn_with_budget(&selection, budget) {
             Ok(mut config) => {
+                if local.is_some() {
+                    config.system.push_str("\nAnswer this question directly from the conversation. No tools are available.");
+                    config.fallbacks.clear();
+                    config.subagents = None;
+                    config.mixture = None;
+                    config.learning = None;
+                    config.titles = false;
+                }
                 config.context_tokens = self.session.context_tokens;
                 config.hooks.set_session(&self.session.id);
                 if !config.hooks.untrusted().is_empty() && !self.hooks_warned {
@@ -1469,9 +1511,11 @@ impl MageView {
             && !config.hooks.checks_prompts())
         .then(|| (ModelChoice::current(&selection), config.agent));
         let mode = config.live_mode.clone();
-        let tools = self
-            .ws
-            .tool_context(&self.session.id, self.todos.clone(), None);
+        let tools = self.ws.tool_context(
+            &self.session.id,
+            self.todos.clone(),
+            local.map(|_| Vec::new()),
+        );
         let history = self.session.messages.clone();
         let budget = config.budget.clone();
         crate::runtime::spawn(agent::run_turn(config, history, tools, events_tx, cancel));
@@ -3600,6 +3644,7 @@ impl MageView {
         let session_id = self.session.id.clone();
         let cwd = self.ws.cwd.clone();
         let task = crate::runtime::spawn(async move {
+            config.budget.bind(&session_id);
             let (messages, usage) = crate::agent::compact(&config, &history, &[], &client).await?;
             let cost = crate::agent::log_usage(&config, &session_id, &cwd, &usage);
             anyhow::Ok((messages, cost))

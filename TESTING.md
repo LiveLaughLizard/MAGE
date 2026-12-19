@@ -14,6 +14,14 @@ and how it feels to use.
 - Remove nothing silently: an item leaves the list only by being checked or by the
   feature being removed.
 
+## Token efficiency
+
+In the dev shell, run `cargo test --features yolo --test e2e chatgpt_input_efficiency -- --nocapture`.
+The local mock reports request and tool bytes, and approximates tokens as bytes
+divided by four. The test bounds a simple request and a three-read batch, verifies
+on-demand tools, checks session and daily limits across processes, and exercises
+a loopback learning review. Keep the scripted tasks fixed when comparing versions.
+
 ## Providers (needs an account or key)
 
 - [ ] **Qwen4 35B on vLLM.** Repeat the live `nova-code` check below with a native
@@ -43,6 +51,11 @@ and how it feels to use.
   Astra and an available Codex model. Mock HTTP tests check routing header and cache
   key lifetimes and that repeated large uncached requests trigger early compaction.
   The mock does not check real cache hits or subscription quota.
+- [ ] **ChatGPT efficiency with a real helper and live account.** On a trusted local
+  server, try `/local`, a learning review and an explore task. Check tool selection
+  and answer quality with shortened descriptions and output previews. Compare
+  `/usage` prefix changes with actual cache reads. Verify that a second window
+  stops at a shared daily limit and check reset at midnight UTC.
 - [ ] **ChatGPT input limits on a live account.** Resume a long session and confirm
   the local excerpts retain enough context for a follow-up. Set a small
   `chatgpt_turn_budget`, delegate a task, and compare the stop notice with the
@@ -432,6 +445,15 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   in GitHub Actions.
 
 ## Checked
+
+- 2026-12-18 **ChatGPT diagnostics and local questions on Linux.** Used Xvfb,
+  software Vulkan and loopback providers in a GPUI window. A two-call turn showed
+  an unchanged prefix, cache reads and shared budget totals in `/usage`. A
+  `/local` question went to the mock helper once with no tools or ChatGPT request.
+- 2026-12-18 **Concurrent ChatGPT reservations on Linux.** Started four headless
+  processes sharing one data directory and a 5,800-token daily allowance. A delayed
+  mock received exactly one request. The other three stopped while 3,819 tokens
+  were reserved. The completed request settled at 2,864 uncached tokens.
 
 - 2026-12-18 **Local usage report on Linux.** Opened the GPUI window under Xvfb
   with software Vulkan, sent a message to the local mock and opened `/usage`.

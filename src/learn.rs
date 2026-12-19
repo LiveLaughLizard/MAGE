@@ -181,13 +181,15 @@ pub fn after_turn(config: &TurnConfig, history: &[Message], ctx: &ToolContext, e
     if due == Due::default() {
         return;
     }
-    spawn_review(
-        config.clone(),
-        history.to_vec(),
-        ctx.clone(),
-        events.clone(),
-        due,
-    );
+    let mut review = config.clone();
+    if let Some(helper) = &config.helper {
+        review.model_ref = helper.model_ref.clone();
+        review.endpoint = helper.endpoint.clone();
+        review.model = helper.model.clone();
+        review.caps = helper.caps;
+        review.context_window = helper.caps.context;
+    }
+    spawn_review(review, history.to_vec(), ctx.clone(), events.clone(), due);
 }
 
 /// Requests a review may make.

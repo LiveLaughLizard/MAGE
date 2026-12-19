@@ -70,6 +70,16 @@ instructions and tool names. OpenAI still decides which matching tokens to reuse
 MAGE uses the known GPT-6 model context windows for [automatic trimming and
 compaction](sessions.md#long-conversations).
 
+On ChatGPT, automatic titles and background learning are off by default. You can
+opt in separately with `auto_title = true` and `learning = true`. To use a local
+OpenAI-compatible model instead, start the server and set a top-level option,
+for example `local_helper_model = "ollama/qwen3-coder"`. The provider must point
+to localhost, 127.0.0.1 or ::1. This enables local titles, goal judging, learning
+reviews and the small model for exploration. An explicit `explorer_model` takes
+precedence for exploration. Explicitly disabled titles or learning stay off.
+The helper can see session content, including tool results. Choose a server you
+trust. A helper that cannot be reached may leave these tasks unfinished.
+
 The original GPT-5, mini, nano and GPT-5 Codex use low effort by default. Newer models
 keep their server default. Explicit effort settings map to the model's supported range;
 for example, GPT-5.4 uses low for minimal and xhigh for max.

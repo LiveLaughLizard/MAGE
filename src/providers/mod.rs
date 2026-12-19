@@ -284,6 +284,10 @@ pub enum Endpoint {
 }
 
 impl Endpoint {
+    pub fn uses_chatgpt_plan(&self) -> bool {
+        matches!(self, Self::OpenAi(endpoint) if endpoint.uses_chatgpt_plan())
+    }
+
     /// Whether the endpoint is Anthropic's own API, which offers server-side compaction
     /// and context editing.
     pub fn is_first_party_claude(&self) -> bool {

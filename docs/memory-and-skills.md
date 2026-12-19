@@ -102,8 +102,8 @@ skills that MAGE writes and improves itself.
   away, or hide text in invisible characters are refused, like credentials are.
 - **A background review.** After 10 of your turns without a memory saved, or 10 model
   requests without a skill written (counted per session, across restarts), MAGE looks
-  back over the conversation once the answer is in. The review sends the same system prompt and tools as the turn, so the
-  prompt cache covers the replay. It may only save memories and create or patch skills
+  back over the conversation once the answer is in. The review can replay the history and consume input tokens.
+  On ChatGPT this is off by default unless you configure a local helper. It may only save memories and create or patch skills
   (it has to load a skill before patching it, and it never deletes one). Your next
   message stops it. What it changed shows as one line in the transcript, and its cost
   counts in the session's.
@@ -118,7 +118,7 @@ skills that MAGE writes and improves itself.
   model or run as `/name`) move to `.archive` beside them. Discovery skips that folder; move a skill back to restore it.
 
 ```toml
-learning = true              # the background review (default true)
+learning = true              # enable background reviews explicitly
 learning_memory_turns = 10   # user turns without a memory before a memory review
 learning_skill_steps = 10    # model requests without a skill before a skill review
 skill_archive_days = 30      # 0 keeps learned skills forever

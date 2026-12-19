@@ -1,4 +1,4 @@
-//! Short Qwen4 tool help. Preserve tool selection, dynamic catalogs and schema
+//! Compact tool help for Qwen4 and ChatGPT. Preserve tool selection, dynamic catalogs and schema
 //! constraints. Only remove field help covered by the summary or field names.
 
 use crate::providers::ToolSpec;
@@ -9,7 +9,9 @@ pub(crate) fn descriptions(specs: &mut [ToolSpec]) {
             "bash" => {
                 "Run bash; give a short description. Timeout 120s (max 600). Combined output capped at 30k chars. Background returns shell_id."
             }
-            "bash_output" => "Read new output and running status by shell_id. Filter is regex.",
+            "bash_output" => {
+                "Read new output and status by shell_id. Filter is regex. Use wait_seconds=30 instead of polling."
+            }
             "kill_shell" => "Stop a background shell and its children.",
             "read" => {
                 "Read files or list directories. Lines start at offset 1, limit 2000. PDF pages like 1-3,5. Supports images, notebooks and DOCX."
@@ -105,6 +107,47 @@ fn strip_field_help(schema: &mut serde_json::Value) {
     if let Some(items) = schema.get_mut("items") {
         strip_field_help(items);
     }
+}
+
+/// Only advertise tools the caller is already authorized to offer. Keep the
+/// loader schema stable when new definitions join the end of the list.
+pub fn catalog(specs: &[ToolSpec], loaded: &std::collections::BTreeSet<String>) -> Vec<ToolSpec> {
+    let (mut core, deferred): (Vec<_>, Vec<_>) = specs.iter().cloned().partition(|t| {
+        !matches!(
+            t.name.as_str(),
+            "skill_manage"
+                | "search_sessions"
+                | "browser"
+                | "kanban"
+                | "generate_image"
+                | "generate_video"
+                | "user_profile"
+                | "remember"
+                | "recall"
+                | "forget"
+                | "schedule"
+                | "mixture"
+                | "execute"
+                | "desktop"
+                | "websearch"
+                | "webfetch"
+                | "send_message"
+                | "wait_for_agents"
+                | "agent_status"
+                | "stop_agent"
+        )
+    });
+    if deferred.is_empty() || crate::org::get().disables_tool("load_tools") {
+        return specs.to_vec();
+    }
+    let names: Vec<_> = deferred.iter().map(|t| &t.name).collect();
+    core.push(ToolSpec {
+        name: "load_tools".into(),
+        description: "Load specialized tools by name for the next step. Request all needed names together.".into(),
+        schema: serde_json::json!({"type":"object","properties":{"names":{"type":"array","items":{"type":"string","enum":names}}},"required":["names"]}),
+    });
+    core.extend(deferred.into_iter().filter(|t| loaded.contains(&t.name)));
+    core
 }
 
 #[cfg(test)]

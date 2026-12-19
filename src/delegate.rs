@@ -1057,6 +1057,7 @@ fn start(
 
     let sub_config = TurnConfig {
         budget: config.budget.clone(),
+        helper: config.helper.clone(),
         model_ref: model_ref.clone(),
         caps: env.registry.caps(&model_ref),
         hooks: config.hooks.clone(),

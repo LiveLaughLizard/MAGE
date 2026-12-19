@@ -422,8 +422,8 @@ impl MageView {
                 key: "learning",
                 section: "Agent",
                 title: "Learn from sessions",
-                help: "Now and then after a turn, the model looks back over the conversation and saves memories and skills for you to review. Cheap on a hosted model; minutes on a slow local one.",
-                control: Control::Switch(self.ws.config.learning.unwrap_or(true)),
+                help: "Now and then after a turn, the model looks back over the conversation and saves memories and skills for you to review. Off by default on ChatGPT unless a local helper is configured.",
+                control: Control::Switch(self.ws.learning_enabled(&self.selection)),
             },
             Row {
                 key: "learning_skill_steps",

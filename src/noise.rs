@@ -5,7 +5,7 @@
 //! Trimming happens once, before the output enters the conversation, so it never
 //! disturbs the prompt cache.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::io::Write;
 
 /// Output shorter than this is left alone.
 const MIN_LINES: usize = 120;
@@ -117,8 +117,6 @@ fn collapse(lines: Vec<String>) -> Vec<String> {
     out
 }
 
-static SAVED: AtomicUsize = AtomicUsize::new(0);
-
 /// The trimmed output with a note on where the full output is, or `None` when it's
 /// short enough to keep whole.
 pub fn trim(output: &str) -> Option<String> {
@@ -189,17 +187,81 @@ pub fn trim(output: &str) -> Option<String> {
     Some(format!("{}\n{note}", out.join("\n")))
 }
 
+/// Keep source excerpts navigable, and give large logs and patches a path
+/// for retrieving the remaining lines. Preserve the diagnostic lines and tail.
+pub fn preview(tool: &str, output: &str) -> Option<String> {
+    if output.len() <= 8000
+        || !matches!(
+            tool,
+            "read" | "read_symbol" | "git_diff" | "git_show" | "bash" | "bash_output" | "grep"
+        )
+    {
+        return None;
+    }
+    if tool == "read" {
+        // The caller can request a narrower range from the original file.
+        let cut = crate::tools::floor_char(output, 6000);
+        let end = output[..cut].rfind('\n')?;
+        let next = output[end + 1..]
+            .split_once('\t')?
+            .0
+            .trim()
+            .parse::<usize>()
+            .ok()?;
+        let extra = output
+            .find("\n<system-reminder>")
+            .filter(|pos| *pos > end)
+            .map_or("", |pos| &output[pos..]);
+        return Some(format!(
+            "{}\n[Read offset {next} for the next lines.]{extra}",
+            &output[..end]
+        ));
+    }
+    let path = save(output)?;
+    let mut selected = String::new();
+    let mut after = 0usize;
+    for line in output.lines() {
+        if important(line) {
+            after = 4;
+        }
+        if after > 0 || line.starts_with("diff --git ") || line.starts_with("@@ ") {
+            selected.push_str(line);
+            selected.push('\n');
+            after = after.saturating_sub(1);
+        }
+    }
+    let first = crate::tools::floor_char(output, 1600);
+    let last = crate::tools::floor_char(output, output.len() - 1600);
+    let middle = crate::tools::truncate_middle(&selected, 2800);
+    Some(format!(
+        "{}\n[Selected diagnostics and patch headers]\n{middle}\n[End of output]\n{}\n[Full result saved at {}. Use read with offset and limit.]",
+        &output[..first],
+        &output[last..],
+        path.display()
+    ))
+}
+
 /// Where full outputs go; reading from here never asks.
 pub fn dir() -> std::path::PathBuf {
     crate::config::data_dir().join("tool-output")
 }
 
-fn save(output: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn save(output: &str) -> Option<std::path::PathBuf> {
     let dir = dir();
     std::fs::create_dir_all(&dir).ok()?;
-    let n = SAVED.fetch_add(1, Ordering::Relaxed);
-    let path = dir.join(format!("{}-{n}.log", std::process::id()));
-    std::fs::write(&path, output).ok()?;
+    let path = dir.join(format!("{}.log", uuid::Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(&path)
+        .ok()?
+        .write_all(output.as_bytes())
+        .ok()?;
     Some(path)
 }
 
@@ -250,6 +312,46 @@ mod tests {
             .unwrap()
             .trim_end_matches(']');
         assert_eq!(std::fs::read_to_string(path).unwrap(), log);
+    }
+
+    #[test]
+    fn a_patch_preview_keeps_diagnostics_and_an_accessible_copy() {
+        let patch = format!(
+            "diff --git a/x b/x\n{}\nerror: missing value\n{}\nlast line",
+            "x".repeat(5000),
+            "y".repeat(5000)
+        );
+        let short = preview("git_diff", &patch).unwrap();
+        assert!(short.contains("error: missing value") && short.contains("last line"));
+        let path = short
+            .split("[Full result saved at ")
+            .nth(1)
+            .unwrap()
+            .split(". Use read")
+            .next()
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), patch);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn read_preview_points_to_the_next_line() {
+        let text = (1..1000)
+            .map(|i| format!("{i:6}\tline {i}\n"))
+            .collect::<String>();
+        let short = preview("read", &text).unwrap();
+        let last: usize = short
+            .lines()
+            .rev()
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(short.contains(&format!("offset {}", last + 1)));
+        assert!(short.len() < 6200);
     }
 
     #[test]
