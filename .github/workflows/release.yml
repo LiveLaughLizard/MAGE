@@ -15,101 +15,6 @@ env:
   RELEASE_COMMIT: 7574e3e28ff751e290fe0e05fb13f28bb117b491
 
 jobs:
-  build:
-    name: ${{ matrix.flavor }} (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        flavor: [default, no-china, us, airgap, strict]
-        arch: [x86_64, aarch64]
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-    # The bundled ONNX Runtime needs newer glibc and libstdc++ symbols than Ubuntu 22.04 provides.
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/tags/v0.5.0
-      - name: Verify the original release commit
-        run: test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
-        shell: bash
-
-      - name: Install system libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake clang file \
-            libfontconfig-dev libfreetype-dev \
-            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libx11-xcb-dev libxcb1-dev libasound2-dev
-
-      - name: Install Rust
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.flavor }}
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: just,cargo-about
-
-      - name: Check the tag matches Cargo.toml
-        run: |
-          test "${RELEASE_TAG#v}" = "$(just version)" || {
-            echo "Tag $RELEASE_TAG doesn't match version $(just version) in Cargo.toml" >&2
-            exit 1
-          }
-
-      - name: Build
-        run: |
-          if [ "${{ matrix.flavor }}" = default ]; then just build; else just build-${{ matrix.flavor }}; fi
-
-      - name: Package
-        run: just archive ${{ matrix.flavor }}
-
-      - name: AppImage
-        run: just appimage ${{ matrix.flavor }}
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mage-${{ matrix.flavor }}-${{ matrix.arch }}
-          path: |
-            dist/*.tar.gz
-            dist/*.AppImage
-            dist/*.zsync
-          if-no-files-found: error
-
-  # Kokoro's voices on their own (mage-voices-<version>.tar.gz), for unpacking beside
-  # mage or into ~/.local so it speaks without downloading. The air-gapped downloads
-  # carry them already.
-  voices:
-    name: voices
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/tags/v0.5.0
-      - name: Verify the original release commit
-        run: test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
-        shell: bash
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: just
-
-      - name: Package
-        run: just voices-archive
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mage-voices
-          path: dist/mage-voices-*.tar.gz
-          if-no-files-found: error
-
   build-other:
     name: default (${{ matrix.name }})
     strategy:
@@ -118,8 +23,6 @@ jobs:
         include:
           - os: macos-latest
             name: aarch64-macos
-          - os: windows-latest
-            name: x86_64-windows
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -147,7 +50,17 @@ jobs:
           test "${RELEASE_TAG#v}" = "$version" || { echo "Tag $RELEASE_TAG doesn't match $version" >&2; exit 1; }
 
       - name: Build
-        run: cargo build --release
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            # ONNX Runtime's Core ML code calls __isPlatformVersionAtLeast.
+            # Rust links with -nodefaultlibs, so supply Clang's runtime explicitly.
+            runtime="$(xcrun clang -print-resource-dir)/lib/darwin/libclang_rt.osx.a"
+            test -f "$runtime"
+            cargo rustc --release --bin mage -- -C "link-arg=$runtime"
+            target/release/mage --version
+          else
+            cargo build --release
+          fi
 
       - name: Package
         run: |
@@ -191,10 +104,11 @@ jobs:
 
   release:
     name: Publish the release
-    needs: [build, build-other, voices]
+    needs: build-other
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -210,13 +124,51 @@ jobs:
           awk -v tag="$RELEASE_TAG" -f packaging/release-notes.awk CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           grep -q . "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md has no section for $RELEASE_TAG" >&2; exit 1; }
 
+      # Reuse only the Linux, Windows and voice packages from the pinned rebuild.
+      - name: Verify the other builds and wait for remaining uploads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="repos/$GITHUB_REPOSITORY/actions/runs/50438228892"
+          test "$(gh api "$run" --jq .head_sha)" = 89dfd58df11255bce260968b3caa8e632a0f2d7f
+          for attempt in {1..45}; do
+            jobs=$(gh api "$run/jobs" --jq '[.jobs[] | select(.name != "default (aarch64-macos)" and .name != "Publish the release")]')
+            if jq -e 'any(.[]; .conclusion != null and .conclusion != "success")' <<< "$jobs"; then exit 1; fi
+            if jq -e 'length == 12 and all(.[]; .conclusion == "success")' <<< "$jobs"; then exit 0; fi
+            echo "Waiting for the other builds ($attempt/45)"
+            sleep 20
+          done
+          exit 1
+
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50438228892
+          path: dist
+          merge-multiple: true
+          pattern: 'mage-!(default-aarch64-macos)'
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
       - name: Checksums
-        run: cd dist && sha256sum -- *.tar.gz *.AppImage *.zip > SHA256SUMS
+        run: |
+          cd dist
+          for arch in aarch64 x86_64; do
+            for flavor in default strict us no-china airgap; do
+              name="mage-0.5.0-$flavor-$arch"
+              test -s "$name-linux.tar.gz"
+              test -s "$name.AppImage"
+              test -s "$name.AppImage.zsync"
+            done
+          done
+          test -s mage-0.5.0-default-x86_64-windows.zip
+          test -s mage-0.5.0-default-aarch64-macos.tar.gz
+          test -s mage-0.5.0-default-aarch64-macos-app.zip
+          test -s mage-voices-0.5.0.tar.gz
+          sha256sum -- *.tar.gz *.AppImage *.zip > SHA256SUMS
 
       # mage update only installs releases whose SHA256SUMS is signed with this key
       # (its public half is built into mage). Add the secret key as the repository
