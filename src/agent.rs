@@ -75,6 +75,7 @@ pub enum AgentEvent {
     Injected {
         text: String,
         aside: Option<String>,
+        append: bool,
     },
     /// The model has been asked for a summary to make room (Compacted, or a notice
     /// that it failed, follows).
@@ -122,17 +123,18 @@ impl StepQueue {
         messages.into_iter().map(|s| s.to_string()).collect()
     }
 
-    fn deliver(&self, history: &mut Vec<Message>, events: &Events) -> bool {
+    fn deliver(&self, history: &mut Vec<Message>, events: &Events, append: bool) -> bool {
         let messages = self.take();
         if messages.is_empty() {
             return false;
         }
         for message in messages {
             let text = format!("<user_message>\n{message}\n</user_message>");
-            inject(history, &text);
+            inject_with_mode(history, &text, append);
             let _ = events.send(AgentEvent::Injected {
                 text,
                 aside: Some(message),
+                append,
             });
         }
         true
@@ -141,6 +143,7 @@ impl StepQueue {
 
 #[derive(Clone)]
 pub struct TurnConfig {
+    pub budget: crate::providers::budget::InputBudget,
     /// `provider/model`, for the usage log.
     pub model_ref: String,
     /// Prices and limits for the model.
@@ -180,6 +183,8 @@ pub struct TurnConfig {
     pub context_window: Option<u64>,
     /// Compact when the context passes this share of the window.
     pub compact_at: f64,
+    /// Compact early after repeated expensive ChatGPT plan requests. Zero disables it.
+    pub chatgpt_uncached_compact_at: u64,
     /// Trim old tool output when the context passes this share of the window.
     pub trim_at: f64,
     /// How many recent tool results trimming leaves whole.
@@ -431,13 +436,25 @@ pub(crate) async fn turn_loop(
     let mut specs = turn_specs(config, ctx);
     let mut mcp_loaded = tools::mcp_loaded(&ctx.session_id).len();
     let mut steps = 0;
-    let mut context = config.context_tokens;
+    let mut context = config.context_tokens.max(estimate_tokens(history));
+    let uncached_limit = match &config.endpoint {
+        Endpoint::OpenAi(endpoint) if endpoint.uses_chatgpt_plan() => {
+            config.chatgpt_uncached_compact_at
+        }
+        _ => 0,
+    };
+    let mut uncached = UncachedContext::default();
     let mut compact_failed = false;
     // After a trim that freed too little, wait for the context to grow before retrying.
     let mut trim_retry_at = 0u64;
     let mut just_compacted = false;
     let mut stop_continuations = 0;
     let mut overflow_retried = false;
+    // Subagents share the parent's usage log, but their prompts have different prefixes.
+    let transcript = config.team_link.as_ref().map(|link| link.transcript_id());
+    let route_id = transcript.as_deref().unwrap_or(&ctx.session_id);
+    let mut routing = crate::providers::TurnRouting::new(route_id);
+    let mut routing_target = None;
     // Which fallback model the turn moved to (`None`: the chosen one).
     let mut fallback: Option<usize> = None;
     // Replies cut off by the output limit, and turns ended on a promise, that the model
@@ -556,7 +573,21 @@ pub(crate) async fn turn_loop(
         let _ = events.send(AgentEvent::UserContext(text));
     }
 
+    let plan = matches!(&config.endpoint, Endpoint::OpenAi(e) if e.uses_chatgpt_plan());
+    if plan && let Some(short) = compact_completed_turns(history) {
+        let _ = events.send(AgentEvent::Compacted {
+            messages: short.clone(),
+            before: context,
+        });
+        *history = short;
+        context = estimate_tokens(history);
+    }
+
     loop {
+        let (active_endpoint, active_model) = fallback
+            .map(|i| (&config.fallbacks[i].endpoint, &config.fallbacks[i].model))
+            .unwrap_or((&config.endpoint, &config.model));
+        let append = matches!(active_endpoint, Endpoint::OpenAi(endpoint) if endpoint.uses_responses(active_model));
         // Tools `mcp_search` loaded join from the next step.
         let loaded_now = tools::mcp_loaded(&ctx.session_id).len();
         if loaded_now != mcp_loaded {
@@ -589,8 +620,12 @@ pub(crate) async fn turn_loop(
             .collect();
             if !news.is_empty() {
                 let text = news.join("\n\n");
-                inject(history, &text);
-                let _ = events.send(AgentEvent::Injected { text, aside: None });
+                inject_with_mode(history, &text, append);
+                let _ = events.send(AgentEvent::Injected {
+                    text,
+                    aside: None,
+                    append,
+                });
                 let _ = events.send(AgentEvent::Notice(
                     "Updates from background work reached the model.".into(),
                 ));
@@ -602,23 +637,29 @@ pub(crate) async fn turn_loop(
             let text = format!(
                 "<user_aside>\nThe user sent this while you were working. Take it into account and carry on:\n\n{aside}\n</user_aside>"
             );
-            inject(history, &text);
+            inject_with_mode(history, &text, append);
             let _ = events.send(AgentEvent::Injected {
                 text,
                 aside: Some(aside),
+                append,
             });
         }
         // Trim old tool output first: it keeps the conversation itself, and one trim
         // costs one prompt-cache rewrite, so it runs in batches well before compacting.
         // Skipped when Claude clears old tool results itself.
-        if let Some(window) = config.context_window
+        let trim_window = if plan {
+            Some(config.context_window.unwrap_or(40_000).min(40_000))
+        } else {
+            config.context_window
+        };
+        if let Some(window) = trim_window
             && config.trim_at < config.compact_at
             && context as f64 > window as f64 * config.trim_at
             && context >= trim_retry_at
             && !(config.clear_tool_results && config.endpoint.is_first_party_claude())
         {
             let claude = matches!(config.endpoint, crate::providers::Endpoint::Anthropic(_));
-            match trim_tool_output(history, config.trim_keep, claude) {
+            match trim_tool_output(history, config.trim_keep, claude || plan) {
                 Some((trimmed, outputs, freed)) if freed >= window / 20 => {
                     let _ = events.send(AgentEvent::Trimmed {
                         messages: trimmed.clone(),
@@ -632,11 +673,20 @@ pub(crate) async fn turn_loop(
             }
         }
         // Make room before the conversation outgrows the context window.
-        if let Some(window) = config.context_window
-            && needs_compaction(window, context, config.compact_at, config.max_tokens)
+        let compact_for_cache = uncached.should_compact() && fallback.is_none() && !final_reply;
+        if (compact_for_cache
+            || config.context_window.is_some_and(|window| {
+                needs_compaction(window, context, config.compact_at, config.max_tokens)
+            }))
             && history.len() > 1
             && !compact_failed
         {
+            if compact_for_cache {
+                let _ = events.send(AgentEvent::Notice(
+                    "Compacting early after three ChatGPT requests with large uncached inputs."
+                        .into(),
+                ));
+            }
             let outcome = config
                 .hooks
                 .run("PreCompact", Some("auto"), json!({"trigger": "auto"}))
@@ -651,6 +701,9 @@ pub(crate) async fn turn_loop(
                         before: context,
                     });
                     *history = summary;
+                    context = estimate_tokens(history);
+                    uncached = UncachedContext::default();
+                    trim_retry_at = 0;
                     just_compacted = true;
                     let after = config
                         .hooks
@@ -699,11 +752,17 @@ pub(crate) async fn turn_loop(
         // Take queued input as late as possible, after tool results, compaction
         // and the step limit. A forced final reply cannot act on new requests.
         if !final_reply {
-            config.next_step.deliver(history, events);
+            config.next_step.deliver(history, events, append);
         }
-        let request = endpoint.complete(
+        // A fallback can change the backend; never replay another target's turn state.
+        if routing_target != fallback {
+            routing = crate::providers::TurnRouting::new(route_id);
+            routing_target = fallback;
+        }
+        let request = endpoint.complete_with_routing(
             &client,
             ChatRequest {
+                budget: Some(&config.budget),
                 model,
                 system: &config.system,
                 messages: history,
@@ -725,6 +784,7 @@ pub(crate) async fn turn_loop(
                 sampling: config.caps.sampling(),
             },
             &mut sink,
+            Some(&routing),
         );
         // A note sent with ctrl-enter (or /btw) while the model writes stops this reply:
         // the loop goes round, passes the note on, and asks again. Otherwise the note would
@@ -742,6 +802,9 @@ pub(crate) async fn turn_loop(
         };
         let mut completion = match completion {
             Ok(completion) => completion,
+            Err(error) if error.is::<crate::providers::budget::BudgetExceeded>() => {
+                return Err(error);
+            }
             // The prompt no longer fits: compact and try again (once per turn).
             Err(error)
                 if crate::providers::is_context_overflow(&error)
@@ -761,6 +824,9 @@ pub(crate) async fn turn_loop(
                     before: context,
                 });
                 *history = summary;
+                context = estimate_tokens(history);
+                uncached = UncachedContext::default();
+                trim_retry_at = 0;
                 just_compacted = true;
                 steps -= 1;
                 continue;
@@ -822,6 +888,7 @@ pub(crate) async fn turn_loop(
             let _ = events.send(AgentEvent::Cost(cost.unwrap_or(0.0)));
         } else {
             record_usage(config, ctx, &completion.usage, events);
+            uncached.observe(completion.usage.input_tokens, uncached_limit);
         }
         context = completion.usage.context() + completion.usage.output_tokens;
         if just_compacted {
@@ -883,7 +950,7 @@ pub(crate) async fn turn_loop(
             // Input that arrived during a text-only reply still belongs to this
             // turn, even if the user has since switched to another tab.
             if config.max_steps.is_none_or(|max| steps < max)
-                && config.next_step.deliver(history, events)
+                && config.next_step.deliver(history, events, append)
             {
                 continue;
             }
@@ -1331,6 +1398,8 @@ pub(crate) async fn turn_loop(
             role: Role::User,
             parts: results,
         };
+        // The last usage report predates these tool results.
+        context = context.saturating_add(estimate_tokens(std::slice::from_ref(&message)));
         history.push(message.clone());
         let _ = events.send(AgentEvent::Message(message));
         if stop_after_tools {
@@ -1555,6 +1624,24 @@ pub(crate) fn needs_compaction(
         || (fit_output(u32::MAX, Some(window), context) as u64) < wanted
 }
 
+/// Ignore an isolated cold start. Compact only if repeatedly paying for a large prefix.
+#[derive(Default)]
+struct UncachedContext(u8);
+
+impl UncachedContext {
+    fn observe(&mut self, uncached: u64, limit: u64) {
+        self.0 = if limit > 0 && uncached >= limit {
+            self.0.saturating_add(1)
+        } else {
+            0
+        };
+    }
+
+    fn should_compact(&self) -> bool {
+        self.0 >= 3
+    }
+}
+
 /// The output limit to ask for: the configured one, unless the prompt leaves less room
 /// than that in the context window (with a margin for the estimate), in which case what
 /// fits, but never under 1,024. Servers refuse a request whose prompt and limit
@@ -1587,6 +1674,49 @@ pub fn estimate_tokens(history: &[Message]) -> u64 {
         })
         .sum();
     (chars / 4) as u64
+}
+
+/// For a long ChatGPT session, keep a local digest of completed turns. Preserve
+/// roles and the entire new request, including attachments. Never split a tool round.
+fn compact_completed_turns(history: &[Message]) -> Option<Vec<Message>> {
+    let (current, prior) = history.split_last()?;
+    if current.role != Role::User
+        || current
+            .parts
+            .iter()
+            .any(|p| matches!(p, Part::ToolResult { .. }))
+        || estimate_tokens(prior) < 12_000
+    {
+        return None;
+    }
+    let mut kept = Vec::new();
+    let mut remaining = 16_000usize;
+    for message in prior.iter().rev() {
+        // A user message starts with the prompt. Later parts include injected context.
+        let text = match message.role {
+            Role::User => match message.parts.first() {
+                Some(Part::Text { text }) => text.clone(),
+                _ => continue,
+            },
+            Role::Assistant => message.text(),
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let text = tools::truncate_middle(&text, remaining.min(6000));
+        remaining = remaining.saturating_sub(text.len() + 64);
+        kept.push(Message {
+            role: message.role,
+            parts: vec![Part::Text { text }],
+        });
+        if remaining < 256 {
+            break;
+        }
+    }
+    kept.push(Message::user_text("[Earlier conversation excerpts follow. Old tool activity and attachments were omitted to save input tokens.]"));
+    kept.reverse();
+    kept.push(current.clone());
+    Some(kept)
 }
 
 /// Asks the model for a summary of `history` and returns the history that replaces
@@ -1648,6 +1778,7 @@ pub async fn compact(
         .complete(
             client,
             ChatRequest {
+                budget: Some(&config.budget),
                 model: &config.model,
                 system: "You write precise summaries of coding sessions.",
                 messages: &request_history,
@@ -1686,6 +1817,7 @@ pub async fn compact(
             .complete(
                 client,
                 ChatRequest {
+                    budget: Some(&config.budget),
                     model: &config.model,
                     system: "You write precise summaries of coding sessions.",
                     messages: &request_history,
@@ -1778,6 +1910,7 @@ async fn server_compact(
         .complete(
             client,
             ChatRequest {
+                budget: Some(&config.budget),
                 model: &config.model,
                 system: &config.system,
                 messages: history,
@@ -2292,7 +2425,7 @@ async fn run_mixture(
         Ok(q) => q,
         Err(error) => return tools::ToolOutput::error(error.to_string(), title),
     };
-    match crate::mixture::run(mixture, question, &ctx.http).await {
+    match crate::mixture::run(mixture, question, &ctx.http, &config.budget).await {
         Ok((text, usage)) => {
             let project = crate::memory::project_key(&ctx.cwd);
             let mut spent = 0.0;
@@ -2390,6 +2523,7 @@ pub async fn warm_cache(
         .complete(
             &ctx.http,
             ChatRequest {
+                budget: Some(&config.budget),
                 model: &config.model,
                 system: &config.system,
                 messages: &history,
@@ -2500,6 +2634,15 @@ pub(crate) fn inject(history: &mut Vec<Message>, text: &str) {
     }
 }
 
+/// Do not rewrite an input item already sent to a Responses endpoint.
+pub(crate) fn inject_with_mode(history: &mut Vec<Message>, text: &str, append: bool) {
+    if append {
+        history.push(Message::user_text(text.to_owned()));
+    } else {
+        inject(history, text);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2515,8 +2658,8 @@ mod tests {
         queue.remove(&rows[1]);
         let (events, mut rx) = mpsc::unbounded_channel();
         let mut history = vec![Message::user_text("request")];
-        assert!(worker.deliver(&mut history, &events));
-        assert!(!worker.deliver(&mut history, &events));
+        assert!(worker.deliver(&mut history, &events, false));
+        assert!(!worker.deliver(&mut history, &events, false));
         assert_eq!(history[0].parts.len(), 3);
         for expected in ["first", "last"] {
             let AgentEvent::Injected {
@@ -2531,6 +2674,63 @@ mod tests {
         queue.push("first".into());
         queue.remove(&rows[0]);
         assert_eq!(worker.take(), ["first"]);
+    }
+
+    #[test]
+    fn responses_queue_keeps_already_sent_messages_unchanged() {
+        let (events, mut rx) = mpsc::unbounded_channel();
+        let queue = StepQueue::default();
+        let mut history = vec![Message::user_text("original request")];
+        let before = serde_json::to_value(&history).unwrap();
+        queue.push("follow-up".into());
+        assert!(queue.deliver(&mut history, &events, true));
+        assert_eq!(&serde_json::to_value(&history).unwrap()[0], &before[0]);
+        assert_eq!(history.len(), 2);
+        assert!(history[1].text().contains("follow-up"));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(AgentEvent::Injected { append: true, .. })
+        ));
+    }
+
+    #[test]
+    fn local_digest_preserves_recent_dialogue_and_latest_request() {
+        let mut history = vec![Message::user_text("original")];
+        assert!(compact_completed_turns(&history).is_none());
+        history.push(Message {
+            role: Role::User,
+            parts: vec![Part::ToolResult {
+                id: "old".into(),
+                content: "x".repeat(120_000),
+                is_error: false,
+            }],
+        });
+        assert!(compact_completed_turns(&history).is_none());
+        history.push(Message {
+            role: Role::Assistant,
+            parts: vec![Part::Text {
+                text: "finished".into(),
+            }],
+        });
+        history.push(Message::user_text("新".repeat(5000)));
+        let short = compact_completed_turns(&history).unwrap();
+        assert_eq!(short[1].text(), "original");
+        assert_eq!(short[2].text(), "finished");
+        assert_eq!(short.last().unwrap().text(), history.last().unwrap().text());
+        assert!(estimate_tokens(&short) < 4000);
+    }
+
+    #[test]
+    fn uncached_compaction_ignores_single_misses_and_warm_requests() {
+        let mut cache = UncachedContext::default();
+        for input in [100_000, 110_000, 2_000, 100_000, 110_000] {
+            cache.observe(input, 96_000);
+            assert!(!cache.should_compact());
+        }
+        cache.observe(96_000, 96_000);
+        assert!(cache.should_compact());
+        cache.observe(150_000, 0);
+        assert!(!cache.should_compact());
     }
 
     #[tokio::test]
@@ -2754,6 +2954,7 @@ mod tests {
             &AgentEvent::Injected {
                 text: "btw: use tabs".into(),
                 aside: Some("use tabs".into()),
+                append: false,
             },
             Agent::Build,
             "m",

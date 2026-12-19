@@ -11,6 +11,8 @@
 // Test tooling starts processes directly; only mage itself must avoid console windows.
 #![allow(clippy::disallowed_methods)]
 
+use std::sync::mpsc::Sender;
+
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -21,15 +23,29 @@ async fn main() -> anyhow::Result<()> {
     let addr = std::env::var("MOCK_ADDR").unwrap_or_else(|_| "127.0.0.1:8765".into());
     let listener = TcpListener::bind(&addr).await?;
     eprintln!("mock provider on http://{addr}");
-    serve(listener).await
+    serve(listener, None).await
+}
+
+pub const CODEX_TURN_STATE: &str = "mock-codex-turn-state";
+
+#[derive(Debug)]
+pub struct ResponsesRequest {
+    pub session_id: Option<String>,
+    pub turn_state: Option<String>,
+    pub body: Value,
 }
 
 /// Answers requests on `listener` until it fails.
-pub async fn serve(listener: TcpListener) -> anyhow::Result<()> {
+/// When recording Responses requests, sends a server-issued Codex turn state back.
+pub async fn serve(
+    listener: TcpListener,
+    responses_log: Option<Sender<ResponsesRequest>>,
+) -> anyhow::Result<()> {
     loop {
         let (mut socket, _) = listener.accept().await?;
+        let responses_log = responses_log.clone();
         tokio::spawn(async move {
-            let _ = handle(&mut socket).await;
+            let _ = handle(&mut socket, responses_log.as_ref()).await;
         });
     }
 }
@@ -71,7 +87,10 @@ async fn read_request(
     Ok((method, path, body, head))
 }
 
-async fn handle(socket: &mut tokio::net::TcpStream) -> anyhow::Result<()> {
+async fn handle(
+    socket: &mut tokio::net::TcpStream,
+    responses_log: Option<&Sender<ResponsesRequest>>,
+) -> anyhow::Result<()> {
     let (method, path, body, head) = read_request(socket).await?;
     // Test hooks: the model "broken" is refused as unauthorized; the key "key-a" is
     // always rate limited.
@@ -206,11 +225,25 @@ async fn handle(socket: &mut tokio::net::TcpStream) -> anyhow::Result<()> {
     {
         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
     }
-    socket
-        .write_all(
-            b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
-        )
-        .await?;
+    let mut reply =
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n".to_owned();
+    if let Some(log) = responses_log.filter(|_| path.ends_with("/responses")) {
+        let header = |name: &str| {
+            head.lines()
+                .skip(1)
+                .filter_map(|line| line.split_once(':'))
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.trim().to_owned())
+        };
+        let _ = log.send(ResponsesRequest {
+            session_id: header("session-id"),
+            turn_state: header("x-codex-turn-state"),
+            body: request,
+        });
+        reply.push_str(&format!("x-codex-turn-state: {CODEX_TURN_STATE}\r\n"));
+    }
+    reply.push_str("\r\n");
+    socket.write_all(reply.as_bytes()).await?;
     for event in events {
         socket.write_all(event.as_bytes()).await?;
         socket.flush().await?;

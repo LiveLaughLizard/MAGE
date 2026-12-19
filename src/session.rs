@@ -419,16 +419,13 @@ impl Session {
                     self.saved_messages = self.saved_messages.min(index);
                 }
             }
-            AgentEvent::Injected { text, aside } => {
+            AgentEvent::Injected {
+                text,
+                aside,
+                append,
+            } => {
                 // Mirrors what the agent added, so the next turn's history has it.
-                match self.messages.last_mut() {
-                    Some(last) if last.role == crate::providers::Role::User => last
-                        .parts
-                        .push(crate::providers::Part::Text { text: text.clone() }),
-                    _ => self
-                        .messages
-                        .push(crate::providers::Message::user_text(text.clone())),
-                }
+                crate::agent::inject_with_mode(&mut self.messages, text, *append);
                 let index = self.messages.len() - 1;
                 self.saved_messages = self.saved_messages.min(index);
                 if let Some(aside) = aside {

@@ -41,8 +41,9 @@ pub fn spawn_if_first(config: &TurnConfig, history: &[Message], events: &Events,
     let session = session.to_owned();
     let project = config.policy.root.display().to_string();
     let http = crate::workspace::http_client().unwrap_or_default();
+    let budget = config.budget.clone();
     crate::runtime::spawn(async move {
-        match generate(&endpoint, &model, &http, &request).await {
+        match generate(&endpoint, &model, &http, &request, &budget).await {
             Ok((title, usage)) => {
                 let cost = caps.cost(&usage);
                 crate::usage::get().record(&session, &project, &model_ref, &usage, cost);
@@ -95,6 +96,7 @@ async fn generate(
     model: &str,
     http: &reqwest::Client,
     request: &str,
+    budget: &crate::providers::budget::InputBudget,
 ) -> anyhow::Result<(Option<String>, crate::providers::Usage)> {
     let messages = [Message::user_text(format!(
         "<request>\n{request}\n</request>\n\nThe title:"
@@ -104,6 +106,7 @@ async fn generate(
         .complete(
             http,
             ChatRequest {
+                budget: Some(budget),
                 model,
                 system: PROMPT,
                 messages: &messages,

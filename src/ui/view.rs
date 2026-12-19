@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 pub(super) struct Running {
+    budget: crate::providers::budget::InputBudget,
     pub cancel: watch::Sender<bool>,
     pub started: Instant,
     /// When the model last sent anything; a long gap shows a "working" row.
@@ -1241,7 +1242,10 @@ impl MageView {
             Some("settings") => self.open_settings_page(window, cx),
             Some("usage") => {
                 let project = crate::memory::project_key(&self.ws.cwd);
-                let report = crate::usage::report(30, Some(&project));
+                let session = crate::usage::get()
+                    .session_report(&self.session.id)
+                    .unwrap_or_else(|e| format!("Could not load session usage. {e}"));
+                let report = format!("{session}\n{}", crate::usage::report(30, Some(&project)));
                 self.diff_view = Some(super::undo::DiffView {
                     title: "Usage".into(),
                     lines: report.lines().map(|l| l.to_owned().into()).collect(),
@@ -1371,6 +1375,15 @@ impl MageView {
     // ---- Turns ----
 
     pub(super) fn start_turn(&mut self, text: String, cx: &mut Context<Self>) {
+        self.start_with_budget(text, None, cx);
+    }
+
+    fn start_with_budget(
+        &mut self,
+        text: String,
+        budget: Option<crate::providers::budget::InputBudget>,
+        cx: &mut Context<Self>,
+    ) {
         // The first prompt means the welcome has done its job.
         self.dismiss_welcome(cx);
         if self.session.id.starts_with("sub-") {
@@ -1385,7 +1398,7 @@ impl MageView {
             selection.agent = Agent::Plan;
         }
         // The model may have been picked before discovery finished.
-        let config = match self.ws.turn_config(&selection) {
+        let config = match self.ws.turn_with_budget(&selection, budget) {
             Ok(mut config) => {
                 config.context_tokens = self.session.context_tokens;
                 config.hooks.set_session(&self.session.id);
@@ -1460,8 +1473,10 @@ impl MageView {
             .ws
             .tool_context(&self.session.id, self.todos.clone(), None);
         let history = self.session.messages.clone();
+        let budget = config.budget.clone();
         crate::runtime::spawn(agent::run_turn(config, history, tools, events_tx, cancel));
         self.running = Some(Running {
+            budget,
             cancel: cancel_tx,
             asides,
             next_step,
@@ -1539,6 +1554,7 @@ impl MageView {
             }
         }
         if let AgentEvent::Done { interrupted, .. } = event {
+            let budget = self.running.as_ref().map(|r| r.budget.clone());
             // Notes the turn ended before reading go first in the queue.
             if let Some(running) = self.running.take() {
                 self.queued.splice(0..0, running.unread());
@@ -1565,7 +1581,7 @@ impl MageView {
                         text: "Goal paused by the interrupt: /goal resume to go on.".into(),
                     });
                 } else if self.queued.is_empty() {
-                    self.judge_goal(cx);
+                    self.judge_goal(budget, cx);
                 }
             }
             // After an interrupt the queue waits: the user may want to change course.
@@ -2075,7 +2091,7 @@ impl MageView {
                 if let Some(goal) = self.goals.get_mut(&tab) {
                     goal.paused = false;
                     if self.running.is_none() {
-                        self.judge_goal(cx);
+                        self.judge_goal(None, cx);
                     }
                 }
             }
@@ -2100,18 +2116,23 @@ impl MageView {
     }
 
     /// After a turn toward a goal: asks the judge, then goes on, stops or says so.
-    fn judge_goal(&mut self, cx: &mut Context<Self>) {
+    fn judge_goal(
+        &mut self,
+        budget: Option<crate::providers::budget::InputBudget>,
+        cx: &mut Context<Self>,
+    ) {
         let tab = self.tab_id;
         let Some(goal) = self.goals.get(&tab).cloned() else {
             return;
         };
-        let config = match self.ws.turn_config(&self.selection) {
+        let config = match self.ws.turn_with_budget(&self.selection, budget) {
             Ok(config) => config,
             Err(error) => {
                 self.show_toast(format!("{error:#}"), true, cx);
                 return;
             }
         };
+        let budget = config.budget.clone();
         let history = self.session.messages.clone();
         let session = self.session.id.clone();
         let task = crate::runtime::spawn(async move {
@@ -2119,7 +2140,9 @@ impl MageView {
         });
         cx.spawn(async move |this, cx| {
             let Ok(verdict) = task.await else { return };
-            let _ = this.update(cx, |view, cx| view.on_goal_verdict(tab, verdict, cx));
+            let _ = this.update(cx, |view, cx| {
+                view.on_goal_verdict(tab, verdict, budget, cx)
+            });
         })
         .detach();
     }
@@ -2128,6 +2151,7 @@ impl MageView {
         &mut self,
         tab: u64,
         verdict: anyhow::Result<crate::goal::Verdict>,
+        budget: crate::providers::budget::InputBudget,
         cx: &mut Context<Self>,
     ) {
         use crate::goal::Verdict;
@@ -2163,7 +2187,7 @@ impl MageView {
                     goal.turns += 1;
                     let text = format!("Goal: turn {} of {}", goal.turns, goal.max_turns);
                     self.session.entries.push(Entry::Notice { text });
-                    self.start_turn(next, cx);
+                    self.start_with_budget(next, Some(budget), cx);
                     return;
                 }
             }

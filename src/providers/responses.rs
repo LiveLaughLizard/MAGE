@@ -13,6 +13,8 @@ use anyhow::anyhow;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
+const TURN_STATE_HEADER: &str = "x-codex-turn-state";
+
 /// The patch format as a Lark grammar (the model's output is held to it).
 const PATCH_GRAMMAR: &str = r#"start: begin_patch hunk+ end_patch
 begin_patch: "*** Begin Patch" LF
@@ -235,14 +237,20 @@ pub(crate) async fn complete(
     client: &reqwest::Client,
     request: ChatRequest<'_>,
     sink: EventSink<'_>,
+    routing: Option<&super::TurnRouting<'_>>,
 ) -> anyhow::Result<Completion> {
     let model = request.model.to_owned();
     let url = format!("{}/responses", endpoint.base_url.trim_end_matches('/'));
     let mut body = body(&request);
+    // The ChatGPT backend uses session-id for cache affinity, independently of the
+    // request body's routing key. Other Responses endpoints retain their own behavior.
+    let plan = endpoint.uses_chatgpt_plan();
+    let routing = routing.filter(|_| plan);
+    if let Some(routing) = routing {
+        body["prompt_cache_key"] = json!(routing.session_id);
+    }
     // A ChatGPT plan takes no output limit (OpenAI's list of fields to leave out).
-    if endpoint.uses_chatgpt_plan()
-        && let Some(object) = body.as_object_mut()
-    {
+    if plan && let Some(object) = body.as_object_mut() {
         object.remove("max_output_tokens");
     }
     // Whatever this server refused before stays out (see `adapt`).
@@ -267,20 +275,53 @@ pub(crate) async fn complete(
             _ => {}
         }
     }
-    let body = serde_json::to_vec(&body)?;
-    super::dump_request(&body);
+    let body = bytes::Bytes::from(serde_json::to_vec(&body)?);
+    // Include instructions and tool schemas. Encoded images are charged by size
+    // in pixels, so count them separately from the JSON text.
+    let budget = request.budget.filter(|_| plan);
+    let mut estimate = 0;
+    if budget.is_some() {
+        let mut bytes = body.len();
+        for part in request.messages.iter().flat_map(|m| &m.parts) {
+            if let Part::Image { data, .. } = part {
+                bytes = bytes.saturating_sub(data.len());
+                estimate += 1600;
+            }
+        }
+        estimate += (bytes as u64).div_ceil(3);
+    }
     let response = super::send_with_retry(
         || async {
-            let builder = client
+            if let Some(budget) = budget {
+                budget.reserve(estimate)?;
+            }
+            super::dump_request(&body);
+            let mut builder = client
                 .post(&url)
                 .header("content-type", "application/json")
                 .body(body.clone());
+            if let Some(routing) = routing {
+                builder = builder.header("session-id", routing.session_id);
+                if let Some(state) = routing.state.get() {
+                    builder = builder.header(TURN_STATE_HEADER, state);
+                }
+            }
             endpoint.authorize_builder(builder).await
         },
         endpoint.key_ring(),
     )
     .await?;
-    read_stream(response, sink, super::family::stream_idle(&model), &model).await
+    if let Some(routing) = routing
+        && let Some(state) = response.headers().get(TURN_STATE_HEADER)
+    {
+        let _ = routing.state.set(state.clone());
+    }
+    let completion =
+        read_stream(response, sink, super::family::stream_idle(&model), &model).await?;
+    if let Some(budget) = budget {
+        budget.settle(estimate, completion.usage);
+    }
+    Ok(completion)
 }
 
 #[derive(Default)]
@@ -502,6 +543,7 @@ mod tests {
     fn changing_environment_keeps_cache_routing_but_updates_input() {
         let build = |system: &str| {
             body(&ChatRequest {
+                budget: None,
                 model: "gpt-5.3-codex",
                 system,
                 messages: &[],
@@ -586,6 +628,7 @@ mod tests {
             },
         ];
         let body = body(&ChatRequest {
+            budget: None,
             model: "gpt-5.4",
             system: "sys",
             messages: &history,

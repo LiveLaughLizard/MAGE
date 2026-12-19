@@ -282,6 +282,9 @@ don't name sessions.
   session has spent.
   - `mage usage` (or `/usage`) totals the last 30 days by model and by day;
     `mage usage 7` and `mage usage all` change the range and include every project.
+    In the window, `/usage` also shows the current session totals and its ten most
+    recent logged requests, with uncached input, cached input and output shown
+    separately. It reads the local log without asking a model.
   - `mage run --max-cost 0.50` stops a headless run once it has cost 50 cents.
   - Prices come from the built-in table or `[models."provider/model"] input_price = …`.
 - **Logs** go to `~/.local/state/mage/mage.<date>.log`, kept for a week.

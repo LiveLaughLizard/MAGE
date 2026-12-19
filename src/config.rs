@@ -32,6 +32,11 @@ pub struct Config {
     pub models: BTreeMap<String, crate::providers::models::ModelCaps>,
     /// Compact the conversation when it fills this share of the context window (0.8).
     pub compact_at: Option<f64>,
+    /// Compact ChatGPT plan turns after three requests with at least this many
+    /// uncached input tokens each (96,000). Zero disables this extra trigger.
+    pub chatgpt_uncached_compact_at: Option<u64>,
+    /// Uncached ChatGPT input reserved across a turn and its subagents. Zero disables the limit.
+    pub chatgpt_turn_budget: Option<u64>,
     /// How `websearch` searches: `auto` (default), `zai`, `searxng`, `duckduckgo` or `off`.
     pub web_search: Option<String>,
     /// Trim long, noisy shell output before the model sees it (default true).
@@ -350,6 +355,12 @@ impl Config {
         self.models.extend(layer.models);
         if layer.compact_at.is_some() {
             self.compact_at = layer.compact_at;
+        }
+        if layer.chatgpt_turn_budget.is_some() {
+            self.chatgpt_turn_budget = layer.chatgpt_turn_budget;
+        }
+        if layer.chatgpt_uncached_compact_at.is_some() {
+            self.chatgpt_uncached_compact_at = layer.chatgpt_uncached_compact_at;
         }
         if layer.web_search.is_some() {
             self.web_search = layer.web_search;

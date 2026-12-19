@@ -884,6 +884,7 @@ mod tests {
         effort: Effort,
     ) -> ChatRequest<'a> {
         ChatRequest {
+            budget: None,
             model,
             system: "sys",
             messages,
@@ -1049,6 +1050,7 @@ mod compaction_tests {
 
     fn request(messages: &[Message], compaction: bool, clear: Option<u64>) -> ChatRequest<'_> {
         ChatRequest {
+            budget: None,
             model: "claude-opus-5-5",
             system: "sys",
             messages,

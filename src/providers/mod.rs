@@ -13,6 +13,7 @@
 
 pub mod adapt;
 pub mod anthropic;
+pub mod budget;
 pub mod catalog;
 pub mod family;
 pub mod models;
@@ -179,6 +180,7 @@ impl fmt::Display for Effort {
 }
 
 pub struct ChatRequest<'a> {
+    pub budget: Option<&'a budget::InputBudget>,
     pub model: &'a str,
     pub system: &'a str,
     pub messages: &'a [Message],
@@ -196,6 +198,21 @@ pub struct ChatRequest<'a> {
     /// Temperature and top_p the user set for this model; unset ones fall back to what
     /// the model's makers recommend (see [`family::Sampling::recommended`]).
     pub sampling: family::Sampling,
+}
+
+/// ChatGPT cache routing for successive requests within one agent turn.
+pub(crate) struct TurnRouting<'a> {
+    pub(crate) session_id: &'a str,
+    pub(crate) state: std::sync::OnceLock<reqwest::header::HeaderValue>,
+}
+
+impl<'a> TurnRouting<'a> {
+    pub(crate) fn new(session_id: &'a str) -> Self {
+        Self {
+            session_id,
+            state: std::sync::OnceLock::new(),
+        }
+    }
 }
 
 /// What a provider reports while a response streams in.
@@ -329,8 +346,19 @@ impl Endpoint {
     pub async fn complete(
         &self,
         client: &reqwest::Client,
+        request: ChatRequest<'_>,
+        sink: EventSink<'_>,
+    ) -> anyhow::Result<Completion> {
+        self.complete_with_routing(client, request, sink, None)
+            .await
+    }
+
+    pub(crate) async fn complete_with_routing(
+        &self,
+        client: &reqwest::Client,
         mut request: ChatRequest<'_>,
         sink: EventSink<'_>,
+        routing: Option<&TurnRouting<'_>>,
     ) -> anyhow::Result<Completion> {
         request.effort = self.effective_effort(request.effort);
         // The CLIs take no tool schemas or raw history, so there's nothing to adapt.
@@ -390,7 +418,9 @@ impl Endpoint {
                     endpoint.complete(client, attempt, &mut counting).await
                 }
                 Endpoint::OpenAi(endpoint) => {
-                    endpoint.complete(client, attempt, &mut counting).await
+                    endpoint
+                        .complete(client, attempt, &mut counting, routing)
+                        .await
                 }
                 Endpoint::ClaudeCode(endpoint) => endpoint.complete(attempt, &mut counting).await,
                 Endpoint::Acp(endpoint) => endpoint.complete(attempt, &mut counting).await,
@@ -841,6 +871,7 @@ mod tests {
         let endpoint = Endpoint::OpenAi(inner);
         let history = [Message::user_text("hi")];
         let request = || ChatRequest {
+            budget: None,
             // Qwen gets a recommended temperature, which this server refuses.
             model: "qwen3-coder",
             system: "",

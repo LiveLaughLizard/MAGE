@@ -419,15 +419,16 @@ impl OpenAiEndpoint {
         body
     }
 
-    pub async fn complete(
+    pub(crate) async fn complete(
         &self,
         client: &reqwest::Client,
         request: ChatRequest<'_>,
         sink: EventSink<'_>,
+        routing: Option<&super::TurnRouting<'_>>,
     ) -> anyhow::Result<Completion> {
         let request_model = request.model;
         if self.uses_responses(request_model) {
-            return super::responses::complete(self, client, request, sink).await;
+            return super::responses::complete(self, client, request, sink, routing).await;
         }
         let url = self.url("chat/completions");
         let body = serde_json::to_vec(&self.body(&request))?;
@@ -838,6 +839,7 @@ mod tests {
 
         let history = vec![Message::user_text("hi")];
         let request = |effort| ChatRequest {
+            budget: None,
             model: "m",
             system: "",
             messages: &history,
@@ -895,6 +897,7 @@ mod tests {
             },
         ];
         let request = |effort| ChatRequest {
+            budget: None,
             model: "m",
             system: "",
             messages: &history,
@@ -953,6 +956,7 @@ mod tests {
         let mut endpoint = endpoint(ReasoningParam::Effort, replay);
         endpoint.base_url = base_url.into();
         endpoint.body(&ChatRequest {
+            budget: None,
             model,
             system: "sys",
             messages: &history,
@@ -978,6 +982,7 @@ mod tests {
             }],
         }];
         let mut request = ChatRequest {
+            budget: None,
             model: "Nova",
             system: "",
             messages: &history,

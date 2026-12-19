@@ -131,6 +131,15 @@ pub fn builtin(model: &str) -> ModelCaps {
     let guesses: &[(&str, u64)] = &[
         ("claude", 200_000),
         ("gemini", 1_000_000),
+        // Default (not maximum) context windows in Codex's model catalog.
+        ("gpt-6.3-astra", 272_000),
+        ("gpt-6.2-sol", 500_000),
+        ("gpt-6.2-astra", 272_000),
+        ("gpt-6.1-sol", 500_000),
+        ("gpt-6.1-terra", 500_000),
+        ("gpt-6-astra", 272_000),
+        ("gpt-6-sol", 272_000),
+        ("gpt-6-luna", 272_000),
         ("gpt-5", 400_000),
         ("gpt-4.1", 1_000_000),
         ("o3", 200_000),
@@ -163,6 +172,14 @@ pub fn builtin(model: &str) -> ModelCaps {
 mod tests {
     use super::*;
     use crate::providers::Usage;
+
+    #[test]
+    fn gpt_6_context_uses_the_model_default_window() {
+        assert_eq!(builtin("gpt-6.3-astra").context, Some(272_000));
+        assert_eq!(builtin("gpt-6.2-sol").context, Some(500_000));
+        assert_eq!(builtin("gpt-6-sol").context, Some(272_000));
+        assert_eq!(builtin("gpt-6-unknown").context, None);
+    }
 
     #[test]
     fn lookup_and_cost() {

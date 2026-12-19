@@ -135,6 +135,7 @@ pub async fn test_connection(
     let messages = [super::Message::user_text("Reply with the word OK.")];
     let mut sink = |_| {};
     let request = super::ChatRequest {
+        budget: None,
         model: &model,
         system: "",
         messages: &messages,

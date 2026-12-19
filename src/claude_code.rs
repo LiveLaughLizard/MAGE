@@ -291,7 +291,7 @@ async fn run_once(
                 for aside in asides {
                     write_line(&mut stdin, &user_message(vec![json!({"type": "text", "text": aside})])).await?;
                     crate::agent::inject(history, &aside);
-                    let _ = events.send(AgentEvent::Injected { text: aside.clone(), aside: Some(aside) });
+                    let _ = events.send(AgentEvent::Injected { text: aside.clone(), aside: Some(aside), append: false });
                 }
                 continue;
             }

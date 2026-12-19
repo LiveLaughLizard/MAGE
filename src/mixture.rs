@@ -62,6 +62,7 @@ pub async fn run(
     mixture: &Mixture,
     question: &str,
     http: &reqwest::Client,
+    budget: &crate::providers::budget::InputBudget,
 ) -> anyhow::Result<(
     String,
     Vec<(
@@ -80,6 +81,7 @@ pub async fn run(
                 .complete(
                     &http,
                     ChatRequest {
+                        budget: Some(budget),
                         model: &model_id,
                         system,
                         messages: &messages,

@@ -61,9 +61,14 @@ OpenAI's official Sign in with ChatGPT for open-source apps. Pick a model under
 `chatgpt/` in the model picker; the provider shows "Using ChatGPT plan" and your account.
 
 For GPT reasoning models, MAGE sends skill descriptions once and puts the date and Git
-branch after the reusable instructions. On the Responses API, follow-ups with the same
-model, instructions and tool names keep the same cache key. OpenAI decides which matching
-tokens to reuse; a key alone doesn't guarantee a hit.
+branch after the reusable instructions. ChatGPT plan requests use the same session ID and
+cache key across turns. When ChatGPT returns a routing token, MAGE reuses it for follow-ups
+within that turn only. Each subagent uses its own transcript ID for routing and
+shares the [input budget](sessions.md#chatgpt-plan-limits) with its parent.
+Other Responses API endpoints keep a cache key based on the model,
+instructions and tool names. OpenAI still decides which matching tokens to reuse.
+MAGE uses the known GPT-6 model context windows for [automatic trimming and
+compaction](sessions.md#long-conversations).
 
 The original GPT-5, mini, nano and GPT-5 Codex use low effort by default. Newer models
 keep their server default. Explicit effort settings map to the model's supported range;

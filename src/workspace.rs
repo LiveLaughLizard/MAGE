@@ -117,6 +117,19 @@ impl Workspace {
     }
 
     pub fn turn_config(&self, selection: &Selection) -> anyhow::Result<TurnConfig> {
+        self.turn_with_budget(selection, None)
+    }
+
+    pub fn turn_with_budget(
+        &self,
+        selection: &Selection,
+        budget: Option<crate::providers::budget::InputBudget>,
+    ) -> anyhow::Result<TurnConfig> {
+        let budget = budget.unwrap_or_else(|| {
+            crate::providers::budget::InputBudget::new(
+                self.config.chatgpt_turn_budget.unwrap_or(80_000),
+            )
+        });
         let model_ref = selection.model.as_deref().ok_or_else(|| {
             anyhow::anyhow!(
                 "no model available: set a provider API key (e.g. ANTHROPIC_API_KEY, OPENAI_API_KEY) \
@@ -151,6 +164,7 @@ impl Workspace {
             crate::policy::Sandbox::resolve(&self.config.permissions).active(),
         );
         Ok(TurnConfig {
+            budget: budget.clone(),
             caps: self.registry.caps(&model_ref),
             model_ref: model_ref.clone(),
             endpoint: provider.endpoint.clone(),
@@ -158,6 +172,7 @@ impl Workspace {
                 .with_sandbox(crate::policy::Sandbox::resolve(&self.config.permissions))
                 .with_services(crate::hooks::Services {
                     judge: Some(judge(
+                        budget,
                         provider.endpoint.clone(),
                         model.clone(),
                         self.http.clone(),
@@ -193,6 +208,7 @@ impl Workspace {
             approval_timeout: None,
             context_window: self.registry.caps(&model_ref).context,
             compact_at: self.config.compact_at.unwrap_or(0.8).clamp(0.3, 0.95),
+            chatgpt_uncached_compact_at: self.config.chatgpt_uncached_compact_at.unwrap_or(96_000),
             trim_at: self.config.trim_at.unwrap_or(0.6).clamp(0.2, 1.0),
             trim_keep: self.config.trim_keep.unwrap_or(6),
             server_compaction: self.config.server_compaction.unwrap_or(false),
@@ -527,11 +543,13 @@ pub fn http_client() -> anyhow::Result<reqwest::Client> {
 
 /// Answers `prompt` hooks with the session's own model, briefly and without tools.
 fn judge(
+    budget: crate::providers::budget::InputBudget,
     endpoint: crate::providers::Endpoint,
     model: String,
     http: reqwest::Client,
 ) -> crate::hooks::Judge {
     std::sync::Arc::new(move |question: String| {
+        let budget = budget.clone();
         let (endpoint, model, http) = (endpoint.clone(), model.clone(), http.clone());
         Box::pin(async move {
             let messages = [crate::providers::Message::user_text(question)];
@@ -540,6 +558,7 @@ fn judge(
                 .complete(
                     &http,
                     crate::providers::ChatRequest {
+                        budget: Some(&budget),
                         model: &model,
                         system: "You check one event in a coding agent against a rule. Answer only with the JSON asked for.",
                         messages: &messages,

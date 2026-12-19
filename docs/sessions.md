@@ -19,6 +19,32 @@ compact_at = 0.8
 `trim_keep` is how many recent tool results stay whole. To turn trimming off, set
 `trim_at` to the same value as `compact_at` or higher.
 
+### ChatGPT plan limits
+
+MAGE gives each user turn a shared budget of 80,000 uncached input tokens on the
+ChatGPT plan. Subagents, automatic goal continuations, titles, summaries, prompt hooks
+and learning reviews draw from the same allowance when they use ChatGPT. Change
+`chatgpt_turn_budget` in your config to set another limit. Set it to `0` to disable
+the budget. A new user turn gets a new allowance.
+
+Before each send, MAGE reserves an estimate for the full request, including tools
+and instructions, assuming no cache hit. If it won't fit, MAGE stops that request.
+After a reply, only the reported uncached input counts. Interrupted requests and
+replies without usage keep their reservation. Estimates can be high or low, so MAGE
+can stop early or a response can put it over the limit. This setting doesn't measure
+your remaining weekly quota or limit output tokens.
+
+When earlier turns reach about 12,000 tokens, MAGE keeps excerpts of recent dialogue
+and the full new request. It omits old tool activity, reasoning and attachments
+without asking a model for a summary. The transcript stays visible, but you may need
+to repeat older details. During a turn, the default trimming threshold on ChatGPT is
+at most 24,000 tokens. The budget and these context settings work independently.
+
+With a higher budget, MAGE can also compact early if three consecutive requests in the
+same turn each report at least 96,000 uncached input tokens. One cold request doesn't
+trigger it. Set `chatgpt_uncached_compact_at` to change the threshold, or to `0` to
+disable this extra trigger.
+
 For a model MAGE doesn't know, set its context window size so these limits work:
 
 ```toml

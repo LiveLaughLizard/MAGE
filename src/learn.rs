@@ -286,6 +286,7 @@ async fn review(
             .complete(
                 &ctx.http,
                 ChatRequest {
+                    budget: Some(&config.budget),
                     model: &config.model,
                     system: &config.system,
                     messages: &history,

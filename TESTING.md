@@ -38,8 +38,16 @@ and how it feels to use.
   a few turns with tool calls work (the streaming event names are the likeliest thing to
   differ); a request after an hour renews the token; Disconnect signs out; a usage-limit
   error shows the Manage usage link. On GPT-5.4, try minimal and max effort. In a
-  long session (over 1,024 input tokens), run several tool calls in quick succession
-  and check for nonzero cache reads on follow-ups. Repeat on an available Codex model.
+  session with over 1,024 input tokens, run several tool calls in quick succession and
+  check the cached/input ratio within a turn and across turns. Compare on GPT-6.3
+  Astra and an available Codex model. Mock HTTP tests check routing header and cache
+  key lifetimes and that repeated large uncached requests trigger early compaction.
+  The mock does not check real cache hits or subscription quota.
+- [ ] **ChatGPT input limits on a live account.** Resume a long session and confirm
+  the local excerpts retain enough context for a follow-up. Set a small
+  `chatgpt_turn_budget`, delegate a task, and compare the stop notice with the
+  requests in `/usage`. Check how the estimate compares with provider counts
+  for code, non-English prompts and screenshots.
 - [ ] **Claude Code provider: the approval card** (`claude-code/*`). Checked headless
   against the real CLI on 2026-12-04 (reads, a refused command in normal mode, a
   command allowed in YOLO, resuming the session) and in a window (the transcript
@@ -424,6 +432,10 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   in GitHub Actions.
 
 ## Checked
+
+- 2026-12-18 **Local usage report on Linux.** Opened the GPUI window under Xvfb
+  with software Vulkan, sent a message to the local mock and opened `/usage`.
+  The session total matched the two rows of request counts above the project report.
 
 - 2026-12-18: **Automatic voice dictation** (Linux Xvfb, private PulseAudio
   monitor as the default ALSA input, local Moonshine Base). Played the same

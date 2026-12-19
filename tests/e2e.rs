@@ -17,6 +17,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -24,22 +25,24 @@ use serde_json::{Value, json};
 /// The mock's base URL; one server for every test in this binary.
 fn mock_url() -> &'static str {
     static URL: OnceLock<String> = OnceLock::new();
-    URL.get_or_init(|| {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let addr = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(async move {
-                    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-                    let _ = mock::serve(listener).await;
-                })
-        });
-        format!("http://{addr}/v1")
-    })
+    URL.get_or_init(|| start_mock(None))
+}
+
+fn start_mock(responses_log: Option<mpsc::Sender<mock::ResponsesRequest>>) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let _ = mock::serve(listener, responses_log).await;
+            })
+    });
+    format!("http://{addr}/v1")
 }
 
 /// A scripted prompt.
@@ -2271,6 +2274,36 @@ fn fake_chatgpt_auth() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>
     (address, seen)
 }
 
+fn assert_chatgpt_routing<'a>(
+    requests: &'a [mock::ResponsesRequest],
+    turn_states: &[Option<&str>],
+) -> &'a str {
+    assert_eq!(requests.len(), turn_states.len());
+    let session_id = requests[0]
+        .session_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .expect("missing session-id");
+    for (index, (request, turn_state)) in requests.iter().zip(turn_states).enumerate() {
+        assert_eq!(
+            request.session_id.as_deref(),
+            Some(session_id),
+            "request {index}"
+        );
+        assert_eq!(
+            request.body["prompt_cache_key"].as_str(),
+            Some(session_id),
+            "request {index}"
+        );
+        assert_eq!(
+            request.turn_state.as_deref(),
+            *turn_state,
+            "request {index}"
+        );
+    }
+    session_id
+}
+
 #[test]
 fn chatgpt_sign_in_registers_refreshes_and_answers_with_the_plan() {
     let env = Env::new("chatgpt");
@@ -2312,15 +2345,14 @@ fn chatgpt_sign_in_registers_refreshes_and_answers_with_the_plan() {
     assert!(exchange.contains("client_id=oaiapp_test"), "{exchange}");
     assert!(exchange.contains("code_verifier="), "{exchange}");
 
-    // The plan's provider, pointed at the mock instead of api.openai.com.
-    std::fs::write(
-        env.root.join("config/config.toml"),
-        format!(
-            "[provider.chatgpt]\nbase_url = \"{}\"\nmodels = [\"gpt-5.4\"]\n",
-            mock_url()
-        ),
-    )
-    .unwrap();
+    // Give the ChatGPT plan its own wire log; the goal judge uses the ordinary mock.
+    let (log, requests) = mpsc::channel();
+    let plan_url = start_mock(Some(log));
+    let config_path = env.root.join("config/config.toml");
+    let config = format!(
+        "explorer_model = \"custom/mock\"\n[provider.chatgpt]\nbase_url = \"{plan_url}\"\nmodels = [\"gpt-5.4\"]\n"
+    );
+    std::fs::write(&config_path, &config).unwrap();
     let skill = env.project.join(".mage/skills/check-prefix");
     std::fs::create_dir_all(&skill).unwrap();
     std::fs::write(
@@ -2329,14 +2361,24 @@ fn chatgpt_sign_in_registers_refreshes_and_answers_with_the_plan() {
     )
     .unwrap();
     let prompt = steps(json!([["list", {}]]));
-    let mut command = env.command_with("chatgpt/gpt-5.4", &prompt, &["--permission-mode", "auto"]);
-    command.env("MAGE_CHATGPT_AUTH_URL", &auth);
-    let output = command.output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let run = |prompt: &str, args: &[&str]| {
+        let mut extra = vec!["--permission-mode", "auto"];
+        extra.extend_from_slice(args);
+        let output = env
+            .command_with("chatgpt/gpt-5.4", prompt, &extra)
+            .env("MAGE_CHATGPT_AUTH_URL", &auth)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{}\n{stdout}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        parse(&stdout)
+    };
+    let events = run(&prompt, &["--goal", "check ChatGPT plan routing"]);
+    assert_eq!(events.iter().filter(|e| e["type"] == "done").count(), 2);
     // The expired token was refreshed with the issued client id.
     let refresh = seen.lock().unwrap().last().cloned().unwrap();
     assert!(refresh.contains("grant_type=refresh_token"), "{refresh}");
@@ -2344,12 +2386,15 @@ fn chatgpt_sign_in_registers_refreshes_and_answers_with_the_plan() {
         refresh.contains("refresh_token=rt1") && refresh.contains("client_id=oaiapp_test"),
         "{refresh}"
     );
-    // The plan takes no output limit, and nothing is stored on OpenAI's side.
-    let requests = env.requests();
-    let first: Value = serde_json::from_str(&requests[0]).unwrap();
-    let request: Value = serde_json::from_str(&requests[1]).unwrap();
+    // All three requests use one session, but only the tool follow-up has turn state.
+    let turns: Vec<_> = requests.try_iter().collect();
+    let turn_state = Some(mock::CODEX_TURN_STATE);
+    let session_id = assert_chatgpt_routing(&turns, &[None, turn_state, None]);
+    let first = &turns[0].body;
+    let request = &turns[1].body;
     assert_eq!(
-        requests[0]
+        first
+            .to_string()
             .matches("Unique cache test catalog entry.")
             .count(),
         1
@@ -2358,17 +2403,14 @@ fn chatgpt_sign_in_registers_refreshes_and_answers_with_the_plan() {
     assert!(
         instructions.find("check-prefix").unwrap() < instructions.find("# Environment").unwrap()
     );
-    assert!(first["prompt_cache_key"].is_string());
-    assert_eq!(first["prompt_cache_key"], request["prompt_cache_key"]);
     assert_eq!(first["tools"], request["tools"]);
     let prefix = first["input"].as_array().unwrap();
     let next = request["input"].as_array().unwrap();
     assert!(next.len() > prefix.len() && next.starts_with(prefix));
-    let usage: Vec<Value> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    let usage: Vec<_> = events
+        .iter()
         .filter(|event| event["type"] == "usage")
-        .map(|event| event["usage"].clone())
+        .map(|event| &event["usage"])
         .collect();
     assert_eq!(usage[0]["cache_read_tokens"], 0);
     assert_eq!(usage[1]["cache_read_tokens"], 1024);
@@ -2376,8 +2418,94 @@ fn chatgpt_sign_in_registers_refreshes_and_answers_with_the_plan() {
         usage[1]["input_tokens"],
         request.to_string().len() / 4 - 1024
     );
+    // The plan takes no output limit, and nothing is stored on OpenAI's side.
     assert!(request.get("max_output_tokens").is_none(), "{request:#}");
     assert_eq!(request["store"], false);
+
+    // An identical prompt in the same project and account starts a different session.
+    run(&prompt, &[]);
+    let independent: Vec<_> = requests.try_iter().collect();
+    assert_ne!(
+        assert_chatgpt_routing(&independent, &[None, turn_state]),
+        session_id
+    );
+
+    // Agents share the allowance, but each transcript needs its own cache key.
+    let delegated = steps(json!([["task", {"description": "quick check", "prompt": "say hello"}]]));
+    run(&delegated, &[]);
+    let team: Vec<_> = requests.try_iter().collect();
+    assert_eq!(team.len(), 3);
+    assert_eq!(team[0].session_id, team[2].session_id);
+    assert_ne!(team[0].session_id, team[1].session_id);
+    assert!(team[1].session_id.as_deref().unwrap().starts_with("sub-"));
+
+    // One cold request fits. Even if the next call would hit the cache,
+    // it must reserve its own input alongside the first request's actual spend.
+    let allowance = first.to_string().len() / 2;
+    std::fs::write(
+        &config_path,
+        format!("chatgpt_turn_budget = {allowance}\n{config}"),
+    )
+    .unwrap();
+    let output = env
+        .command_with("chatgpt/gpt-5.4", &prompt, &["--permission-mode", "auto"])
+        .env("MAGE_CHATGPT_AUTH_URL", &auth)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("chatgpt_turn_budget"), "{stdout}");
+    assert_eq!(requests.try_iter().count(), 1);
+
+    // The next prompt in a long session should fit without a summary request.
+    std::fs::write(&config_path, &config).unwrap();
+    run(&"old context ".repeat(5000), &[]);
+    let large = requests.try_recv().unwrap();
+    let followup = run(
+        "short follow-up",
+        &["-s", large.session_id.as_deref().unwrap()],
+    );
+    assert!(followup.iter().any(|e| e["type"] == "compacted"));
+    let short = requests.try_recv().unwrap();
+    assert!(short.body.to_string().contains("short follow-up"));
+    assert!(short.body.to_string().len() + 50_000 < large.body.to_string().len());
+    assert!(requests.try_recv().is_err());
+
+    // Lower the cache-miss threshold to exercise early compaction without a huge fixture.
+    std::fs::write(
+        &config_path,
+        format!("chatgpt_uncached_compact_at = 2048\n{config}"),
+    )
+    .unwrap();
+    let events = run(
+        &steps(json!([
+            ["list", {}],
+            ["glob", {"pattern": "*.rs"}],
+            ["grep", {"pattern": "test"}]
+        ])),
+        &[],
+    );
+    assert_eq!(
+        events.iter().filter(|e| e["type"] == "compacted").count(),
+        1
+    );
+    assert_eq!(
+        events.iter().filter(|e| e["type"] == "tool_result").count(),
+        3
+    );
+    let replay: Vec<_> = requests.try_iter().map(|request| request.body).collect();
+    let summary = replay
+        .iter()
+        .position(|request| {
+            request["input"][0]["content"][0]["text"]
+                == "You write precise summaries of coding sessions."
+        })
+        .expect("missing compaction request");
+    assert_eq!(summary, 3, "should compact only after three large requests");
+    assert!(
+        replay.last().unwrap()["input"].as_array().unwrap().len()
+            < replay[summary - 1]["input"].as_array().unwrap().len()
+    );
 }
 
 /// A stand-in for an ACP agent (`agy acp`): it logs what it's sent, asks permission

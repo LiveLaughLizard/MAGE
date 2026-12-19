@@ -76,6 +76,33 @@ impl UsageLog {
         );
     }
 
+    /// Read the session and its latest requests without contacting a provider.
+    pub fn session_report(&self, session: &str) -> rusqlite::Result<String> {
+        let db = self.db();
+        let mut report = db.query_row(
+            "SELECT COUNT(*), TOTAL(input + cache_write), TOTAL(cache_read), TOTAL(output)
+             FROM usage_log WHERE session = ?1", [session], |row| {
+                Ok(format!("This session ({} logged requests)\n{:.0} uncached input    {:.0} cached input    {:.0} output\n",
+                    row.get::<_, i64>(0)?, row.get::<_, f64>(1)?, row.get::<_, f64>(2)?, row.get::<_, f64>(3)?))
+            })?;
+        let mut recent = db.prepare(
+            "SELECT time(at, 'unixepoch', 'localtime'), model, input + cache_write, cache_read, output
+             FROM usage_log WHERE session = ?1 ORDER BY id DESC LIMIT 10")?;
+        let mut rows = recent.query([session])?;
+        report.push_str("\nLatest requests     Uncached      Cached      Output    Model\n");
+        while let Some(row) = rows.next()? {
+            report.push_str(&format!(
+                "{}        {:>12}{:>12}{:>12}    {}\n",
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(1)?
+            ));
+        }
+        Ok(report)
+    }
+
     /// Models with sessions of 5+ requests in the last week that never read from the
     /// prompt cache: a sign the provider isn't caching for mage.
     pub fn never_cached(&self) -> Vec<String> {
@@ -213,6 +240,10 @@ mod tests {
         log.record("s1", "/p", "anthropic/claude-opus-5-5", &usage, Some(0.008));
         log.record("s1", "/p", "anthropic/claude-opus-5-5", &usage, Some(0.008));
         log.record("s2", "/q", "ollama/llama", &usage, None);
+        let report = log.session_report("s1").unwrap();
+        assert!(report.contains("2000 uncached input"));
+        assert_eq!(report.matches("anthropic/claude-opus-5-5").count(), 2);
+        assert!(!report.contains("ollama"));
         assert!((log.session_cost("s1") - 0.016).abs() < 1e-9);
         let by_model = log.totals(0, "model", None).unwrap();
         assert_eq!(by_model[0].label, "anthropic/claude-opus-5-5");

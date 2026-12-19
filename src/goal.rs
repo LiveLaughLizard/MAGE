@@ -154,6 +154,7 @@ pub async fn judge(
         .complete(
             &http,
             ChatRequest {
+                budget: Some(&config.budget),
                 model: &model,
                 system: JUDGE,
                 messages: &messages,
