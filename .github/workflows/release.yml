@@ -22,10 +22,10 @@ jobs:
         arch: [x86_64, aarch64]
         include:
           - arch: x86_64
-            runner: ubuntu-22.04
+            runner: ubuntu-24.04
           - arch: aarch64
-            runner: ubuntu-22.04-arm
-    # The oldest supported Ubuntu, so the binaries run on older glibc too.
+            runner: ubuntu-24.04-arm
+    # The bundled ONNX Runtime needs newer glibc and libstdc++ symbols than Ubuntu 22.04 provides.
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4

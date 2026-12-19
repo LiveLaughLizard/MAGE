@@ -10,6 +10,10 @@ aarch64:
 mage-<version>-<build>-<arch>-linux.tar.gz
 ```
 
+Linux binaries and AppImages are built on Ubuntu 24.04. The bundled voice runtime
+requires newer system libraries than Ubuntu 22.04 provides. On older distributions,
+use the Nix package or build from source without `local-voice`.
+
 Each archive holds the `mage` binary, `LICENSE`, `README.md` and `docs/`, `THIRD-PARTY-NOTICES`, a
 desktop entry and the icon. `SHA256SUMS` lists the checksums. Unpack it and put `mage`
 on your PATH. To get a launcher entry, copy `share/` into `~/.local/share/`.
