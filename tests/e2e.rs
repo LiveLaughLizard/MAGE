@@ -2731,6 +2731,36 @@ fn chatgpt_sign_in_registers_refreshes_and_answers_with_the_plan() {
     assert_ne!(team[0].session_id, team[1].session_id);
     assert!(team[1].session_id.as_deref().unwrap().starts_with("sub-"));
 
+    // The default explorer reads a file on Luna, then the main model resumes.
+    std::fs::write(env.project.join("explore.txt"), "luna-read-this").unwrap();
+    let explore = steps(json!([["task", {
+        "description": "inspect a file", "subagent_type": "explore",
+        "prompt": steps(json!([["read", {"path":"explore.txt"}]]))
+    }]]));
+    for provider in ["chatgpt", "openai"] {
+        let auth_config = if provider == "openai" {
+            "auth = 'none'"
+        } else {
+            ""
+        };
+        std::fs::write(&config_path, format!(
+            "[provider.{provider}]\nbase_url = '{plan_url}'\nresponses = true\nmodels = ['gpt-5.4']\n{auth_config}\n"
+        )).unwrap();
+        if provider == "chatgpt" {
+            run(&explore, &[]);
+        } else {
+            env.run(&explore, &["-m", "openai/gpt-5.4"]);
+        }
+        let calls: Vec<_> = requests.try_iter().map(|r| r.body).collect();
+        let models: Vec<_> = calls.iter().map(|r| r["model"].as_str().unwrap()).collect();
+        assert_eq!(
+            models,
+            ["gpt-5.4", "gpt-6-luna", "gpt-6-luna", "gpt-5.4"],
+            "{provider}"
+        );
+        assert!(calls[2]["input"].to_string().contains("luna-read-this"));
+    }
+
     // One cold request fits. Even if the next call would hit the cache,
     // it must reserve its own input alongside the first request's actual spend.
     let allowance = first.to_string().len() / 2;

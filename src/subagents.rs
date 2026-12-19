@@ -177,6 +177,11 @@ pub fn choose_model(
         None => return parent.to_owned(),
         Some("small") => match configured {
             Some(model) => return model.to_owned(),
+            // Explore can run before model discovery finishes. Keep it on the
+            // parent's account, including when only the main model is listed.
+            None if def.name == "explore" && matches!(provider, "chatgpt" | "openai") => {
+                return format!("{provider}/gpt-6-luna");
+            }
             None => "small",
         },
         Some(model) if model.contains('/') => return model.to_owned(),
@@ -215,6 +220,31 @@ pub fn choose_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn luna_is_the_default_only_for_openai_exploration() {
+        let registry = crate::providers::Registry::default();
+        let mut explore = builtins()
+            .into_iter()
+            .find(|d| d.name == "explore")
+            .unwrap();
+        for provider in ["chatgpt", "openai"] {
+            let parent = format!("{provider}/gpt-6.3-astra");
+            assert_eq!(
+                choose_model(&explore, &parent, &registry, None),
+                format!("{provider}/gpt-6-luna")
+            );
+            assert_eq!(
+                choose_model(&explore, &parent, &registry, Some("local/helper")),
+                "local/helper"
+            );
+        }
+        let custom = "custom/gpt-6.3-astra";
+        assert_eq!(choose_model(&explore, custom, &registry, None), custom);
+        explore.name = "title".into();
+        let main = "chatgpt/gpt-6.3-astra";
+        assert_eq!(choose_model(&explore, main, &registry, None), main);
+    }
 
     #[test]
     fn claude_code_definitions_load() {

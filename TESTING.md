@@ -24,6 +24,12 @@ a loopback learning review. Keep the scripted tasks fixed when comparing version
 
 ## Providers (needs an account or key)
 
+- [ ] **Luna for Explore on live accounts.** The mock covers ChatGPT sign-in
+  and OpenAI API routing. With each account, leave the explorer and local
+  helper unset, delegate a file read to Explore and check that the subagent
+  uses `gpt-6-luna` while the main conversation keeps its model. Repeat
+  with an explicit explorer model to check the override.
+
 - **Tripo Studio reference upload.** With credit approval, paste a PNG during
   a Tripo task. Check that the grant uses `attachment:1`, the signed upload
   succeeds, and image-to-model uses its object key once. Verify the exported
