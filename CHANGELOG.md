@@ -5,6 +5,33 @@ release's description, so write it before tagging.
 
 ## Unreleased
 
+## v0.5.0
+
+### Input usage and budgets
+
+- **Open `/usage`** to see recent requests, cache reads and how much input each
+  provider has used or reserved. MAGE also shows when tool definitions,
+  instructions or earlier messages changed between requests.
+- **Hosted providers warn by default and let you keep working.** The thresholds
+  are 50,000 input tokens per turn, 250,000 per session and 500,000 per UTC day.
+  Only explicit positive budgets stop a request. Local models have no default
+  limits. See [provider input limits](docs/sessions.md#provider-input-limits).
+- MAGE loads specialized tools on demand, batches independent lookups and
+  shortens repeated tool output. Long conversations carry forward recent
+  excerpts and the full new request. The original transcript stays available.
+- Automatic titles and background learning now default to off for turns MAGE
+  runs itself. Enable them separately or configure a local helper. Use
+  `/local <question>` for a single answer from that helper without switching
+  the session’s model.
+
+### Steering a running turn
+
+- Each session remembers its model. Press Enter during a turn to send a note
+  with the next tool results. For an urgent correction, use Ctrl-Enter
+  (Cmd-Enter on macOS) or `/btw`.
+- ChatGPT requests reuse the session’s cache key across turns. Qwen4 35B gets
+  shorter instructions and keeps its reasoning across tool calls.
+
 ### Agents spread across your servers
 
 - **Spread agents across servers** in Settings → Agent: with the same model on two or
@@ -68,6 +95,7 @@ release's description, so write it before tagging.
 
 ### Talk to MAGE, and hear it answer, built in
 
+- MAGE detects quiet speech and boosts it before local transcription.
 - **Moonshine hears you**, on this computer with nothing to install: `ctrl-x v` and the
   hands-free assistant (`/voice on`, "hey MAGE") work out of the box. MAGE records the
   microphone itself (no ffmpeg), notices when you pause, and runs Moonshine (MIT) in the
