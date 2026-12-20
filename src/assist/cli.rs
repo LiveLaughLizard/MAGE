@@ -134,6 +134,7 @@ fn review(mut tty: File, summary: String) -> bool {
 }
 
 enum Update {
+    Progress(String),
     Review(String, oneshot::Sender<bool>),
     Finished(Result<String, String>),
 }
@@ -169,17 +170,32 @@ async fn request(owner: String, text: String, tty: Option<File>, json: bool) -> 
     let (tx, mut rx) = mpsc::channel(1);
     std::thread::spawn(move || {
         let reviews = tx.clone();
-        let result = super::request(owner, text, move |summary| {
-            let (answer, reply) = oneshot::channel();
-            reviews
-                .blocking_send(Update::Review(summary, answer))
-                .is_ok()
-                && reply.blocking_recv().unwrap_or(false)
-        });
+        let result = super::request(
+            owner,
+            text,
+            move |summary| {
+                let (answer, reply) = oneshot::channel();
+                reviews
+                    .blocking_send(Update::Review(summary, answer))
+                    .is_ok()
+                    && reply.blocking_recv().unwrap_or(false)
+            },
+            |status| tx.blocking_send(Update::Progress(status)).is_ok(),
+        );
         let _ = tx.blocking_send(Update::Finished(result));
     });
     while let Some(update) = rx.recv().await {
         match update {
+            Update::Progress(message) => {
+                if json {
+                    if event(&mut io::stdout(), "status", &message).is_err() {
+                        super::stop();
+                        return 1;
+                    }
+                } else {
+                    eprintln!("{message}");
+                }
+            }
             Update::Review(summary, answer) => {
                 if json && event(&mut io::stdout(), "action", "Review required.").is_err() {
                     let _ = answer.send(false);

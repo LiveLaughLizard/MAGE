@@ -28,6 +28,7 @@ pub(super) struct Run<'a> {
     pub root: &'a std::path::Path,
     pub desktop: &'a Desktop,
     pub review: &'a dyn Fn(String) -> bool,
+    pub progress: &'a dyn Fn(String) -> bool,
 }
 
 fn now() -> u64 {
@@ -430,7 +431,19 @@ impl Run<'_> {
             }
             Action::Record { seconds } => {
                 *s = self.approve(s, describe(&action))?;
+                let start = Instant::now();
+                let mut previous = None;
                 return record::record(self.root, *seconds, || {
+                    let remaining = u64::from(*seconds).saturating_sub(start.elapsed().as_secs());
+                    if previous != Some(remaining) {
+                        if !(self.progress)(format!(
+                            "Recording display {} · {remaining}s left. Stop cancels.",
+                            s.display
+                        )) {
+                            return Err("Recording client closed.".into());
+                        }
+                        previous = Some(remaining);
+                    }
                     let next = self.desktop.observe(Some(s.display))?;
                     if !s.same_context(&next) {
                         return Err("Recording target changed.".into());

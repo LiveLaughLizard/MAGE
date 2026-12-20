@@ -25,6 +25,7 @@ struct Review {
 }
 
 enum Update {
+    Progress(String),
     Review(Review),
     Done(String, Option<Vec<u8>>),
 }
@@ -130,8 +131,12 @@ impl MageView {
                     return;
                 }
                 let reviews = tx.clone();
-                let result =
-                    crate::assist::request(owner, text, move |summary| review(&reviews, summary));
+                let result = crate::assist::request(
+                    owner,
+                    text,
+                    move |summary| review(&reviews, summary),
+                    |status| tx.send(Update::Progress(status)).is_ok(),
+                );
                 let image = result.is_ok().then(crate::assist::preview).flatten();
                 let _ = tx.send(Update::Done(result.unwrap_or_else(|error| error), image));
             });
@@ -156,6 +161,10 @@ impl MageView {
                         return;
                     };
                     match update {
+                        Update::Progress(status) => {
+                            bar.image = None;
+                            bar.status = status;
+                        }
                         Update::Review(review) => {
                             bar.image = crate::assist::preview()
                                 .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)));

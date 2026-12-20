@@ -126,6 +126,7 @@ pub fn request(
     owner: String,
     text: String,
     review: impl Fn(String) -> bool,
+    progress: impl Fn(String) -> bool,
 ) -> Result<String, String> {
     let text = text.trim();
     if text.eq_ignore_ascii_case("stop") {
@@ -148,7 +149,7 @@ pub fn request(
     let session = slot.as_mut().unwrap();
     let root = crate::config::data_dir().join("assist");
     let _lease = lease(&root)?;
-    let result = session.execute(text, &root, review);
+    let result = session.execute(text, &root, review, progress);
     if cancelled() || result.is_err() {
         *PREVIEW.lock().unwrap() = None;
         session.numbers = None;
@@ -165,6 +166,7 @@ impl Session {
         text: &str,
         root: &std::path::Path,
         review: impl Fn(String) -> bool,
+        progress: impl Fn(String) -> bool,
     ) -> Result<String, String> {
         let handoff = text.starts_with("target ");
         let text = text.strip_prefix("target ").unwrap_or(text);
@@ -235,6 +237,11 @@ impl Session {
                 return Err("Recording declined.".into());
             }
             check()?;
+            if !progress(format!(
+                "Microphone active for up to {seconds}s. Stop cancels."
+            )) {
+                return Err("Voice client closed.".into());
+            }
             return speech::listen(seconds).map(|s| format!("Draft (not executed): {s}"));
         }
         let steps = workflow::resolve(root, text)?;
@@ -259,6 +266,7 @@ impl Session {
             root,
             desktop: &desktop,
             review: &review,
+            progress: &progress,
         }
         .execute(snapshot, text, numbers, steps, &context)
     }
