@@ -42,6 +42,14 @@ impl MageView {
         bytes: &[u8],
         cx: &mut Context<Self>,
     ) {
+        if bytes.is_empty() {
+            self.show_toast(
+                format!("{name} is empty. Try copying the image again or dropping the file."),
+                true,
+                cx,
+            );
+            return;
+        }
         if bytes.len() > MAX_BYTES {
             self.show_toast(
                 format!(

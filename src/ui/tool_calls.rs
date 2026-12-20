@@ -14,6 +14,31 @@ use gpui::{
 use std::sync::LazyLock;
 
 #[derive(Debug, PartialEq)]
+pub(super) enum ToolLine<'a> {
+    File(&'a str),
+    Text(&'a str),
+}
+
+pub(super) fn tool_lines(detail: &str, kind: DisplayKind) -> Vec<ToolLine<'_>> {
+    let mut lines = detail.lines().peekable();
+    let mut rows = Vec::new();
+    while let Some(line) = lines.next() {
+        // Collapse matching unified diff headers, not arbitrary removed or added text.
+        if kind == DisplayKind::Diff
+            && let Some(path) = line.strip_prefix("--- a/")
+            && lines.peek().and_then(|s| s.strip_prefix("+++ b/")) == Some(path)
+            && lines.clone().nth(1).is_some_and(|s| s.starts_with("@@ "))
+        {
+            lines.next();
+            rows.push(ToolLine::File(path));
+        } else {
+            rows.push(ToolLine::Text(line));
+        }
+    }
+    rows
+}
+
+#[derive(Debug, PartialEq)]
 pub(super) enum Row {
     Entry(usize),
     Calls(Vec<usize>),
@@ -22,7 +47,6 @@ pub(super) enum Row {
 #[derive(Default)]
 pub(super) struct Transcript {
     pub rows: Vec<Row>,
-    pub usage_warning: bool,
 }
 
 impl Transcript {
@@ -37,26 +61,20 @@ impl Transcript {
                     r"^Trimmed [0-9]+ old tool output\(s\), about [0-9,]+ tokens\. ",
                     r"The calls stay; the model can run them again\.$",
                 ),
+                concat!(
+                    r"^.+ may exceed the (turn|session|daily) warning threshold of [0-9]+ input tokens\. ",
+                    r"Used or reserved so far: [0-9]+\. Continuing because cache reuse is unknown\. See /usage\.$"
+                ),
             ])
             .unwrap()
-        });
-        static ADVISORY: LazyLock<regex::Regex> = LazyLock::new(|| {
-            regex::Regex::new(concat!(
-                r"^.+ may exceed the (turn|session|daily) warning threshold of [0-9]+ input tokens\. ",
-                r"Used or reserved so far: [0-9]+\. Continuing because cache reuse is unknown\. See /usage\.$"
-            )).unwrap()
         });
 
         let mut transcript = Self::default();
         for (i, entry) in entries.iter().enumerate() {
-            if let Entry::Notice { text } = entry {
-                if ROUTINE.is_match(text) {
-                    continue;
-                }
-                if ADVISORY.is_match(text) {
-                    transcript.usage_warning = true;
-                    continue;
-                }
+            if let Entry::Notice { text } = entry
+                && ROUTINE.is_match(text)
+            {
+                continue;
             }
             if matches!(entry, Entry::Tool { .. })
                 && let Some(row) = transcript.rows.last_mut()
@@ -474,6 +492,26 @@ impl ToolPage {
 mod tests {
     use super::*;
 
+    #[test]
+    fn patch_labels_each_file_and_preserves_header_like_content() {
+        use ToolLine::{File, Text};
+        let diff = format!(
+            "{}{}",
+            crate::tools::unified_diff("src/a b", "-- a/code\n", "++ b/code\n"),
+            crate::tools::unified_diff("tests/a b", "", "new\n")
+        );
+        let rows = tool_lines(&diff, DisplayKind::Diff);
+        assert_eq!(rows[0], File("src/a b"));
+        assert_eq!(
+            rows[2..5],
+            [Text("--- a/code"), Text("+++ b/code"), File("tests/a b")]
+        );
+        assert_eq!(
+            tool_lines(&diff, DisplayKind::Write)[0],
+            Text("--- a/src/a b")
+        );
+    }
+
     fn tool(id: &str) -> Entry {
         Entry::Tool {
             id: id.into(),
@@ -521,7 +559,6 @@ mod tests {
                 Row::Calls(vec![9, 10]),
             ]
         );
-        assert!(!transcript.usage_warning);
         assert_eq!(
             transcript.active_label(&entries, "2").as_deref(),
             Some("bash · 2 of 3")
@@ -530,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn advisory_thresholds_share_a_sidebar_link_and_hard_limits_stay_visible() {
+    fn old_advisories_are_hidden_and_hard_limits_stay_visible() {
         let mut entries: Vec<_> = ["turn", "session", "daily"].into_iter().map(|scope|
             notice(&format!("chatgpt may exceed the {scope} warning threshold of 250000 input tokens. Used or reserved so far: 475604. Continuing because cache reuse is unknown. See /usage."))
         ).collect();
@@ -539,7 +576,6 @@ mod tests {
         });
         entries.push(notice("Sending a request to chatgpt failed."));
         let transcript = Transcript::new(&entries);
-        assert!(transcript.usage_warning);
         assert_eq!(transcript.rows, [Row::Entry(3), Row::Entry(4)]);
     }
 

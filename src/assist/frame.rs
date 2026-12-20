@@ -28,7 +28,7 @@ pub struct LogicalPoint {
     pub y: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -41,6 +41,13 @@ impl Rect {
     }
     fn bottom(self) -> i64 {
         i64::from(self.y) + i64::from(self.height)
+    }
+    /// The last pixel must fit in desktop coordinates, not the exclusive edge.
+    pub(super) fn valid_display_bounds(self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.right() - 1 <= i64::from(i32::MAX)
+            && self.bottom() - 1 <= i64::from(i32::MAX)
     }
     pub fn contains(self, point: DesktopPx) -> bool {
         point.x >= self.x
@@ -124,8 +131,7 @@ impl Frame {
             && self.scale > 0.0
             && self.logical_size().0.is_finite()
             && self.logical_size().1.is_finite()
-            && self.bounds.right() - 1 <= i64::from(i32::MAX)
-            && self.bounds.bottom() - 1 <= i64::from(i32::MAX)
+            && self.bounds.valid_display_bounds()
             && self.crop.clip(self.bounds) == Some(self.crop)
     }
     pub fn same_geometry(self, other: Self) -> bool {

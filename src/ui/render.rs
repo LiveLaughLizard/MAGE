@@ -2,7 +2,7 @@
 
 use super::picker::PickerKind;
 use super::theme;
-use super::tool_calls::{Row, Transcript};
+use super::tool_calls::{Row, ToolLine, Transcript, tool_lines};
 use super::view::MageView;
 use super::*;
 use crate::context;
@@ -102,9 +102,9 @@ impl MageView {
     }
 
     /// The working directory (and branch), with a button that picks another folder.
-    fn render_location(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
+    fn render_location(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
-            .id(id)
+            .id("prompt-location")
             .flex()
             .flex_row()
             .gap(px(6.))
@@ -119,7 +119,7 @@ impl MageView {
                     .text_color(theme::secondary())
                     .child("change\u{2026}"),
             )
-            .on_click(cx.listener(|this, _, _, cx| this.pick_working_dir(cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.pick_working_dir(window, cx)))
             .into_any_element()
     }
 
@@ -144,10 +144,6 @@ impl MageView {
     }
 
     fn render_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        #[cfg(feature = "assist")]
-        if let Some(bar) = &self.assist {
-            return bar.render(self.tab_id, cx);
-        }
         let agent = self.selection.agent;
         let agent_color = theme::agent_color(agent);
         let (model, provider) = self.model_label();
@@ -484,8 +480,7 @@ impl MageView {
                 .child(format!("{}{percent}", thousands(tokens)))
                 .into_any_element()
         } else {
-            // The directory is in the footer and sidebar; here it would crowd out the hints.
-            div().flex_1().into_any_element()
+            div().into_any_element()
         };
         let key = |k: &'static str, label: &'static str| {
             div()
@@ -514,6 +509,14 @@ impl MageView {
                 .gap(px(18.))
                 .text_size(theme::SMALL_SIZE)
                 .child(left)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .justify_end()
+                        .child(self.render_location(cx)),
+                )
                 .child(
                     div()
                         .flex_none()
@@ -702,22 +705,16 @@ impl MageView {
                     .child(status)
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(18.))
-                            .min_w_0()
-                            .child(self.render_location("start-location", cx))
-                            .child(div().text_color(theme::muted()).child(
-                                if cfg!(feature = "china") {
-                                    concat!("v", env!("CARGO_PKG_VERSION")).to_owned()
-                                } else {
-                                    format!(
-                                        "v{} · {}",
-                                        env!("CARGO_PKG_VERSION"),
-                                        crate::providers::registry::build_flavor()
-                                    )
-                                },
-                            )),
+                            .text_color(theme::muted())
+                            .child(if cfg!(feature = "china") {
+                                concat!("v", env!("CARGO_PKG_VERSION")).to_owned()
+                            } else {
+                                format!(
+                                    "v{} · {}",
+                                    env!("CARGO_PKG_VERSION"),
+                                    crate::providers::registry::build_flavor()
+                                )
+                            }),
                     ),
             )
             .into_any_element()
@@ -914,12 +911,8 @@ impl MageView {
                 .into_any_element();
         }
 
-        let detail = meta.detail.clone().unwrap_or_default();
-        let is_diff = meta.kind == DisplayKind::Diff;
-        let lines: Vec<&str> = detail
-            .lines()
-            .filter(|l| !(is_diff && (l.starts_with("---") || l.starts_with("+++"))))
-            .collect();
+        let detail = meta.detail.as_deref().unwrap_or_default();
+        let lines = tool_lines(detail, meta.kind);
         let limit = if expanded { usize::MAX } else { 10 };
         let header = match meta.kind {
             DisplayKind::Write => format!("# {}", meta.title),
@@ -929,11 +922,23 @@ impl MageView {
         };
         let mut body = div().flex().flex_col().text_size(theme::SMALL_SIZE);
         let mut shown = 0;
-        for line in lines.iter() {
+        for row in &lines {
             if shown >= limit {
                 break;
             }
             shown += 1;
+            let line = match row {
+                ToolLine::File(path) => {
+                    body = body.child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::text())
+                            .child(self.text_selection.line((index, shown), path.to_string())),
+                    );
+                    continue;
+                }
+                ToolLine::Text(line) => line,
+            };
             let text = self.text_selection.line(
                 (index, shown),
                 if line.is_empty() {
@@ -1415,7 +1420,7 @@ impl MageView {
                         })),
                 )
             })
-            .when(!self.sidebar_visible(window), |row| {
+            .when(!self.sidebar_visible(window, cx), |row| {
                 row.child(self.sidebar_button(false, cx))
             });
         div()
@@ -1494,15 +1499,27 @@ impl MageView {
         if self.session.cost > 0.0 {
             context_section = context_section.child(format!("${:.2} spent", self.session.cost));
         }
-        if self.transcript.usage_warning {
+        #[cfg(feature = "cloud")]
+        if let Some((id, _)) = self
+            .selection
+            .model
+            .as_deref()
+            .and_then(|m| m.split_once('/'))
+            && let Some(provider) = self.ws.registry.find(id)
+            && let crate::providers::Endpoint::OpenAi(endpoint) = &provider.endpoint
+            && endpoint.uses_chatgpt_plan()
+        {
+            let label = crate::chatgpt::weekly_remaining().map_or_else(
+                || "ChatGPT usage ›".to_owned(),
+                |left| format!("ChatGPT weekly: {left}% left ›"),
+            );
             context_section = context_section.child(
                 div()
-                    .id("usage-warning")
+                    .id("chatgpt-usage")
                     .cursor_pointer()
-                    .text_color(theme::warning())
                     .hover(|d| d.underline())
-                    .child("High input usage · View usage ›")
-                    .on_click(cx.listener(|this, _, _, cx| this.show_usage(cx))),
+                    .child(label)
+                    .on_click(|_, _, cx| cx.open_url(crate::chatgpt::MANAGE_USAGE)),
             );
         }
         column = column.child(context_section);
@@ -1880,9 +1897,6 @@ impl MageView {
             column = column.child(skills);
         }
 
-        let column = column
-            .child(div().flex_1())
-            .child(self.render_location("sidebar-location", cx));
         // Keep the collapse control visible even when the task list is long.
         div()
             .w(px(340.))
@@ -1930,7 +1944,7 @@ impl Render for MageView {
             window.focus(&self.approval_focus);
             self.focus_approval = false;
         }
-        let sidebar = self.tool_page.is_none() && self.sidebar_visible(window);
+        let sidebar = self.tool_page.is_none() && self.sidebar_visible(window, cx);
         let main = if self.session.is_empty() {
             self.render_home(window, cx)
         } else {
@@ -2031,6 +2045,9 @@ impl Render for MageView {
             .on_action(cx.listener(|this, _: &super::ToggleTerminal, window, cx| {
                 this.toggle_terminal(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &super::NewTerminalTab, window, cx| {
+                this.new_terminal_tab(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_by(1., cx)))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_by(-1., cx)))
             .on_action(cx.listener(|this, _: &ScrollTop, _, cx| this.scroll_by(1_000., cx)))
@@ -2080,8 +2097,9 @@ impl Render for MageView {
         // Below the title bar: the conversation, and the sidebar beside it (or the kanban),
         // with the left bar when it's on, and the terminal pane on the side it's docked to.
         let terminal = self
-            .terminal
-            .clone()
+            .terminals
+            .get(self.active_terminal)
+            .cloned()
             .filter(|_| self.terminal_open)
             .map(|t| (t.read(cx).dock, t));
         let docked = |side: crate::state::TerminalDock| {
@@ -2119,6 +2137,17 @@ impl Render for MageView {
             }
         }
         body = body.children(docked(Dock::Right));
+        #[cfg(feature = "assist")]
+        if self.assist_recording {
+            root = root.child(
+                div()
+                    .flex_none()
+                    .bg(gpui::rgb(0x991b1b))
+                    .text_color(gpui::rgb(0xffffff))
+                    .px(px(12.))
+                    .child("RECORDING · Desktop Assist · Stop with mage assist stop"),
+            );
+        }
         root = root
             .children(docked(Dock::Top))
             .child(body)
@@ -2354,22 +2383,15 @@ impl MageView {
 impl MageView {
     /// One tab per open session; click to switch, × or middle-click to close.
     /// The tabs, sized like a browser's: full width while they fit in `room`, then
-    /// shrinking together (the active one keeps room for its close button), dropping
-    /// titles and close buttons as they get narrow.
+    /// shrinking together, then scrolling so workspace names stay visible.
     pub(super) fn render_tab_bar(&self, room: f32, cx: &mut Context<Self>) -> AnyElement {
         const FULL: f32 = 220.;
         const GAP: f32 = 2.;
-        const ACTIVE_MIN: f32 = 120.;
         let accent = theme::agent_color(self.selection.agent);
         let tabs = self.tab_summaries();
         let count = tabs.len().max(1) as f32;
         let room = (room - GAP * count).max(0.);
-        let even = (room / count).min(FULL);
-        let (active_width, other_width) = if even >= ACTIVE_MIN || count <= 1. {
-            (even.max(ACTIVE_MIN.min(room)), even)
-        } else {
-            (ACTIVE_MIN, ((room - ACTIVE_MIN) / (count - 1.)).max(24.))
-        };
+        let width = (room / count).clamp(120., FULL);
         // Inside the title bar, which supplies the background and the border.
         let mut bar = div()
             .id("tab-bar")
@@ -2379,26 +2401,29 @@ impl MageView {
             .h_full()
             .px(px(4.))
             .gap(px(GAP))
-            .overflow_hidden()
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
             .text_size(theme::SMALL_SIZE);
         for (index, (id, title, running, active)) in tabs.into_iter().enumerate() {
-            let width = if active { active_width } else { other_width };
-            let show_title = width >= 64.;
-            let show_close = active || width >= 72.;
-            let roomy = width >= 90.;
+            let ws = self.tab_workspace(id);
+            let folder = ws
+                .cwd
+                .file_name()
+                .unwrap_or(ws.cwd.as_os_str())
+                .to_string_lossy()
+                .into_owned();
             let mut tab = div()
                 .id(("tab", id as usize))
                 .flex()
                 .flex_row()
                 .flex_none()
                 .items_center()
-                .when(!show_title, |d| d.justify_center())
-                .gap(px(if roomy { 8. } else { 4. }))
-                .h(px(30.))
+                .gap(px(6.))
+                .h(px(44.))
                 .w(px(width))
                 .overflow_hidden()
-                .pl(px(if roomy { 12. } else { 6. }))
-                .pr(px(if roomy { 6. } else { 3. }))
+                .pl(px(8.))
+                .pr(px(5.))
                 .rounded_t(px(4.))
                 .cursor_pointer()
                 .border_t_2();
@@ -2421,7 +2446,7 @@ impl MageView {
                 );
             } else if running {
                 tab = tab.child(spinner(("tab-spin", id as usize), accent));
-            } else if index < 9 || !show_title {
+            } else if index < 9 {
                 tab = tab.child(
                     div()
                         .text_color(theme::muted())
@@ -2429,10 +2454,21 @@ impl MageView {
                 );
             }
             tab = tab
-                .when(show_title, |t| {
-                    t.child(div().flex_1().min_w_0().truncate().child(title))
-                })
-                .when(show_close, |t| {
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_height(px(17.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(theme::muted())
+                                .child(folder),
+                        )
+                        .child(div().truncate().child(title)),
+                )
+                .map(|t| {
                     t.child(
                         div()
                             .id(("tab-close", id as usize))

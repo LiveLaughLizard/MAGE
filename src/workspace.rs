@@ -339,10 +339,10 @@ impl Workspace {
         todos: Arc<Mutex<Vec<Todo>>>,
         allow: Option<Vec<String>>,
     ) -> ToolContext {
-        let snapshots = if self.config.checkpoints.unwrap_or(true) {
-            crate::checkpoint::Snapshots::open(&crate::context::project_root(&self.cwd), session)
+        let checkpoint = if self.config.checkpoints.unwrap_or(true) {
+            crate::checkpoint::Tracker::for_session(&self.root, session)
         } else {
-            None
+            crate::checkpoint::Tracker::default()
         };
         ToolContext {
             cwd: self.cwd.clone(),
@@ -357,7 +357,7 @@ impl Workspace {
             loaded: Arc::new(Mutex::new(
                 self.instructions.iter().map(|i| i.path.clone()).collect(),
             )),
-            checkpoint: Arc::new(crate::checkpoint::Tracker::new(snapshots).for_session(session)),
+            checkpoint: Arc::new(checkpoint),
             lsp: self.config.lsp.unwrap_or(true),
             session_id: session.to_owned(),
             memory: self.config.memory.unwrap_or(true),

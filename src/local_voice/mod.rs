@@ -380,39 +380,45 @@ async fn prepare(voice: &Voice, notify: &(dyn Fn(String) + Sync)) -> anyhow::Res
     let voice_path = ensure(&voice_file, notify).await?;
     let dicts = [ensure(&gold, notify).await?, ensure(&silver, notify).await?];
     let british = voice.british;
-    tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<f32>> {
-        let cell = LOADED.get_or_init(|| Mutex::new(None));
-        let mut loaded = cell.lock().unwrap_or_else(|e| e.into_inner());
-        if loaded.is_none() {
-            // Checked once a run: a file damaged on disk isn't loaded.
-            anyhow::ensure!(
-                sha256(&model)? == pinned(MODEL)?.0,
-                "{} is damaged; delete it to download it again",
-                model.display()
-            );
-            let session =
-                ort::session::Session::builder(environment()?)?.commit_from_file(&model)?;
-            *loaded = Some(Loaded {
-                session,
-                lexicons: [None, None],
-            });
-        }
-        let state = loaded.as_mut().expect("loaded");
-        let slot = &mut state.lexicons[british as usize];
-        if slot.is_none() {
-            let gold = std::fs::read_to_string(&dicts[0])?;
-            let silver = std::fs::read_to_string(&dicts[1])?;
-            *slot = Some(Arc::new(g2p::Lexicon::from_json(&gold, &silver, british)?));
-        }
-        let bytes = std::fs::read(&voice_path)?;
-        Ok(bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect())
-    })
-    .await?
+    tokio::task::spawn_blocking(move || load(&model, &voice_path, &dicts, british)).await?
+}
+
+fn load(
+    model: &Path,
+    voice_path: &Path,
+    dicts: &[PathBuf; 2],
+    british: bool,
+) -> anyhow::Result<Vec<f32>> {
+    let cell = LOADED.get_or_init(|| Mutex::new(None));
+    let mut loaded = cell.lock().unwrap_or_else(|e| e.into_inner());
+    if loaded.is_none() {
+        // Checked once a run: a file damaged on disk isn't loaded.
+        anyhow::ensure!(
+            sha256(model)? == pinned(MODEL)?.0,
+            "{} is damaged; delete it to download it again",
+            model.display()
+        );
+        let session = ort::session::Session::builder(environment()?)?.commit_from_file(model)?;
+        *loaded = Some(Loaded {
+            session,
+            lexicons: [None, None],
+        });
+    }
+    let state = loaded.as_mut().expect("loaded");
+    let slot = &mut state.lexicons[british as usize];
+    if slot.is_none() {
+        let gold = std::fs::read_to_string(&dicts[0])?;
+        let silver = std::fs::read_to_string(&dicts[1])?;
+        *slot = Some(Arc::new(g2p::Lexicon::from_json(&gold, &silver, british)?));
+    }
+    let bytes = std::fs::read(voice_path)?;
+    anyhow::ensure!(bytes.len() >= 1024, "Kokoro's voice file is incomplete");
+    Ok(bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect())
 }
 
 /// Makes one piece of speech (at most [`MAX_PHONEMES`] phonemes).
@@ -496,6 +502,45 @@ pub async fn speak(
     Ok(queue)
 }
 
+/// Render from installed files only. Never call `prepare`, even if a file disappears.
+#[cfg(feature = "assist-audio")]
+pub(crate) fn render_offline(
+    text: &str,
+    max_samples: usize,
+    check: impl Fn() -> Result<(), String>,
+) -> anyhow::Result<Vec<f32>> {
+    let voice = voice(DEFAULT_VOICE)?;
+    let installed = |name: String| -> anyhow::Result<PathBuf> {
+        check().map_err(anyhow::Error::msg)?;
+        let path =
+            find(&name).ok_or_else(|| anyhow::anyhow!("Missing local voice file: {name}"))?;
+        // The loader checks the model itself on first use.
+        if name != MODEL {
+            anyhow::ensure!(sha256(&path)? == pinned(&name)?.0, "Damaged {name}");
+        }
+        Ok(path)
+    };
+    let [model, style, gold, silver] = needed(voice);
+    let styles = load(
+        &installed(model)?,
+        &installed(style)?,
+        &[installed(gold)?, installed(silver)?],
+        voice.british,
+    )?;
+    check().map_err(anyhow::Error::msg)?;
+    let mut samples = Vec::new();
+    for piece in phonemize(text, voice.british)? {
+        check().map_err(anyhow::Error::msg)?;
+        let chunk = synthesize(&piece, &styles, 1.0)?;
+        anyhow::ensure!(
+            chunk.len() <= max_samples - samples.len(),
+            "Speech is too long."
+        );
+        samples.extend(chunk);
+    }
+    Ok(samples)
+}
+
 /// Makes speech for `text` without playing it (for tests and saving to a file).
 #[cfg(test)]
 fn render(text: &str, voice_name: &str) -> anyhow::Result<Vec<f32>> {
@@ -512,6 +557,13 @@ fn render(text: &str, voice_name: &str) -> anyhow::Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "assist-audio")]
+    #[test]
+    fn offline_stop_precedes_file_lookup() {
+        let error = render_offline("Hello", 100, || Err("Stopped.".into())).unwrap_err();
+        assert_eq!(error.to_string(), "Stopped.");
+    }
 
     #[test]
     fn voices_have_labels_and_pinned_checksums() {

@@ -91,7 +91,7 @@ impl Snapshot {
     }
     fn identified(&self) -> Result<(), &'static str> {
         self.validate()?;
-        if self.window == 0 || self.process == 0 {
+        if self.window == 0 || self.process == 0 || self.generation == 0 {
             return Err("Unknown foreground window.");
         }
         Ok(())
@@ -110,8 +110,40 @@ impl Snapshot {
         self.identified()?;
         self.at(p)
     }
+    /// Reject even a one-pixel overlap with another target or a protected field.
+    pub fn drag_target(&self, start: DesktopPx, end: DesktopPx) -> Result<&Control, &'static str> {
+        let target = self.hit(start)?;
+        let width = start.x.abs_diff(end.x);
+        let height = start.y.abs_diff(end.y);
+        if !(4..=2048).contains(&width.max(height)) || self.hit(end)? != target {
+            return Err("Drag must stay inside one control and span 4–2048 pixels.");
+        }
+        let bounds = Rect {
+            x: start.x.min(end.x),
+            y: start.y.min(end.y),
+            width: width + 1,
+            height: height + 1,
+        };
+        if self.controls.iter().any(|c| {
+            c.id != target.id
+                && c.visible
+                && (c.actionable || c.secure)
+                && c.rect.clip(bounds).is_some()
+        }) {
+            return Err("Drag crosses another control.");
+        }
+        Ok(target)
+    }
     fn at_center(&self, c: &Control) -> bool {
         c.rect.center().and_then(|p| self.at(p).ok()) == Some(c)
+    }
+    pub fn require_absent(&self, text: &str) -> Result<(), &'static str> {
+        self.identified()?;
+        let name = query(text)?;
+        if self.controls.iter().any(|c| normalized(&c.name) == name) {
+            return Err("The expected control is already present.");
+        }
+        Ok(())
     }
     pub fn named(&self, text: &str) -> Result<&Control, &'static str> {
         self.identified()?;
@@ -129,11 +161,14 @@ impl Snapshot {
     pub fn verify(&self, control: &Control, current: &Self) -> Result<(), &'static str> {
         self.identified()?;
         current.identified()?;
-        if !self.frame.same_geometry(current.frame)
+        if self.frame.id.0 >= current.frame.id.0
+            || self.frame.captured_ms > current.frame.captured_ms
+            || !self.frame.same_geometry(current.frame)
             || self.process != current.process
             || self.window != current.window
             || self.generation != current.generation
             || current.frame.captured_ms < self.frame.captured_ms
+            || self.controls != current.controls
             || !self.at_center(control)
             || !current.at_center(control)
         {
@@ -151,7 +186,7 @@ impl Snapshot {
                 .iter()
                 .filter(|c| c.visible && !c.secure && normalized(&c.name) == name),
         )? {
-            return Ok(c.rect);
+            return self.markable(c.rect);
         }
         let (w, h) = self.frame.image_size();
         if !ocr.is_empty()
@@ -164,23 +199,23 @@ impl Snapshot {
             return Err("Invalid or oversized OCR result.");
         }
         let label = unique(ocr.iter().filter(|l| normalized(&l.text) == name))?.ok_or(MISSING)?;
+        self.markable(label.rect)
+    }
+    fn markable(&self, rect: Rect) -> Result<Rect, &'static str> {
         if self
             .controls
             .iter()
-            .any(|c| c.visible && c.secure && c.rect.clip(label.rect).is_some())
+            .any(|c| c.visible && c.secure && c.rect.clip(rect).is_some())
         {
             return Err("Cannot mark a secure field.");
         }
-        Ok(label.rect)
+        Ok(rect)
     }
 }
 
 /// One-based, single-use choices. Drop the map on Stop or an unrelated request.
 pub struct Numbers {
-    frame: Frame,
-    process: u32,
-    window: u64,
-    generation: u64,
+    original: Option<Snapshot>,
     created_ms: u64,
     entries: Vec<Control>,
 }
@@ -200,10 +235,7 @@ impl Numbers {
             );
         }
         Self {
-            frame: snapshot.frame,
-            process: snapshot.process,
-            window: snapshot.window,
-            generation: snapshot.generation,
+            original: (!entries.is_empty()).then(|| snapshot.clone()),
             created_ms: now_ms,
             entries,
         }
@@ -219,27 +251,24 @@ impl Numbers {
         now_ms: u64,
     ) -> Result<Control, &'static str> {
         let entries = std::mem::take(&mut self.entries);
+        let original = self.original.take().ok_or("Unknown target number.")?;
         if !matches!(
             now_ms.checked_sub(self.created_ms),
             Some(0..NUMBER_LIFETIME_MS)
-        ) {
+        ) || !original.frame.fresh(now_ms, NUMBER_LIFETIME_MS)
+        {
             return Err("The numbered choices expired.");
         }
-        current.identified()?;
         let c = n
             .checked_sub(1)
             .and_then(|i| entries.get(i))
             .ok_or("Unknown target number.")?;
-        if self.process != current.process
-            || self.window != current.window
-            || self.generation != current.generation
-            || !self.frame.same_geometry(current.frame)
+        if current.frame.captured_ms < self.created_ms
             || !current.frame.fresh(now_ms, NUMBER_LIFETIME_MS)
-            || current.frame.captured_ms < self.frame.captured_ms
-            || !current.at_center(c)
         {
             return Err(CHANGED);
         }
+        original.verify(c, current)?;
         Ok(c.clone())
     }
 }
@@ -248,6 +277,22 @@ impl Numbers {
 mod tests {
     use super::super::frame::{DisplayEpoch, DisplayId, FrameId};
     use super::*;
+    #[test]
+    fn an_ambiguous_or_disabled_control_is_not_absent() {
+        let mut s = snapshot();
+        assert!(s.require_absent("Continue").is_ok());
+        s.controls[0].enabled = false;
+        assert!(s.require_absent("send now").is_err());
+        s.controls[0].enabled = true;
+        s.controls[0].name = "Continue".into();
+        assert!(s.named("Continue").is_ok());
+        let mut duplicate = s.controls[0].clone();
+        duplicate.id += 1;
+        s.controls.push(duplicate);
+        assert!(s.named("Continue").is_err());
+        assert!(s.require_absent("Continue").is_err());
+    }
+
     fn snapshot() -> Snapshot {
         let frame = Frame::full(
             FrameId(1),
@@ -286,6 +331,25 @@ mod tests {
             }],
         }
     }
+    #[test]
+    fn drag_rejects_crossings_even_with_safe_endpoints() {
+        let mut s = snapshot();
+        let from = DesktopPx { x: -80, y: 31 };
+        let to = DesktopPx { x: -61, y: 35 };
+        assert_eq!(s.drag_target(from, to).unwrap().id, 7);
+        assert!(s.drag_target(from, from).is_err());
+        assert!(s.drag_target(from, DesktopPx { x: -60, y: 32 }).is_err());
+        let mut secret = s.controls[0].clone();
+        secret.id = 8;
+        secret.secure = true;
+        secret.actionable = false;
+        secret.rect.x = -70;
+        secret.rect.width = 1;
+        s.controls.push(secret);
+        assert!(s.hit(from).is_ok() && s.hit(to).is_ok());
+        assert!(s.drag_target(from, to).is_err());
+    }
+
     #[test]
     fn names_and_hit_testing_fail_closed() {
         let mut s = snapshot();
@@ -368,13 +432,48 @@ mod tests {
         }
         let mut numbers = Numbers::new(&s, 10);
         assert_eq!(numbers.entries().len(), 48);
-        assert_eq!(numbers.take(48, &s, 20009).unwrap().id, 48);
+        let mut fresh = s.clone();
+        fresh.frame.id = FrameId(2);
+        fresh.frame.captured_ms = 20009;
+        assert_eq!(numbers.take(48, &fresh, 20009).unwrap().id, 48);
         assert!(numbers.take(1, &s, 20009).is_err());
         for (n, now) in [(1, 20010), (1, 9), (0, 10), (49, 10), (usize::MAX, 10)] {
             let mut numbers = Numbers::new(&s, 10);
             assert!(numbers.take(n, &s, now).is_err());
             assert!(numbers.entries().is_empty());
         }
+    }
+    #[test]
+    fn replay_and_map_drift_consume_the_choice() {
+        let s = snapshot();
+        let mut fresh = s.clone();
+        fresh.frame.id = FrameId(2);
+        fresh.frame.captured_ms = 12;
+        let mut changed = fresh.clone();
+        let mut extra = s.controls[0].clone();
+        extra.id += 1;
+        extra.rect.y = 0;
+        changed.controls.push(extra);
+        assert_eq!(s.verify(&s.controls[0], &changed), Err(CHANGED));
+        let mut older = fresh.clone();
+        older.frame.id = FrameId(0);
+        for stale in [&s, &changed, &older] {
+            let mut numbers = Numbers::new(&s, 10);
+            assert_eq!(numbers.take(1, stale, 12), Err(CHANGED));
+            assert!(numbers.take(1, &fresh, 12).is_err());
+        }
+        assert!(Numbers::new(&s, 13).take(1, &fresh, 13).is_err());
+        assert!(Numbers::new(&s, 11).take(1, &fresh, 20011).is_err());
+    }
+    #[test]
+    fn static_labels_cannot_mark_over_password_fields() {
+        let mut s = snapshot();
+        let mut secure = s.controls[0].clone();
+        secure.id += 1;
+        secure.secure = true;
+        secure.rect.x += 19;
+        s.controls.push(secure);
+        assert!(s.point("send now", &[]).is_err());
     }
     #[test]
     fn local_whole_label_precedes_ocr_and_ocr_never_resolves_input() {

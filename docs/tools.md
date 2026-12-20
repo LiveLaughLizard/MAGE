@@ -1,5 +1,8 @@
 # Tools
 
+The [Assist bar and CLI](assist.md) are not model tools. Selecting the Assist
+desktop backend disables the ordinary agent's desktop control path.
+
 ## Tools
 
 `bash`, `read`, `write`, `edit` (plus `apply_patch` for GPT-5 and Codex), `glob`, `grep`,
@@ -99,6 +102,11 @@ files change. The model gets:
 - `symbols`: a file's outline with line ranges;
 - `find_symbol`: where something is defined;
 - `read_symbol`: one definition's source, instead of the whole file.
+
+`symbols` and `read_symbol` with a path refresh only that file. This avoids a
+project-wide scan when you already know where to look. `find_symbol` and
+`read_symbol` without a path refresh the project index, parsing only new or
+changed files. Both paths respect `.gitignore`.
 
 Each language is a Cargo feature (`lang-rust`, …), all on by default.
 

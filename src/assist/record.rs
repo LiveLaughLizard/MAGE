@@ -1,4 +1,4 @@
-//! Silent local GIFs. The caller obtains consent and checks the target on every capture.
+//! Silent local clips. The caller obtains consent and checks the target on every capture.
 
 use image::RgbaImage;
 use std::fs::{self, File};
@@ -9,6 +9,11 @@ use std::time::{Duration, Instant};
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SIDE: u64 = 960;
 const PERIOD: Duration = Duration::from_millis(250);
+
+#[cfg(feature = "assist-webm")]
+mod av1;
+#[cfg(feature = "assist-webm")]
+mod mux;
 
 fn check_cancelled() -> Result<(), String> {
     if super::cancelled() {
@@ -23,6 +28,37 @@ pub fn record(
     seconds: u8,
     mut capture: impl FnMut() -> Result<RgbaImage, String>,
 ) -> Result<String, String> {
+    write_clip(root, seconds, "gif", |out, duration| {
+        encode(out, duration, &mut capture)
+    })
+}
+
+#[cfg(feature = "assist-webm")]
+pub(super) fn webm(
+    root: &Path,
+    seconds: u8,
+    capture: impl FnMut() -> Result<RgbaImage, String>,
+) -> Result<String, String> {
+    write_clip(root, seconds, "webm", |out, duration| {
+        mux::encode(out, duration, capture)
+    })
+}
+
+#[cfg(not(feature = "assist-webm"))]
+pub(super) fn webm(
+    _: &Path,
+    _: u8,
+    _: impl FnMut() -> Result<RgbaImage, String>,
+) -> Result<String, String> {
+    Err("WebM recording requires the assist-webm build feature.".into())
+}
+
+fn write_clip(
+    root: &Path,
+    seconds: u8,
+    extension: &str,
+    encode_clip: impl FnOnce(&mut File, Duration) -> Result<(), String>,
+) -> Result<String, String> {
     if !(1..=15).contains(&seconds) {
         return Err("Record for 1–15 seconds.".into());
     }
@@ -35,9 +71,9 @@ pub fn record(
         builder.mode(0o700);
     }
     builder.recursive(true).create(&dir).map_err(save_error)?;
-    let path = dir.join(format!("{}.gif", uuid::Uuid::new_v4()));
+    let path = dir.join(format!("{}.{extension}", uuid::Uuid::new_v4()));
     save(&path, |out| {
-        encode(out, Duration::from_secs(seconds.into()), &mut capture)
+        encode_clip(out, Duration::from_secs(seconds.into()))
     })?;
     Ok(path.display().to_string())
 }
@@ -47,12 +83,28 @@ fn save_error(e: io::Error) -> String {
 }
 
 #[cfg(unix)]
-fn private_file(path: &Path) -> io::Result<File> {
+struct DirectoryLock(File);
+
+#[cfg(unix)]
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // A concurrent fork can keep a duplicate open until exec. Unlock now.
+        // SAFETY: The directory remains open until Drop returns.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+#[cfg(unix)]
+fn lock_directory(dir: &Path) -> io::Result<DirectoryLock> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-    let dir = path.parent().unwrap();
-    let metadata = dir.symlink_metadata()?;
+    let directory = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)?;
+    let metadata = directory.metadata()?;
     // SAFETY: geteuid has no preconditions.
     if !metadata.is_dir()
         || metadata.mode() & 0o077 != 0
@@ -60,11 +112,44 @@ fn private_file(path: &Path) -> io::Result<File> {
     {
         return Err(io::Error::other("The recordings directory is not private."));
     }
-    let directory = File::open(dir)?;
+    // Hold the lock through publication so recovery never unlinks a live recording.
+    // SAFETY: The directory descriptor stays open for the lifetime of the lock.
+    if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(DirectoryLock(directory))
+}
+
+#[cfg(unix)]
+fn partial_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_suffix(".part"))
+        .and_then(|s| s.split_once('.'))
+        .is_some_and(|(clip, nonce)| {
+            [clip, nonce].iter().all(|s| {
+                uuid::Uuid::parse_str(s)
+                    .is_ok_and(|id| id.get_version_num() == 4 && id.to_string() == *s)
+            })
+        })
+}
+
+#[cfg(unix)]
+fn prepare_directory(dir: &Path) -> io::Result<DirectoryLock> {
+    use std::os::fd::AsRawFd;
+
+    let directory = lock_directory(dir)?;
+    // A killed process cannot run Drop. Reclaim its space before checking capacity.
+    for entry in dir.read_dir()? {
+        let entry = entry?;
+        if partial_name(&entry.path()) && entry.file_type()?.is_file() {
+            fs::remove_file(entry.path())?;
+        }
+    }
     let mut space = std::mem::MaybeUninit::uninit();
     // SAFETY: The descriptor stays open and fstatvfs initializes the buffer on success.
     let space = unsafe {
-        if libc::fstatvfs(directory.as_raw_fd(), space.as_mut_ptr()) != 0 {
+        if libc::fstatvfs(directory.0.as_raw_fd(), space.as_mut_ptr()) != 0 {
             return Err(io::Error::last_os_error());
         }
         space.assume_init()
@@ -72,32 +157,145 @@ fn private_file(path: &Path) -> io::Result<File> {
     if u128::from(space.f_bavail) * u128::from(space.f_frsize) < MAX_BYTES as u128 {
         return Err(io::Error::other("Not enough space for a recording."));
     }
-    File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
+    Ok(directory)
 }
 
 #[cfg(not(unix))]
-fn private_file(_: &Path) -> io::Result<File> {
+fn prepare_directory(_: &Path) -> io::Result<File> {
     Err(io::Error::other(
         "Private recording is unavailable on this platform.",
     ))
 }
 
+#[cfg(unix)]
+pub(super) fn status(root: &Path) -> &'static str {
+    let dir = root.join("recordings");
+    match lock_directory(&dir) {
+        Ok(_) => "idle",
+        Err(e) if e.kind() == io::ErrorKind::NotFound => "idle",
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            // Only the writer creates a .part file under this lock. Never
+            // expose the file name, inspect frames or run crash recovery here.
+            match dir.read_dir() {
+                Ok(mut files) => {
+                    if files.any(|entry| entry.is_ok_and(|e| partial_name(&e.path()))) {
+                        "recording"
+                    } else {
+                        "busy"
+                    }
+                }
+                Err(_) => "unknown",
+            }
+        }
+        Err(_) => "unknown",
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn manage(
+    root: &Path,
+    delete: Option<&str>,
+    review: impl Fn(String) -> bool,
+) -> Result<String, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = root.join("recordings");
+    if delete.is_none() && matches!(dir.try_exists(), Ok(false)) {
+        return Ok("No recordings.".into());
+    }
+    let _lock = lock_directory(&dir).map_err(|_| "Cannot access private recordings.")?;
+    let canonical = |id: &str| {
+        uuid::Uuid::parse_str(id).is_ok_and(|u| u.get_version_num() == 4 && u.to_string() == id)
+    };
+    let private = |path: &Path| {
+        let m = path
+            .symlink_metadata()
+            .map_err(|_| "Recording not found.")?;
+        // SAFETY: geteuid has no preconditions.
+        if !m.is_file() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
+            return Err("Not a private recording.");
+        }
+        Ok(m)
+    };
+    if let Some(id) = delete {
+        if !canonical(id.strip_suffix(".webm").unwrap_or(id)) {
+            return Err("Use a recording ID from list recordings.".into());
+        }
+        let path = if id.ends_with(".webm") {
+            dir.join(id)
+        } else {
+            dir.join(format!("{id}.gif"))
+        };
+        let before = private(&path)?;
+        if !review(format!(
+            "Permanently delete recording {id} ({} bytes)?",
+            before.len()
+        )) {
+            return Err("Deletion declined.".into());
+        }
+        let after = private(&path)?;
+        let identity = |m: &fs::Metadata| (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec());
+        if identity(&before) != identity(&after) {
+            return Err("Recording changed during review.".into());
+        }
+        super::check()?;
+        fs::remove_file(path).map_err(|_| "Cannot remove recording.")?;
+        return Ok(format!("Deleted recording {id}."));
+    }
+    let mut lines = Vec::new();
+    for entry in dir.read_dir().map_err(|_| "Cannot list recordings.")? {
+        let entry = entry.map_err(|_| "Cannot read recording entry.")?;
+        if let Some(id) = entry.file_name().to_str().and_then(|s| {
+            s.strip_suffix(".gif")
+                .filter(|stem| canonical(stem))
+                .or_else(|| {
+                    s.strip_suffix(".webm")
+                        .filter(|stem| canonical(stem))
+                        .map(|_| s)
+                })
+        }) && let Ok(meta) = private(&entry.path())
+        {
+            lines.push(format!("{id} · {} bytes", meta.len()));
+        }
+    }
+    lines.sort_unstable();
+    if lines.is_empty() {
+        return Ok("No recordings.".into());
+    }
+    Ok(lines.join("\n"))
+}
+
+struct Partial<'a>(&'a Path);
+
+impl Drop for Partial<'_> {
+    fn drop(&mut self) {
+        // If removal fails, the next recording retries under the directory lock.
+        let _ = fs::remove_file(self.0);
+    }
+}
+
 fn save(path: &Path, write: impl FnOnce(&mut File) -> Result<(), String>) -> Result<(), String> {
+    let _directory = prepare_directory(path.parent().unwrap()).map_err(save_error)?;
     let tmp = path.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
-    let mut file = private_file(&tmp).map_err(save_error)?;
-    let result = write(&mut file).and_then(|()| file.sync_all().map_err(save_error));
+    let mut options = File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(save_error)?;
+    let _partial = Partial(&tmp);
+    write(&mut file)?;
+    check_cancelled()?;
+    file.sync_all().map_err(save_error)?;
     drop(file);
     // Linking publishes only a complete file and fails if the destination already exists.
-    let result = result.and_then(|()| {
-        check_cancelled()?;
-        fs::hard_link(&tmp, path).map_err(save_error)
-    });
-    fs::remove_file(tmp).map_err(save_error)?;
-    result
+    check_cancelled()?;
+    fs::hard_link(&tmp, path).map_err(save_error)
 }
 
 struct Limited<W> {
@@ -197,12 +395,133 @@ mod tests {
     }
 
     #[test]
+    fn management_rechecks_private_ids_and_reviewed_files() {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
+        let root = root();
+        let dir = root.join("recordings");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = dir.join(format!("{id}.gif"));
+        File::options()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        let link = uuid::Uuid::new_v4().to_string();
+        symlink(&path, dir.join(format!("{link}.gif"))).unwrap();
+        assert_eq!(
+            manage(&root, None, |_| panic!()).unwrap(),
+            format!("{id} · 0 bytes")
+        );
+        for invalid in ["../escape", &link] {
+            assert!(manage(&root, Some(invalid), |_| panic!()).is_err());
+        }
+        assert!(manage(&root, Some(&id), |_| false).is_err());
+        assert!(
+            manage(&root, Some(&id), |_| {
+                fs::write(&path, b"changed").unwrap();
+                true
+            })
+            .is_err()
+        );
+        assert!(path.exists());
+        manage(&root, Some(&id), |_| true).unwrap();
+        assert!(!path.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rejects_invalid_duration_before_capture() {
         let root = root();
         for seconds in [0, 16] {
             assert!(record(&root, seconds, || panic!()).is_err());
         }
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn recovers_after_process_exit_without_removing_other_files() {
+        const CHILD: &str = "MAGE_TEST_RECORDING_CRASH_ROOT";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let _ = record(Path::new(&root), 1, || std::process::exit(42));
+            panic!("The child did not reach capture.");
+        }
+        let root = root();
+        let status = crate::procs::command(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(format!(
+                "{}::recovers_after_process_exit_without_removing_other_files",
+                module_path!().split_once("::").unwrap().1
+            ))
+            .env(CHILD, &root)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(42));
+        let dir = root.join("recordings");
+        let orphan = dir.read_dir().unwrap().next().unwrap().unwrap().path();
+        assert_eq!(orphan.extension().unwrap(), "part");
+        let other = dir.join("other.part");
+        fs::write(&other, b"unrelated").unwrap();
+        let link = dir.join(format!(
+            "{}.{}.part",
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4()
+        ));
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        let path = dir.join("clip.gif");
+        save(&path, |file| {
+            file.write_all(b"complete").map_err(save_error)
+        })
+        .unwrap();
+        assert!(!orphan.exists());
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(other).unwrap(), b"unrelated");
+        assert_eq!(fs::read(path).unwrap(), b"complete");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn excludes_overlapping_writers_and_cleans_up_on_unwind() {
+        let root = root();
+        assert_eq!(status(&root), "idle");
+        let result = std::panic::catch_unwind(|| {
+            let _ = record(&root, 1, || {
+                assert_eq!(status(&root), "recording");
+                assert!(record(&root, 1, || Ok(RgbaImage::new(1, 1))).is_err());
+                panic!("Capture panicked.");
+            });
+        });
+        assert_eq!(
+            result.unwrap_err().downcast_ref::<&str>(),
+            Some(&"Capture panicked.")
+        );
+        assert_eq!(root.join("recordings").read_dir().unwrap().count(), 0);
+        assert_eq!(status(&root), "idle");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn slow_capture_skips_missed_frames_without_extending_the_clip() {
+        let root = root();
+        let mut captures = 0;
+        let path = record(&root, 1, || {
+            captures += 1;
+            std::thread::sleep(Duration::from_secs(1));
+            Ok(RgbaImage::new(2, 2))
+        })
+        .unwrap();
+        assert_eq!(captures, 1);
+        let mut decoder = gif::DecodeOptions::new()
+            .read_info(File::open(path).unwrap())
+            .unwrap();
+        assert_eq!(decoder.read_next_frame().unwrap().unwrap().delay, 100);
+        assert!(decoder.read_next_frame().unwrap().is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

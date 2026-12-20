@@ -792,10 +792,12 @@ impl Policy {
                 }
             ));
         }
-        // Seeing the screen or acting on it: ask, unless a rule allows it (or YOLO mode).
+        // Ask about desktop access unless a rule allows it (or YOLO mode).
         if tool == "desktop" && !self.yolo() && !self.allow.iter().any(|r| r.matches(&call)) {
             return Decision::Ask(
-                if input["action"] == "screenshot" {
+                if input["action"] == "status" {
+                    "reads the Assist profile's pause and recording status"
+                } else if input["action"] == "screenshot" {
                     "looks at your screen"
                 } else {
                     "uses your mouse and keyboard"
@@ -1232,6 +1234,10 @@ mod tests {
     #[test]
     fn desktop_control_asks_unless_allowed() {
         let p = policy(Default::default());
+        assert_eq!(
+            p.check("desktop", &json!({"action": "status"})),
+            Decision::Ask("reads the Assist profile's pause and recording status".into())
+        );
         for action in ["screenshot", "click", "type"] {
             assert!(
                 matches!(

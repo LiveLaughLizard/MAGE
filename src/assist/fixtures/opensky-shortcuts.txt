@@ -1,0 +1,43 @@
+# OpenSky dc0c17b3a07a682ae73b0eb2f984e7d8d613e21b, app/shortcuts.js.
+# All literal keys and navigation entries passed through app/commands.js local().
+# Phrase | Linux and Windows chord | optional macOS override.
+new tab|primary+t
+open a new tab|primary+t
+open new tab|primary+t
+next tab|ctrl+tab
+previous tab|ctrl+shift+tab
+last tab|primary+9
+reopen closed tab|primary+shift+t
+reopen the last tab|primary+shift+t
+address bar|primary+l
+select the address bar|primary+l
+focus the address bar|primary+l
+find on page|primary+f
+find on this page|primary+f
+zoom in|primary+=
+zoom out|primary+-
+reset zoom|primary+0
+actual size|primary+0
+page down|pagedown
+page up|pageup
+select all|primary+a
+copy selection|primary+c
+copy the selection|primary+c
+copy selected text|primary+c
+bold the selection|primary+b
+bold selected text|primary+b
+italicize the selection|primary+i
+italicize selected text|primary+i
+underline the selection|primary+u
+underline selected text|primary+u
+go back|alt+left|primary+[
+go forward|alt+right|primary+]
+switch apps|alt+tab|primary+tab
+scroll to the top|ctrl+home|primary+up
+scroll to the bottom|ctrl+end|primary+down
+start of line|home|primary+left
+end of line|end|primary+right
+select to the start of the line|shift+home|primary+shift+left
+select to the end of the line|shift+end|primary+shift+right
+select previous word|ctrl+shift+left|alt+shift+left
+select next word|ctrl+shift+right|alt+shift+right

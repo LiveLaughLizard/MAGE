@@ -37,6 +37,7 @@ pub enum PickerKind {
     Effort,
     Agent,
     Session,
+    Directory,
     Skill,
     Help,
     Mcp,
@@ -181,6 +182,10 @@ impl Picker {
             .iter()
             .enumerate()
             .filter_map(|(i, item)| {
+                // Keep “Add directory” last, even when no folders match.
+                if self.kind == PickerKind::Directory && item.id.is_empty() {
+                    return Some((i32::MIN, i));
+                }
                 let haystack = format!(
                     "{} {} {}",
                     item.title,

@@ -92,6 +92,7 @@ actions!(
         OpenEditor,
         StashPrompt,
         ToggleTerminal,
+        NewTerminalTab,
         ToggleVisualizer,
         ApproveOnce,
         ApproveSession,
@@ -127,6 +128,7 @@ pub(crate) const KEYMAP: &[(&str, &str)] = &[
     ("ctrl-x v", "Talk: say a prompt (again to stop)"),
     ("ctrl-x o", "Write the prompt in your editor ($EDITOR)"),
     ("ctrl-`", "Terminal pane: open, focus, hide"),
+    ("ctrl-shift-t", "New terminal tab"),
     (
         "ctrl-x s",
         "Stash the prompt (again on an empty prompt: get it back)",
@@ -175,6 +177,16 @@ fn bind_keys(cx: &mut App) {
     if *assist::ENABLED {
         cx.bind_keys([
             KeyBinding::new("ctrl-x j", assist::ToggleAssist, ws),
+            KeyBinding::new("ctrl-x j", assist::ToggleAssist, Some("AssistBar")),
+            KeyBinding::new("escape", Interrupt, Some("AssistBar")),
+            KeyBinding::new("escape", Interrupt, Some("AssistReview")),
+            KeyBinding::new("ctrl-x j", assist::ToggleAssist, Some("AssistReview")),
+            KeyBinding::new("ctrl-shift-p", assist::PauseAssist, Some("AssistBar")),
+            KeyBinding::new("ctrl-shift-p", assist::PauseAssist, Some("AssistReview")),
+            KeyBinding::new("ctrl-shift-r", assist::ResumeAssist, Some("AssistBar")),
+            KeyBinding::new("ctrl-shift-j", assist::PreviewAssist, Some("AssistBar")),
+            KeyBinding::new("ctrl-shift-l", assist::SuggestAssist, Some("AssistBar")),
+            KeyBinding::new("ctrl-shift-h", assist::SetupAssist, Some("AssistBar")),
             KeyBinding::new("ctrl-shift-y", assist::ApproveAssist, Some("AssistReview")),
         ]);
     }
@@ -219,6 +231,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-x o", OpenEditor, ws),
         KeyBinding::new("ctrl-x s", StashPrompt, ws),
         KeyBinding::new("ctrl-`", ToggleTerminal, ws),
+        KeyBinding::new("ctrl-shift-t", NewTerminalTab, ws),
         // The same key with shift held, as the hint at the bottom shows it.
         KeyBinding::new("ctrl-~", ToggleTerminal, ws),
         KeyBinding::new("ctrl-x `", ToggleTerminal, ws),
@@ -362,6 +375,10 @@ pub fn run(
     Application::new().run(move |cx: &mut App| {
         theme::init_font(cx);
         bind_keys(cx);
+        #[cfg(all(feature = "assist", target_os = "linux"))]
+        if *assist::ENABLED {
+            crate::assist::tray::start();
+        }
         cx.on_action(|_: &Quit, cx| cx.quit());
 
         let title = format!("mage — {}", workspace.short_cwd());
@@ -413,12 +430,49 @@ pub fn run(
                 },
             )
             .expect("could not open the window");
-        let _ = window.update(cx, |view, window, cx| view.focus_prompt(window, cx));
-        cx.on_window_closed(|cx| cx.quit()).detach();
+        let _ = window.update(cx, |view, window, cx| {
+            view.focus_prompt(window, cx);
+            #[cfg(all(feature = "assist", target_os = "linux"))]
+            if *assist::ENABLED && std::env::var("MAGE_ASSIST_SHOW").as_deref() == Ok("1") {
+                let mut requests = crate::assist::show::listen();
+                cx.spawn_in(window, async move |this, cx| {
+                    while let Some(request) = requests.recv().await {
+                        if this
+                            .update_in(cx, |this, window, cx| {
+                                if request.accept(this.can_show_assist()) {
+                                    this.show_assist(window, cx);
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            // X11 still holds the client borrow inside its close event. Quit on
+            // the next turn so the normal save hooks run before teardown.
+            window.on_window_should_close(cx, |_, cx| {
+                cx.spawn(async move |cx| {
+                    let _ = cx.update(|cx| cx.quit());
+                })
+                .detach();
+                false
+            });
+        });
+        // The window can already be gone when the quit callback runs.
+        let view = window.entity(cx).expect("new window has a view");
+        cx.on_window_closed(move |cx| {
+            if !cx.windows().contains(&window.into()) {
+                cx.quit();
+            }
+        })
+        .detach();
         // However mage quits: save every tab, remember which were open, and wait
         // for the database writes to land.
         cx.on_app_quit(move |cx| {
-            let _ = window.update(cx, |view, _, cx| view.before_quit(cx));
+            view.update(cx, view::MageView::before_quit);
             crate::browser::shut_down();
             for error in crate::store::get().flush() {
                 eprintln!("warning: could not save: {error}");

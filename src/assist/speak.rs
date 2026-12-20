@@ -1,12 +1,17 @@
 //! The caller must review the exact text, destination and audible playback first.
 
+use super::speech::{Active, DeviceHealth};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use std::sync::Arc;
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const RATE: usize = 24_000;
 const MAX_BYTES: usize = RATE * 2 * 30;
 const POLL: Duration = Duration::from_millis(20);
+static SESSION: Mutex<()> = Mutex::new(());
+mod playback;
+pub(super) use playback::Playback;
 
 pub fn destination() -> Result<String, String> {
     endpoint(&std::env::var("MAGE_ASSIST_TTS_PORT").unwrap_or_default())
@@ -19,7 +24,7 @@ fn endpoint(port: &str) -> Result<String, String> {
     Ok(format!("http://127.0.0.1:{port}/v1/audio/speech"))
 }
 
-fn validate(text: &str) -> Result<(), String> {
+pub(super) fn validate(text: &str) -> Result<(), String> {
     if text.len() > 512 || text.trim().is_empty() || text.chars().any(char::is_control) {
         return Err(
             "Speak one nonempty line of at most 512 bytes without control characters.".into(),
@@ -28,7 +33,7 @@ fn validate(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_idle() -> Result<(), String> {
+pub(super) fn check_idle() -> Result<(), String> {
     if super::cancelled() {
         return Err("Speech cancelled.".into());
     }
@@ -43,7 +48,6 @@ fn check_idle() -> Result<(), String> {
 }
 
 pub fn speak(text: &str) -> Result<(), String> {
-    static SESSION: Mutex<()> = Mutex::new(());
     let _session = SESSION.try_lock().map_err(|_| "Speech is busy.")?;
     validate(text)?;
     let url = destination()?;
@@ -58,10 +62,20 @@ pub fn speak(text: &str) -> Result<(), String> {
             } => Err("Speech cancelled.".into()),
         }
     })?;
-    play_pcm(samples)
+    play_locked(samples, None)
 }
 
 pub(super) fn play_pcm(samples: Vec<i16>) -> Result<(), String> {
+    let _session = SESSION.try_lock().map_err(|_| "Speech is busy.")?;
+    play_locked(samples, None)
+}
+
+pub(super) fn play_reviewed(samples: Vec<i16>, output: &cpal::DeviceId) -> Result<(), String> {
+    let _session = SESSION.try_lock().map_err(|_| "Speech is busy.")?;
+    play_locked(samples, Some(output))
+}
+
+fn play_locked(samples: Vec<i16>, expected: Option<&cpal::DeviceId>) -> Result<(), String> {
     if samples.is_empty() || samples.len() > MAX_BYTES / 2 {
         return Err("Invalid speech duration.".into());
     }
@@ -69,8 +83,11 @@ pub(super) fn play_pcm(samples: Vec<i16>) -> Result<(), String> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or("No default audio output.")?;
+    if expected.is_some_and(|id| device.id().ok().as_ref() != Some(id)) {
+        return Err("Audio device changed. Review it again.".into());
+    }
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
-    let config = supported.config();
+    let config = super::speech::stream_config(&supported);
     if !(8_000..=192_000).contains(&config.sample_rate) || !(1..=8).contains(&config.channels) {
         return Err("Unsupported audio output configuration.".into());
     }
@@ -138,11 +155,12 @@ fn decode(bytes: &[u8]) -> Result<Vec<i16>, String> {
 }
 
 // Interpolate mono samples at the output rate and attenuate untrusted audio.
-fn resample(samples: Vec<i16>, rate: usize) -> impl Iterator<Item = f32> {
+fn resample(samples: impl AsRef<[i16]>, rate: usize) -> impl Iterator<Item = f32> {
     let rate = rate as u64;
-    (0..samples.len() as u64 * rate)
+    (0..samples.as_ref().len() as u64 * rate)
         .step_by(RATE)
         .map(move |pos| {
+            let samples = samples.as_ref();
             let i = (pos / rate) as usize;
             let a = f32::from(samples[i]);
             let b = f32::from(samples.get(i + 1).copied().unwrap_or_default());
@@ -150,46 +168,98 @@ fn resample(samples: Vec<i16>, rate: usize) -> impl Iterator<Item = f32> {
         })
 }
 
+fn render<T: cpal::SizedSample + cpal::FromSample<f32>>(
+    out: &mut [T],
+    channels: usize,
+    cursor: &Mutex<impl Iterator<Item = f32>>,
+    health: &DeviceHealth,
+    cancelled: impl Fn() -> bool,
+) -> bool {
+    out.fill(T::from_sample(0.0));
+    if !out.len().is_multiple_of(channels) {
+        health.fail();
+        return false;
+    }
+    if !out.is_empty() {
+        health.progress();
+    }
+    let Ok(mut audio) = cursor.try_lock() else {
+        return false;
+    };
+    for frame in out.chunks_mut(channels) {
+        if cancelled() || health.failed() {
+            break;
+        }
+        let Some(value) = audio.next() else {
+            return true;
+        };
+        frame.fill(T::from_sample(value));
+    }
+    false
+}
+
 fn play<T: cpal::SizedSample + cpal::FromSample<f32>>(
     device: cpal::Device,
     config: cpal::StreamConfig,
     samples: Vec<i16>,
 ) -> Result<(), String> {
+    let host = cpal::default_host();
+    let id = device.id().map_err(|_| "Cannot identify audio output.")?;
     let channels = usize::from(config.channels);
     let rate = config.sample_rate as usize;
-    // Allow queued frames to drain before dropping the stream.
-    let mut audio = resample(samples, rate).chain(std::iter::repeat_n(0.0, rate / 5));
+    let check_device = |health: &DeviceHealth| {
+        check_idle()?;
+        let current = host.default_output_device().and_then(|d| d.id().ok());
+        health.check_default("Speech playback", &id, current)?;
+        check_idle()
+    };
+    // Keep the cursor and drain silence across replacements. Frames handed
+    // to the backend are never replayed, even if it lost them.
+    let cursor = Arc::new(Mutex::new(
+        resample(samples, rate).chain(std::iter::repeat_n(0.0, rate / 5)),
+    ));
     let (done, rx) = mpsc::sync_channel(1);
-    let failed = done.clone();
-    let stream = device
-        .build_output_stream(
+    let build = |health: Arc<DeviceHealth>| {
+        let cursor = cursor.clone();
+        let done = done.clone();
+        let callback = health.clone();
+        let failed = health;
+        let mut recovered = false;
+        device.build_output_stream(
             config,
             move |out: &mut [T], _| {
-                out.fill(T::from_sample(0.0));
-                for frame in out.chunks_mut(channels) {
-                    if super::cancelled() {
-                        break;
-                    }
-                    let Some(value) = audio.next() else {
-                        let _ = done.try_send(true);
-                        break;
-                    };
-                    frame.fill(T::from_sample(value));
+                if render(out, channels, &cursor, &callback, || {
+                    super::CANCEL.load(std::sync::atomic::Ordering::Acquire)
+                }) {
+                    let _ = done.try_send(());
                 }
             },
-            move |_| {
-                let _ = failed.try_send(false);
-            },
+            move |error| failed.output_error(error.kind(), &mut recovered),
             Some(Duration::from_secs(2)),
         )
-        .map_err(|e| e.to_string())?;
-    check_idle()?;
-    stream.play().map_err(|e| e.to_string())?;
+    };
+    let mut active = Active::start(check_device, build, StreamTrait::play)?;
     let deadline = Instant::now() + Duration::from_secs(35);
+    let mut next_check = Instant::now();
     while Instant::now() < deadline {
         check_idle()?;
+        active.poll(
+            "Speech playback",
+            || Ok(()),
+            check_device,
+            build,
+            StreamTrait::play,
+        )?;
+        if Instant::now() >= next_check {
+            check_device(&active.health)?;
+            next_check = Instant::now() + Duration::from_millis(500);
+        }
         match rx.recv_timeout(POLL) {
-            Ok(true) => return check_idle(),
+            Ok(()) => {
+                let health = active.health.clone();
+                drop(active);
+                return check_device(&health);
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             _ => return Err("Speech playback failed.".into()),
         }
@@ -225,6 +295,42 @@ mod tests {
             assert!(validate(text).is_err());
         }
         assert!(validate(&"é".repeat(256)).is_ok());
+    }
+
+    #[test]
+    fn recovering_mid_resample_never_replays_frames_or_advances_on_cancel() {
+        let samples = [100, -200, 300, -400, 500];
+        let expected: Vec<_> = resample(samples, 44_100).collect();
+        for split in 0..=expected.len() {
+            let cursor = Mutex::new(resample(samples, 44_100));
+            let mut active = Active::start(|_| Ok(()), |_| Ok(()), |_| Ok(())).unwrap();
+            let mut out = vec![0.0_f32; expected.len()];
+            let old = active.health.clone();
+            assert!(!render(&mut out[..split], 1, &cursor, &old, || false));
+            old.output_error(cpal::ErrorKind::DeviceBusy, &mut false);
+            active
+                .poll(
+                    "Speech playback",
+                    || Ok(()),
+                    |_| Ok(()),
+                    |_| Ok(()),
+                    |_| Ok(()),
+                )
+                .unwrap();
+            let mut muted = [1.0_f32; 2];
+            assert!(!render(&mut muted, 1, &cursor, &old, || false));
+            assert_eq!(muted, [0.0; 2]);
+            assert!(!render(&mut muted, 1, &cursor, &active.health, || true));
+            assert!(!render(
+                &mut out[split..],
+                1,
+                &cursor,
+                &active.health,
+                || false
+            ));
+            assert_eq!(out, expected);
+            assert!(render(&mut muted, 1, &cursor, &active.health, || false));
+        }
     }
 
     #[test]

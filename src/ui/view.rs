@@ -299,11 +299,17 @@ const PLACEHOLDERS: [&str; 3] = [
 
 pub struct MageView {
     pub(super) ws: Workspace,
+    // The launch project owns the layout even after a tab changes directory.
+    tabs_key: String,
     pub(super) selection: Selection,
     pub(super) session: Session,
     pub(super) input: Entity<TextInput>,
     #[cfg(feature = "assist")]
     pub(super) assist: Option<super::assist::Bar>,
+    #[cfg(feature = "assist")]
+    pub(super) assist_recording: bool,
+    #[cfg(feature = "assist")]
+    _assist_monitor: Option<gpui::Task<()>>,
     /// The transcript, virtualized: only entries on screen are laid out.
     pub(super) scroll: ListState,
     /// The session the transcript list was built for, and how many entries it had.
@@ -316,12 +322,14 @@ pub struct MageView {
     pub(super) recent: Option<(String, Vec<crate::session::SessionSummary>)>,
     /// Where the sidebar is scrolled to.
     pub(super) sidebar_scroll: ScrollHandle,
+    pub(super) tab_scroll: ScrollHandle,
     pub(super) follow: bool,
     pub(super) running: Option<Running>,
     /// Bumped whenever a turn starts, which stops cache warming for the last one.
     pub(super) warm_generation: u64,
-    /// The terminal pane, and whether it shows.
-    pub(super) terminal: Option<Entity<super::terminal::TerminalPane>>,
+    /// Each terminal tab owns its shell, even while the pane is hidden.
+    pub(super) terminals: Vec<Entity<super::terminal::TerminalPane>>,
+    pub(super) active_terminal: usize,
     pub(super) terminal_open: bool,
     /// The analytics view, while it's open.
     pub(super) stats: Option<super::stats::Stats>,
@@ -392,7 +400,7 @@ pub struct MageView {
     pub(super) window_active: bool,
     pub(super) picker: Option<(Entity<Picker>, Subscription)>,
     pub(super) providers: Option<(Entity<ProvidersDialog>, Subscription)>,
-    pub(super) sidebar: Option<bool>,
+    sidebar: SidebarPreference,
     history: Vec<String>,
     history_pos: Option<usize>,
     /// What was in the prompt when up first went into the history: it comes back when
@@ -456,12 +464,12 @@ impl MageView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::store::get().remember_directory(&ws.cwd);
         let pick = PLACEHOLDERS[(std::process::id() as usize) % PLACEHOLDERS.len()];
         let input = cx.new(|cx| TextInput::new(true, format!("Ask anything… \"{pick}\""), cx));
         let subscription = cx.subscribe_in(&input, window, Self::on_input_event);
 
-        // A plain launch shows the start screen with recent sessions, or reopens last
-        // time's tabs with `reopen_tabs`; -s or a prompt starts fresh.
+        // An explicit session or prompt takes precedence over the saved tabs.
         let plain_launch = session_id.is_none() && prompt.is_none();
         let mut session = Session::new(&ws.cwd);
         let mut toast = None;
@@ -498,18 +506,24 @@ impl MageView {
             this.on_window_resized(window, cx)
         });
         let mut view = Self {
+            tabs_key: format!("tabs:{}", ws.root.display()),
             ws,
             selection,
             session,
             input,
             #[cfg(feature = "assist")]
             assist: None,
+            #[cfg(feature = "assist")]
+            assist_recording: false,
+            #[cfg(feature = "assist")]
+            _assist_monitor: Self::monitor_assist(cx),
             transcript_for: (String::new(), 0),
             transcript: Default::default(),
             tool_page: None,
             team_tick: false,
             recent: None,
             sidebar_scroll: ScrollHandle::new(),
+            tab_scroll: ScrollHandle::new(),
             scroll: new_transcript(),
             follow: true,
             running: None,
@@ -529,7 +543,8 @@ impl MageView {
             goals: HashMap::new(),
             stash: Vec::new(),
             warm_generation: 0,
-            terminal: None,
+            terminals: Vec::new(),
+            active_terminal: 0,
             terminal_open: false,
             stats: None,
             #[cfg(feature = "local-voice")]
@@ -556,7 +571,7 @@ impl MageView {
             window_active: true,
             picker: None,
             providers: None,
-            sidebar: None,
+            sidebar: SidebarPreference::default(),
             history,
             history_pos: None,
             history_draft: None,
@@ -613,7 +628,7 @@ impl MageView {
         // loads them, then offer to continue. A repair snapshots the project, which can
         // take seconds, so it runs in the background and the window opens at once.
         let interrupted = crate::recovery::interrupted(&crate::memory::project_key(&view.ws.cwd));
-        let reopen = plain_launch && view.ws.config.reopen_tabs == Some(true);
+        let reopen = plain_launch && view.ws.config.reopen_tabs.unwrap_or(true);
         if interrupted.is_empty() {
             if reopen {
                 view.restore_tabs(&overrides, cx);
@@ -657,11 +672,6 @@ impl MageView {
         // An open dialog keeps the keyboard (e.g. the recovery picker at startup).
         if let Some((picker, _)) = &self.picker {
             window.focus(&picker.focus_handle(cx));
-            return;
-        }
-        #[cfg(feature = "assist")]
-        if let Some(bar) = &self.assist {
-            window.focus(&bar.input.focus_handle(cx));
             return;
         }
         window.focus(&self.input.focus_handle(cx));
@@ -749,6 +759,7 @@ impl MageView {
             return;
         }
         let sandbox = crate::policy::Sandbox::resolve(&self.ws.config.permissions);
+        let project = cwd.clone();
         let task = crate::runtime::spawn(async move {
             let sandbox = sandbox.active().then_some(sandbox);
             if hg {
@@ -770,6 +781,9 @@ impl MageView {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(status)) = task.await else { return };
             let _ = this.update(cx, |view, cx| {
+                if view.ws.cwd != project {
+                    return;
+                }
                 view.git = Some(status);
                 cx.notify();
             });
@@ -780,6 +794,7 @@ impl MageView {
     /// Asks OpenAI-compatible and local servers for their models in the background.
     fn discover_models(&mut self, cx: &mut Context<Self>) {
         self.discovering = true;
+        let cwd = self.ws.cwd.clone();
         let mut registry = self.ws.registry.clone();
         let client = self.ws.http.clone();
         let task = crate::runtime::spawn(async move {
@@ -789,6 +804,9 @@ impl MageView {
         cx.spawn(async move |this, cx| {
             let Ok(registry) = task.await else { return };
             let _ = this.update(cx, |view, cx| {
+                if view.ws.cwd != cwd {
+                    return;
+                }
                 view.ws.registry = registry;
                 view.discovering = false;
                 if view.selection.model.is_none() {
@@ -1350,11 +1368,37 @@ impl MageView {
 
     /// Picks a folder to work in (the location's "change" button), then moves there as
     /// `/cd` does.
-    pub(super) fn pick_working_dir(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn pick_working_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.is_some() {
             self.show_toast("Wait for the turn to finish first.", true, cx);
             return;
         }
+        self.open_picker(PickerKind::Directory, window, cx);
+    }
+
+    fn directory_items(&self) -> Vec<PickerItem> {
+        let mut items = Vec::new();
+        for path in crate::store::get().recent_directories() {
+            if path == self.ws.cwd || !path.is_dir() {
+                continue;
+            }
+            let id = path.display().to_string();
+            items.push(PickerItem {
+                title: id.clone(),
+                id,
+                ..Default::default()
+            });
+        }
+        if !items.is_empty() {
+            items.push(PickerItem {
+                title: "Add directory…".into(),
+                ..Default::default()
+            });
+        }
+        items
+    }
+
+    fn browse_directory(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
@@ -1390,6 +1434,7 @@ impl MageView {
         let old_cwd = self.ws.cwd.clone();
         match Workspace::load(&target) {
             Ok(ws) => {
+                crate::store::get().remember_directory(&ws.cwd);
                 self.ws = ws;
                 crate::hooks::fire(
                     &self.ws.config,
@@ -1827,8 +1872,8 @@ impl MageView {
     /// focuses it when it's open but not focused, and hides it when it is.
     pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self
-            .terminal
-            .as_ref()
+            .terminals
+            .get(self.active_terminal)
             .is_some_and(|t| t.focus_handle(cx).is_focused(window));
         if self.terminal_open && focused {
             self.terminal_open = false;
@@ -1836,18 +1881,76 @@ impl MageView {
             cx.notify();
             return;
         }
-        if self.terminal.as_ref().is_none_or(|t| t.read(cx).exited) {
-            let cwd = self.ws.cwd.clone();
-            let pane = cx.new(|cx| super::terminal::TerminalPane::new(&cwd, cx));
-            // Docked to another side, it's laid out again.
-            cx.subscribe(&pane, |_, _, _: &super::terminal::Docked, cx| cx.notify())
-                .detach();
-            self.terminal = Some(pane);
+        if self
+            .terminals
+            .get(self.active_terminal)
+            .is_some_and(|t| t.read(cx).exited)
+        {
+            self.remove_terminal(cx);
         }
+        if self.terminals.is_empty() {
+            self.new_terminal_tab(window, cx);
+        } else {
+            self.select_terminal(self.active_terminal, window, cx);
+        }
+    }
+
+    pub(super) fn new_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use super::terminal::{TerminalEvent, TerminalPane};
+        let pane = cx.new(|cx| TerminalPane::new(&self.ws.cwd, cx));
+        cx.subscribe_in(
+            &pane,
+            window,
+            |this, pane, event, window, cx| match *event {
+                TerminalEvent::Docked => cx.notify(),
+                TerminalEvent::Select(index) => this.select_terminal(index, window, cx),
+                TerminalEvent::Close => {
+                    if this.terminals.get(this.active_terminal) != Some(pane) {
+                        return;
+                    }
+                    this.remove_terminal(cx);
+                    if this.terminals.is_empty() {
+                        this.terminal_open = false;
+                        this.focus_prompt(window, cx);
+                        cx.notify();
+                    } else {
+                        this.select_terminal(this.active_terminal, window, cx);
+                    }
+                }
+            },
+        )
+        .detach();
+        self.terminals.push(pane);
+        self.select_terminal(self.terminals.len() - 1, window, cx);
+    }
+
+    fn remove_terminal(&mut self, cx: &mut Context<Self>) {
+        let closed = self.terminals.remove(self.active_terminal);
+        self.active_terminal = self
+            .active_terminal
+            .min(self.terminals.len().saturating_sub(1));
+        if let Some(next) = self.terminals.get(self.active_terminal) {
+            next.update(cx, |pane, cx| pane.copy_layout(closed.read(cx)));
+        }
+    }
+
+    fn select_terminal(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.terminals.get(index) else {
+            return;
+        };
+        let previous = self
+            .terminals
+            .get(self.active_terminal)
+            .filter(|t| *t != pane);
+        pane.update(cx, |pane, cx| {
+            if let Some(previous) = previous {
+                pane.copy_layout(previous.read(cx));
+            }
+            pane.activate(index, self.terminals.len());
+        });
+        self.active_terminal = index;
         self.terminal_open = true;
-        if let Some(terminal) = &self.terminal {
-            window.focus(&terminal.focus_handle(cx));
-        }
+        window.focus(&pane.focus_handle(cx));
         cx.notify();
     }
 
@@ -2543,16 +2646,25 @@ impl MageView {
     }
 
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.sidebar_visible(window);
-        self.sidebar = Some(!shown);
+        let shown = self.sidebar_visible(window, cx);
+        self.sidebar.set(self.terminal_beside(cx), !shown);
         cx.notify();
     }
 
-    pub(super) fn sidebar_visible(&self, window: &Window) -> bool {
-        !self.session.is_empty()
+    fn terminal_beside(&self, cx: &gpui::App) -> bool {
+        self.terminal_open
             && self
-                .sidebar
-                .unwrap_or_else(|| window.viewport_size().width > px(1100.))
+                .terminals
+                .get(self.active_terminal)
+                .is_some_and(|t| t.read(cx).dock.beside())
+    }
+
+    pub(super) fn sidebar_visible(&self, window: &Window, cx: &gpui::App) -> bool {
+        !self.session.is_empty()
+            && self.sidebar.visible(
+                self.terminal_beside(cx),
+                window.viewport_size().width > px(1100.),
+            )
     }
 
     pub(super) fn scroll_by(&mut self, pages: f32, cx: &mut Context<Self>) {
@@ -2595,6 +2707,13 @@ impl MageView {
             PickerKind::Effort => ("Reasoning effort", self.effort_items(), false),
             PickerKind::Agent => ("Select agent", self.agent_items(), false),
             PickerKind::Session => ("Sessions", self.session_items(), true),
+            PickerKind::Directory => {
+                let items = self.directory_items();
+                if items.is_empty() {
+                    return self.browse_directory(cx);
+                }
+                ("Change working directory", items, true)
+            }
             PickerKind::Skill => ("Skills", self.skill_items(), true),
             PickerKind::Help => ("Keybindings", help_items(), false),
             PickerKind::Mcp => ("MCP servers", self.mcp_items(), true),
@@ -2699,6 +2818,8 @@ impl MageView {
                 }
             }
             PickerKind::Session => self.open_session(&id, window, cx),
+            PickerKind::Directory if id.is_empty() => self.browse_directory(cx),
+            PickerKind::Directory => self.change_dir(&id, cx),
             PickerKind::Skill => {
                 self.input
                     .update(cx, |input, cx| input.set_text(format!("/{id} "), cx));
@@ -3336,6 +3457,7 @@ impl ModelChoice {
 
 /// A tab that isn't showing: its session, any running turn, and view state.
 pub(super) struct TabState {
+    ws: Workspace,
     pub session: Session,
     model_choice: ModelChoice,
     pub running: Option<Running>,
@@ -3359,6 +3481,7 @@ impl MageView {
         self.transcript_for = (String::new(), 0);
         self.tool_page = None;
         TabState {
+            ws: self.ws.clone(),
             session: std::mem::replace(&mut self.session, Session::new(&self.ws.cwd)),
             model_choice: ModelChoice::current(&self.selection),
             running: self.running.take(),
@@ -3379,6 +3502,16 @@ impl MageView {
             self.assist = None;
         }
         self.tab_id = id;
+        if let Some(index) = self.tab_order.iter().position(|t| *t == id) {
+            self.tab_scroll.scroll_to_item(index);
+        }
+        if self.ws.cwd != tab.ws.cwd {
+            self.ws = tab.ws;
+            self.git = None;
+            self.refresh_git(cx);
+            self.discover_models(cx);
+            self.connect_mcp(None, cx);
+        }
         self.session = tab.session;
         tab.model_choice
             .activate(&mut self.selection, &self.ws.registry);
@@ -3403,6 +3536,7 @@ impl MageView {
 
     fn fresh_tab(&self) -> TabState {
         TabState {
+            ws: self.ws.clone(),
             session: Session::new(&self.ws.cwd),
             model_choice: ModelChoice::current(&self.selection),
             running: None,
@@ -3524,8 +3658,8 @@ impl MageView {
                 crate::delegate::stop_session(&tab.session.id);
                 if !tab.session.entries.is_empty() {
                     crate::hooks::fire(
-                        &self.ws.config,
-                        &self.ws.cwd,
+                        &tab.ws.config,
+                        &tab.ws.cwd,
                         &tab.session.id,
                         "SessionEnd",
                         Some("tab_closed"),
@@ -3630,6 +3764,14 @@ impl MageView {
             self.refresh_git(cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn tab_workspace(&self, id: u64) -> &Workspace {
+        if id == self.tab_id {
+            &self.ws
+        } else {
+            &self.background[&id].ws
+        }
     }
 
     /// Title, running flag and active flag for each tab, in order.
@@ -3781,13 +3923,47 @@ impl MageView {
 struct OpenTabs {
     sessions: Vec<String>,
     active: Option<String>,
+    // Empty sessions have no database row. Distinguish them from deleted sessions.
+    #[serde(default)]
+    empty: Vec<String>,
+    #[serde(default)]
+    folders: HashMap<String, std::path::PathBuf>,
+}
+
+impl OpenTabs {
+    fn push(&mut self, session: &Session, cwd: &std::path::Path, active: bool) {
+        self.folders.insert(session.id.clone(), cwd.to_owned());
+        self.sessions.push(session.id.clone());
+        if session.is_empty() && session.messages.is_empty() {
+            self.empty.push(session.id.clone());
+        }
+        if active {
+            self.active = Some(session.id.clone());
+        }
+    }
+
+    fn restore(
+        &self,
+        cwd: &std::path::Path,
+        load: impl Fn(&str) -> Option<Session>,
+    ) -> Vec<(Session, std::path::PathBuf, bool)> {
+        self.sessions
+            .iter()
+            .filter_map(|id| {
+                let cwd = self.folders.get(id).map_or(cwd, |path| path.as_path());
+                let session = if self.empty.contains(id) {
+                    Session::new(cwd)
+                } else {
+                    load(id)?
+                };
+                Some((session, cwd.to_owned(), self.active.as_ref() == Some(id)))
+            })
+            .take(MAX_TABS)
+            .collect()
+    }
 }
 
 impl MageView {
-    fn tabs_key(&self) -> String {
-        format!("tabs:{}", self.ws.root.display())
-    }
-
     /// Saves every tab and remembers which sessions were open, for next time.
     pub(super) fn before_quit(&mut self, _cx: &mut Context<Self>) {
         let _ = self.session.save();
@@ -3804,53 +3980,52 @@ impl MageView {
                     None => continue,
                 }
             };
-            // Empty tabs aren't worth reopening.
-            if !session.is_empty() {
-                open.sessions.push(session.id.clone());
-                if *id == self.tab_id {
-                    open.active = Some(session.id.clone());
-                }
-            }
+            open.push(session, &self.tab_workspace(*id).cwd, *id == self.tab_id);
         }
         if let Ok(text) = serde_json::to_string(&open) {
-            crate::store::get().set_kv(&self.tabs_key(), text);
+            crate::store::get().set_kv(&self.tabs_key, text);
         }
     }
 
     /// Reopens the tabs this project had open last time.
     fn restore_tabs(&mut self, overrides: &ModelChoice, cx: &mut Context<Self>) {
         let Some(open) = crate::store::get()
-            .kv(&self.tabs_key())
+            .kv(&self.tabs_key)
             .and_then(|text| serde_json::from_str::<OpenTabs>(&text).ok())
         else {
             return;
         };
-        let sessions: Vec<Session> = open
-            .sessions
-            .iter()
-            .filter_map(|id| Session::load(id).ok())
-            .take(MAX_TABS)
-            .collect();
+        let sessions = open.restore(&self.ws.cwd, |id| Session::load(id).ok());
         if sessions.is_empty() {
             return;
         }
-        let active = open.active.clone();
+        let mut workspaces = HashMap::from([(self.ws.cwd.clone(), self.ws.clone())]);
         self.tab_order.clear();
         let mut active_state = None;
-        for session in sessions {
+        for (session, cwd, is_active) in sessions {
+            if !workspaces.contains_key(&cwd) {
+                let Ok(ws) = Workspace::load(&cwd) else {
+                    continue;
+                };
+                workspaces.insert(cwd.clone(), ws);
+            }
             let id = self.next_tab_id;
             self.next_tab_id += 1;
             self.tab_order.push(id);
-            let is_active = active.as_deref() == Some(session.id.as_str());
             let mut tab = self.fresh_tab();
+            tab.ws = workspaces[&cwd].clone();
             *tab.todos.lock().unwrap() = session.todos.clone();
-            tab.model_choice = ModelChoice::resume(&session, &self.selection, &self.ws.registry);
+            tab.model_choice = ModelChoice::resume(&session, &self.selection, &tab.ws.registry);
             tab.session = session;
             if is_active && active_state.is_none() {
                 active_state = Some((id, tab));
             } else {
                 self.background.insert(id, tab);
             }
+        }
+        if self.tab_order.is_empty() {
+            self.tab_order.push(self.tab_id);
+            return;
         }
         let (id, mut tab) = active_state.unwrap_or_else(|| {
             let first = self.tab_order[0];
@@ -4626,6 +4801,87 @@ fn background_shell_lines(command: &str, log: &[u8]) -> Vec<gpui::SharedString> 
         lines.extend(output[skipped..].iter().map(|l| format!("  {l}").into()));
     }
     lines
+}
+
+#[derive(Default)]
+struct SidebarPreference {
+    normal: Option<bool>,
+    beside_terminal: bool,
+}
+
+impl SidebarPreference {
+    fn visible(&self, beside: bool, wide: bool) -> bool {
+        if beside {
+            self.beside_terminal
+        } else {
+            self.normal.unwrap_or(wide)
+        }
+    }
+
+    fn set(&mut self, beside: bool, visible: bool) {
+        if beside {
+            self.beside_terminal = visible;
+        } else {
+            self.normal = Some(visible);
+        }
+    }
+}
+
+#[cfg(test)]
+mod open_tabs_tests {
+    use super::{Agent, OpenTabs, Session};
+    use std::path::Path;
+
+    #[test]
+    fn side_docked_shells_have_an_independent_sidebar_preference() {
+        use crate::state::TerminalDock;
+        let mut sidebar = super::SidebarPreference::default();
+        for dock in TerminalDock::ALL {
+            assert_eq!(
+                sidebar.visible(dock.beside(), true),
+                matches!(dock, TerminalDock::Top | TerminalDock::Bottom)
+            );
+        }
+        sidebar.set(false, false);
+        sidebar.set(true, true);
+        assert!(sidebar.visible(true, true));
+        assert!(!sidebar.visible(false, true));
+    }
+
+    #[test]
+    fn keep_order_folders_and_blank_selection() {
+        let alpha = Path::new("alpha");
+        let beta = Path::new("beta");
+        let mut saved = Session::new(alpha);
+        saved.push_user("hello", "hello".into(), Agent::Build, None);
+        let mut open = OpenTabs::default();
+        open.push(&Session::new(alpha), alpha, false);
+        open.push(&saved, alpha, false);
+        open.push(&Session::new(beta), beta, true);
+        let json = serde_json::to_string(&open).unwrap();
+        let open: OpenTabs = serde_json::from_str(&json).unwrap();
+        let tabs = open.restore(alpha, |id| {
+            assert_eq!(id, saved.id);
+            Some(saved.clone())
+        });
+        assert_eq!(tabs.len(), 3);
+        assert!(tabs[0].0.is_empty() && !tabs[0].2);
+        assert_eq!(tabs[1].0.id, saved.id);
+        assert_eq!(tabs[1].1, alpha);
+        assert!(tabs[2].0.is_empty() && tabs[2].2);
+        assert_eq!(tabs[2].1, beta);
+    }
+
+    #[test]
+    fn legacy_layout_skips_deleted_sessions() {
+        let open: OpenTabs =
+            serde_json::from_str(r#"{"sessions":["gone","kept"],"active":"kept"}"#).unwrap();
+        let cwd = Path::new("project");
+        let tabs = open.restore(cwd, |id| (id == "kept").then(|| Session::new(cwd)));
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].1, cwd);
+        assert!(tabs[0].2);
+    }
 }
 
 #[cfg(test)]

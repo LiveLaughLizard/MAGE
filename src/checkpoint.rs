@@ -21,7 +21,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -572,10 +572,11 @@ pub type TurnChanges = (String, String, Vec<(char, String)>);
 /// Watches one turn: snapshots lazily before the first change.
 #[derive(Debug, Default)]
 pub struct Tracker {
-    snapshots: Option<Snapshots>,
+    snapshots: OnceLock<Option<Snapshots>>,
+    /// Defer opening the Git store and copying an index until a tool needs undo.
+    project: Option<PathBuf>,
     before: Mutex<Option<String>>,
-    /// Where to note the starting snapshot, so a crash mid-turn can still be undone.
-    record_as: Option<String>,
+    session: Option<String>,
     /// Set when the turn is interrupted, to stop a starting snapshot.
     stop: Arc<AtomicBool>,
     /// A snapshot failed this turn, so later tool calls don't wait for another try.
@@ -583,17 +584,20 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    #[cfg(test)]
     pub fn new(snapshots: Option<Snapshots>) -> Tracker {
         Tracker {
-            snapshots,
+            snapshots: OnceLock::from(snapshots),
             ..Default::default()
         }
     }
 
-    /// Saves the starting snapshot under `turn-before:<session>` too.
-    pub fn for_session(mut self, session: &str) -> Tracker {
-        self.record_as = Some(format!("turn-before:{session}"));
-        self
+    pub fn for_session(project: &Path, session: &str) -> Tracker {
+        Tracker {
+            project: Some(project.to_owned()),
+            session: Some(session.to_owned()),
+            ..Default::default()
+        }
     }
 
     /// A new turn begins: forget an earlier interrupt or failure.
@@ -609,15 +613,18 @@ impl Tracker {
 
     /// Call before a tool may change files.
     pub fn before_change(&self) {
-        let Some(snapshots) = &self.snapshots else {
+        let Some(snapshots) = self
+            .snapshots
+            .get_or_init(|| Snapshots::open(self.project.as_deref()?, self.session.as_deref()?))
+        else {
             return;
         };
         let mut before = self.before.lock().unwrap_or_else(|e| e.into_inner());
         if before.is_none() && !self.failed.load(Ordering::SeqCst) {
             match snapshots.snapshot_unless(&self.stop) {
                 Ok(tree) => {
-                    if let Some(key) = &self.record_as {
-                        crate::store::get().set_kv(key, tree.clone());
+                    if let Some(session) = &self.session {
+                        crate::store::get().set_kv(&format!("turn-before:{session}"), tree.clone());
                     }
                     *before = Some(tree);
                 }
@@ -637,7 +644,7 @@ impl Tracker {
     /// Ends the turn: `(before, after, files)` if anything was snapshotted and changed.
     /// Gives up as soon as `stop` is set.
     pub fn finish_unless(&self, stop: &AtomicBool) -> Option<TurnChanges> {
-        let snapshots = self.snapshots.as_ref()?;
+        let snapshots = self.snapshots.get()?.as_ref()?;
         let before = self
             .before
             .lock()
@@ -752,6 +759,14 @@ mod tests {
         );
         assert_eq!(read(&s, "gone.txt").as_deref(), Some(&b"delete me\n"[..]));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn read_only_turns_never_open_the_snapshot_store() {
+        let tracker = Tracker::for_session(Path::new("."), "read-only");
+        tracker.begin_turn();
+        assert!(tracker.finish().is_none());
+        assert!(tracker.snapshots.get().is_none());
     }
 
     #[test]

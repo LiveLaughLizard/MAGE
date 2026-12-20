@@ -466,7 +466,9 @@ fn check_step_delivery(paste_image: bool) {
         send("first correction");
     }
     send("second correction");
-    std::thread::sleep(Duration::from_millis(300));
+    // XTEST queues keys but does not wait for the software-rendered window
+    // to finish its clipboard read and handle the two submits.
+    std::thread::sleep(Duration::from_secs(2));
     std::fs::write(env.project.join("release"), "").unwrap();
     wait(&|| env.requests().len() >= 3);
     let requests = env.requests();
@@ -2185,6 +2187,34 @@ fn an_outside_memory_service_gets_memories_and_adds_to_the_reminder() {
     assert!(seen.iter().any(|p| p == "/v3/memories/add/"), "{seen:?}");
 }
 
+#[cfg(feature = "lang-rust")]
+#[test]
+fn local_symbol_lookups_need_neither_a_full_index_nor_an_undo_store() {
+    let env = Env::new("local-symbols");
+    std::fs::write(env.project.join("one.rs"), "fn unique_name() {}").unwrap();
+    std::fs::write(env.project.join("two.rs"), "fn unrelated() {}").unwrap();
+    let events = env.run(
+        &steps(json!([
+            ["symbols", {"path":"one.rs"}],
+            ["read_symbol", {"path":"one.rs", "name":"unique_name"}]
+        ])),
+        &[],
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e.to_string().contains("fn unique_name() {}"))
+    );
+    assert!(!env.root.join("data/snapshots").exists());
+    let db = rusqlite::Connection::open(env.root.join("data/mage.db")).unwrap();
+    let files: String = db
+        .query_row("SELECT group_concat(path) FROM code_files", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(files, "one.rs");
+}
+
 #[test]
 fn snapshots_leave_out_secrets_and_the_home_folder() {
     let env = Env::new("snapshots");
@@ -2519,7 +2549,7 @@ fn chatgpt_input_efficiency() {
     );
     assert!(bytes < 42_000);
 
-    // Three full web pages pushed a real follow-up above the default turn threshold.
+    // Large follow-ups should run without budget notices by default.
     let page = format!("start{}end", "x".repeat(56_000));
     let (base, seen) = fixed_server(page.clone());
     let fetches: Vec<_> = (0..3)
@@ -2530,7 +2560,12 @@ fn chatgpt_input_efficiency() {
         &[],
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success() && stdout.contains("turn warning threshold"));
+    assert!(output.status.success(), "{stdout}");
+    assert!(!stdout.contains("warning threshold"), "{stdout}");
+    assert!(
+        !stdout.contains("input tokens before cache reuse"),
+        "{stdout}"
+    );
     assert_eq!(seen.lock().unwrap().len(), 3);
     let sent = requests.try_iter().collect::<Vec<_>>();
     assert_eq!(sent.len(), 3);

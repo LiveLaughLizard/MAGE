@@ -16,6 +16,106 @@ and how it feels to use.
 
 ## Desktop Assist
 
+The Linux checks below use disposable displays, buses, sockets and audio servers.
+Run inside the dev shell with a binary built with `assist-audio,assist-ocr,assist-webm`.
+For `assist-pipewire.sh`, pass the unit test executable from `cargo test --bin mage`
+with those features and `--no-run`. The other scripts take the application binary.
+
+```sh
+bash tests/assist-window.sh target/debug/mage ../opensky
+BIN="$PWD/target/debug/mage" bash tests/assist-reparent.sh
+bash tests/assist-form.sh target/debug/mage ../opensky
+bash tests/assist-sway.sh target/debug/mage "$unit_binary"
+bash tests/assist-pipewire.sh "$unit_binary"
+bash tests/assist-ctc.sh --retake "$unit_binary"
+node tests/assist-upstream.cjs target/debug/mage ../opensky
+node tests/assist-localization.cjs ../opensky
+```
+
+The optional second argument runs comparisons against a trusted OpenSky checkout
+using Node. On a real X11 desktop, check the overlay's stacking and workspace
+visibility, restart the tray host, and repeat a reviewed window switch while
+moving the destination. Xvfb alone cannot verify a window manager's policy.
+Repeat on an ICCCM-only manager and check overlays and missing client lists.
+Have native speakers check approval wording, RTL layout, glyphs and scrolling.
+On GNOME and KDE compare the `portal stream` preview with the selected monitor.
+Check real DMA-BUF streams under GPU load, including simultaneous explicit
+sync and compression, revocation, hotplug and scaling. Confirm unsupported
+modifiers and malformed timelines produce no preview. Check actual dual-GPU
+systems with different importer capabilities, tiled packed YUV, rotated and
+mirrored monitors and other drivers. Compare PQ and HLG previews against
+known BT.2020 content on an HDR-capable desktop. Check the duration shown
+for `MAGE_ASSIST_STREAM_SECONDS=60` and a sheared local preview with
+`MAGE_ASSIST_PREVIEW_AFFINE=1,0,0.25,1,0,0`. Ensure binding stays untransformed.
+Compare moving content throughout the grant. Check link visibility and repeat
+with Stop, revocation and disconnection. No new frames should appear after
+failure. Already displayed frames are not a revocation failure.
+On a Sway portal supporting RemoteDesktop, exercise `portal bind X Y` with
+a static test window. Change focus, geometry, pixels and outputs separately.
+Require rejection on changes and no input even on success.
+The private Sway gate still needs an authenticated backend and client bridge.
+After integration, repeat on a linked patched Sway, including portal closure,
+lock and cancellation just before consumption. Require no click on refusal.
+On physical audio devices, try a busy default at startup, unplug during capture
+and switch outputs during narration. Check that no audio is replayed or rerouted.
+Induce an invalidated callback. Check for a single same-route restart and
+verify that a partial utterance never becomes a new command. In `listen`
+and `transcribe`, decline the retake, then repeat with approval and speak a
+different phrase after the restart cue. Only the second phrase should appear.
+For `live` and `duplex`, interrupt capture after the first packet and also
+interrupt duplex playback. Decline, cancel and approve in separate runs. Check
+that the first connection closes before review, the warning mentions audio
+already sent or played, and the fresh connection has no old audio or transcript.
+Change the endpoint or device before approval and verify refusal. Repeat the
+fault on the second take: there must not be a third connection. Check physical
+route substitutions behind stable device aliases separately.
+
+Stock Sway IPC and the RemoteDesktop portal cannot implement atomic delivery.
+An integration test for actual input requires an authorized compositor-side
+operation checking the reviewed frame, surface, seat and activity at dispatch.
+Do not enable input on the strength of the matching-snapshot test.
+
+For the optional trained tests, prepare a fresh local directory with the ONNX Model
+Zoo `squeezenet1.1-7.onnx` as `squeeze.onnx`, Xenova `wav2vec2-base-960h` full
+`onnx/model.onnx` as `speech-float.onnx`, `text-detection.onnx` and
+`text-recognition.onnx` from the OCRS example model bucket, and PyTorch Hub
+`images/dog.jpg` and `imagenet_classes.txt` as `dog.jpg` and `labels`. Check
+the licenses and hashes before use. The tests never fetch models. Prepare them with
+ONNX 1.18.0 and rten-convert 0.22.0. The converter removes the inference-only
+dropout and constant weight inputs from SqueezeNet. Use a build with RTen and OCRS
+dependencies optimized to keep the production deadline unchanged.
+
+```sh
+python tests/assist-models.py "$assets"
+bash tests/assist-vision.sh "$optimized_mage" "$assets"
+bash tests/assist-ctc.sh "$optimized_mage" "$assets/speech-float.rten" "$spoken_wav"
+```
+
+Use a 16 kHz synthetic WAV saying “Hey Mage, what does this project do?”.
+The CTC assertion checks draft-only output and the word “project”, not the wake word.
+
+- Check `MAGE_ASSIST_TRAY=1` on real StatusNotifier hosts, including watcher restart
+  and session-bus disconnect. Verify which gestures activate Stop and Pause and
+  that hiding the icon never hides the only available Stop control. Try physical
+  Ctrl-Alt-Pause and switch display layouts with planner masks configured.
+- Exercise `portal stream` on the real desktop. Cancel the chooser, revoke and
+  disconnect while held, then inspect the compositor for leaked capture sessions.
+
+- [ ] On a physical X11 desktop, verify Ctrl+Alt+Escape with a shortcut conflict,
+  lock/unlock with `MAGE_ASSIST_REQUIRE_LOGIND=1`, a second keyboard group,
+  cancellation during same-control drag and clipboard-manager takeover during
+  `paste`. Verify occupied selections are untouched and no retry occurs.
+- [ ] Reproduce intermittent CPAL playback failure with the PulseAudio null sink
+  at `PULSE_LATENCY_MSEC=40`. Compare with 140 ms, record server underruns,
+  then switch the default microphone and output during a real session.
+- [ ] Exercise named Assist profiles with authorized live Responses and Gemini
+  endpoints. Check billed usage, image consent, account identity, revocation,
+  and absence of tools and pixels from the text-only follow-up.
+- [ ] Verify release-mode Linux packages on fresh targets. Check manifests and
+  notices against the release dependency tree, repeat strict SBOM validation and
+  check signing and installation
+  on each supported platform. Debug archive smoke tests are not release evidence.
+
 Use `nix-shell --run 'just check-assist'` and [the port ledger](docs/assist.md).
 Use disposable accounts, test documents and fake credentials for input and review.
 
@@ -24,12 +124,29 @@ Use disposable accounts, test documents and fake credentials for input and revie
   input reaches either window. Try rotated displays and non-US layouts.
 - [ ] On Wayland, call `observe`, decline the selector, then choose a test image.
   Confirm the crop is correct and that XWayland input cannot be triggered.
-- [ ] Run real pinned OCR models and test microphone capture and playback against
+  Deny, allow and revoke `portal probe`. Check that the grant closes without input.
+  Repeat `portal guard` with physical keys, touch, hotplug and screen lock.
+  A clean sample must not authorize a later send.
+- [ ] Suspend during review and after the first step on Linux. After waking,
+  verify that the request stops before further input. Repeat with lock/unlock
+  once lock notification handling exists. The synthetic offset test is not
+  evidence for actual sleep or lock delivery.
+- [ ] Test an AT-SPI tree over the traversal limit and duplicate controls in
+  overlapping windows. Verify no action after a stale or truncated map.
+  Exercise the reviewed form through both clients on a disposable account.
+- [ ] Build on Windows and signed macOS 14+ with a disposable form. Verify scaling,
+  secure fields, stale controls, terminal and bar review, cross-process exclusion,
+  permission denial and revocation. The isolated binding checks are not full builds.
+- [ ] Test `auto` against unrelated pixel changes, decline each
+  upload and Stop during review. Test `duplex 30` with headphones and speakers,
+  interruption, device loss and a stalled socket. Run `classify`, `transcribe`
+  and `narrate` offline with trusted weights; check accuracy, damaged assets,
+  memory, latency and cancellation.
+- [ ] Check OCR on scaled, occluded and rotated text and test microphone capture and playback against
   loopback services. Stop during capture, transport and playback; verify no draft
   is sent to the planner. Check the compatible endpoint against a live opt-in model.
 - [ ] Test clipboard expiry, activation of installed apps, recording stop/disk full,
-  setup, review timeouts and close/reopen in a real desktop session. Native Windows
-  and macOS control and realtime speech are not implemented; do not advertise them.
+  setup, review timeouts and close/reopen in a real desktop session.
 
 ## Token efficiency
 
@@ -103,10 +220,14 @@ a loopback learning review. Keep the scripted tasks fixed when comparing version
   and answer quality with shortened descriptions and output previews. Compare
   `/usage` prefix changes with actual cache reads. Verify that a second window
   stops at a shared daily limit and check reset at midnight UTC.
+- [ ] **ChatGPT weekly balance on a live account.** Send a prompt with a
+  `chatgpt/*` model. Check whether the public Responses endpoint supplies
+  weekly limit headers. If so, compare the percentage left with Codex. Otherwise
+  confirm the sidebar links to ChatGPT usage settings without a percentage.
 - [ ] **ChatGPT input limits on a live account.** Resume a long session and confirm
   the local excerpts retain enough context for a follow-up. With default settings,
-  check that a large web research turn continues after a warning and compare
-  the estimate with the actual cache reads in `/usage`. Set a small
+  check that a large web research turn continues without a warning and
+  inspect the actual cache reads in `/usage`. Set a small
   `chatgpt_turn_budget`, delegate a task, and compare the stop notice with the
   requests in `/usage`. Check how the estimate compares with provider counts
   for code, non-English prompts and screenshots.
@@ -275,6 +396,12 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   policy check is unit-tested through `bash`, not clicked through).
 
 ## The window (needs a person clicking)
+
+- **Native folder browser.** With fresh data, click **change…** and choose a
+  folder. Reopen the list, click **Add directory…**, and choose another folder.
+  Verify both choices persist after a restart. Xvfb had no desktop portal.
+- **Empty image paste.** Paste a zero-byte PNG from the clipboard. Check that
+  a warning appears, no attachment is added, and a text message still sends.
 
 - **Mid-turn images on a live vision model.** Paste a screenshot with a correction
   during a slow tool call. Verify the next reply uses a detail visible only in
@@ -499,6 +626,278 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- **2026-12-20 — HDR and preview settings.** The binary unit suite with
+  `assist-audio,assist-ocr,assist-webm` passed 563 tests with 13 ignored.
+  Tests covered packed 10-bit channel order, HDR reference levels, affine
+  clipping, cancellation and duration checks. Private PipeWire passed 52
+  cases, including linear HLG and tiled PQ with an unsupported preferred
+  modifier. For HLG run `tests/assist-pipewire.sh TEST_BINARY --dmabuf`
+  with `MAGE_TEST_HDR=HLG`. For PQ add `MAGE_TEST_HDR=PQ MAGE_TEST_MODIFIER_LIST=1`
+  to the tiled NV12 settings below.
+- **2026-12-20 — Tiled YUV and display orientation.** `tests/assist-gpu.c`
+  read tiled NV12, NV21, I420 and YV12 on AMD with both ranges and all three
+  matrices (24 cases). Linker wrappers simulated a failed first device and
+  verified 33 retries on the same physical GPU. Private PipeWire passed tiled
+  NV12 (`MAGE_TEST_TILED_YUV=1` and `MAGE_TEST_TILED=0x200000028a01b04`)
+  and rotation (`MAGE_TEST_ROTATE=1`). Unit tests checked all eight orientations,
+  malformed metadata and sticky failure after a same-size orientation change.
+- **2026-12-20 — Conditional click.** `contrib/assist-sway/test.sh` passed
+  with a real private wlroots pointer client and fixture authority, including
+  cancellation, revocation, stale reviews, replay and a single press/release
+  pair. `contrib/assist-sway/integration.sh` built and launched the linked
+  Sway 1.12 patch in a private headless session. A separate test-only build
+  rejected activity, revocation and replay. Its native XDG client received
+  exactly one framed primary click. No real portal consent was exercised.
+  `tests/assist-sway.sh` still refused stock delivery.
+- **2026-12-20 — Explicit timelines and GPU import.** The extended run passed
+  44 private PipeWire cases. With `MAGE_TEST_RENDER_NODE=/dev/dri/renderD128`
+  exported, repeat the `--dmabuf` command below separately with
+  `MAGE_TEST_EXPLICIT=1`, `MAGE_TEST_TILED=0x200000028a01f04` and
+  `MAGE_TEST_TILED=0x200000028a6bf04` on compatible AMD hardware. Use PipeWire
+  1.6, GBM, EGL, GLES2 and libdrm development files. The commands at the top of
+  `tests/assist-timeline.c` and `tests/assist-gpu.c` check timeout, malformed
+  descriptors, release ordering, exact colors and invalid layouts. The isolated
+  gate in `contrib/assist-sway/README.md` passed with a recording sink only.
+- **2026-12-20 — Independent planes and linear DMA-BUF.** Run the feature-enabled
+  unit binary with `pixels::planes` and with `kernel_linear_dma_planes --ignored`
+  (requires `/dev/udmabuf`). Run `bash tests/assist-pipewire.sh "$units" --dmabuf`
+  with a C compiler, Linux headers and `libpipewire-0.3` in pkg-config. Repeat
+  with `MAGE_TEST_RENDER_NODE=/dev/dri/renderD128` and `gbm` in pkg-config.
+  Both the kernel and AMD GBM exporters passed wrong-source refusal, alternating
+  NV12 frames and removal on a private daemon. The fixture uses CPU writes,
+  not a production screen share. Private Sway still refused conditional input.
+- **2026-12-20 — Contiguous 4:2:0 capture.** `tests/assist-pipewire.sh`
+  passed 34 private cases across 17 formats including I420, YV12, NV12 and
+  NV21. Each rejected the wrong source and checked alternating black/white
+  frames and removal on the approved source. Run the feature-enabled unit
+  binary with `planar_chroma_order_stride_and_plane_boundaries` for padded
+  color blocks, short and oversized chunks, odd dimensions and invalid strides.
+  This does not test DMA-BUF or a desktop portal picker.
+- **2026-12-20 — Assist recovery, formats and localized prompts.**
+  `just check-assist` passed. The full unit binary passed 546 tests with 12
+  ignored. All seven ignored Assist cases ran separately in private environments.
+  `tests/assist-ctc.sh --retake` invalidated a virtual microphone after partial
+  capture. The loopback server saw separate live and duplex connections, a full
+  replacement live commit and no replay of the original partial turn. The test
+  also declined real voice reviews before device access in all 67 UI locales.
+  The private PipeWire test passed all 13 packed formats. Private Sway verified
+  refusal even on a matching target. The trained RTen vision and CTC checks,
+  offline narration, X11, GPUI, 62 E2Es including both GUI cases, 224 upstream
+  tests and the differential preview, refusal and locale checks passed.
+
+- **2026-12-20 — Assist live capture, binding, retakes and localization.**
+  `just check-assist` passed and the full Assist-feature unit binary passed
+  541 tests with ten ignored. `tests/assist-pipewire.sh` checked alternating
+  black and white pixels, wrong links and removal on a private daemon.
+  `tests/assist-sway.sh BIN UNITS` exercised client and output matching,
+  substituted points, changed frames and activity on private Sway. This
+  tests neither a production portal grant nor actual input delivery.
+  Injected microphone faults exercised discard, approval, cancellation and
+  clean WAV equivalence. `tests/assist-ctc.sh --retake UNITS` injected an
+  invalidation after real CPAL callbacks delivered a quarter second from a
+  private PulseAudio monitor. The fresh recording matched a one-second
+  silence reference byte for byte. A separate private narration test
+  captured 80,000 samples. `tests/assist-localization.cjs` and Rust tests
+  checked coverage, upstream overlap and redaction in all 67 bar locales.
+  The isolated GPUI and GTK window run passed, including language settings.
+
+- **2026-12-20 — Assist desktop parity.** `just check-assist` passed. A
+  separate full unit run in the dev shell passed 533 tests with eight ignored.
+  `tests/assist-pipewire.sh` ran the ignored frame test twice on a private
+  daemon. It refused an identical wrong source, matched all 320×240 red pixels
+  from the selected source and detected removal. This was not a portal picker
+  test. It needs GStreamer with `videotestsrc` and `pipewiresink`, plus `pw-link`.
+  `tests/assist-reparent.sh` compared EWMH and ICCCM targeting and refusal paths.
+  Injected audio faults matched uninterrupted stereo across callback splits
+  and stopped partial utterances without splicing. The separate PulseAudio
+  monitor check captured 80,000 samples at 16 kHz. `tests/assist-localization.cjs`
+  matched 67 phrase rows and 15 shared labels, not linguistic quality.
+
+- 2026-12-20: The compiled Assist overlay on private Xvfb rejected a literal
+  workflow step, saved and reopened a draft, replaced a step and staged it
+  for preview (`tests/assist-window.sh`). `tests/assist-reparent.sh` checked
+  an EWMH client inside a synthetic frame and refused moved, ambiguous and
+  unmarked clients. `tests/assist-form.sh` ran a parameterized workflow through
+  the Spanish review UI against a private GTK field. These checks use synthetic
+  displays, not a real user's desktop or a production window manager.
+
+- **2026-12-20 — Assist overlay and reviewed window switches.** On private
+  Xvfb, `tests/assist-window.sh` compared the overlay's X11 properties with
+  OpenSky's visibility helper, unmapped the main window, reopened the bar and
+  restarted the tray watcher. `tests/assist-form.sh` checked a two-window GTK
+  workflow, refused moved and unmapped destinations, decoded accessibility
+  masks outside the fixed region and exercised Escape during a pending review.
+  Both used the compiled binary and `../opensky` as the second argument.
+
+- 2026-12-20: With RTen and OCR dependencies optimized, real OCR detection and
+  recognition models found `Continue` on private Xvfb. `tests/assist-ctc.sh`
+  captured a virtual 48 kHz PulseAudio monitor after PTY review and ran the
+  float Xenova `wav2vec2-base-960h` model converted with rten-convert 0.22.
+  The non-executed draft was `HA MANGE WHAT DOES THIS PROJECT DO`. The quantized
+  model produced no usable text. Unoptimized OCR exceeded its deadline.
+
+- 2026-12-20: `tests/assist-form.sh` and `tests/assist-handoff.bash` exercised
+  `auto` with mock Enter and `expect_new`, both a real ignored Enter and a GTK
+  button appearing, then the GPUI focus-return, pointer and tab refusal cases.
+  Passing the OpenSky checkout as argument two exercised real upstream workflow
+  serialization, collision refusal and GTK replay. Shift+Tab moved between two
+  named fields under `expect_focus`; a prediction for the already focused field
+  was refused before input. OCR read `Listo` with `MAGE_ASSIST_UI_LANGUAGE=es-MX`.
+  `tests/assist-provider.py` checked three priced loopback protocols, approvals,
+  continuation and Stop. `tests/assist-upstream.cjs` compared 495 previews and
+  44 refusals against the pinned upstream parser with no planner.
+  `tests/assist-window.sh` also verified `--show` and rejection during review.
+- 2026-12-20: `tests/assist-vision.sh` classified the public PyTorch Hub `dog.jpg`
+  on Xvfb using ONNX Model Zoo SqueezeNet 1.1 opset 7 converted to RTen.
+  The actual top result was Samoyed (80.5%). This single image is not an
+  accuracy benchmark. The optional Whisper wake-word test also ran with
+  `ggml-tiny.en.bin` and a synthetic 16 kHz eSpeak NG fixture.
+
+- 2026-12-20: `tests/assist-pipewire.sh` ran the compiled registry test on an
+  isolated real PipeWire daemon. GStreamer's `videotestsrc` and `pipewiresink`
+  provided a 320×240 RGB source. The client checked the serial, selected the
+  expected raw format, rejected an absent node and reported removal while the
+  daemon remained alive. This does not check pixel delivery. Run the script
+  with the Assist unit-test binary and `gst-launch-1.0` on PATH; expose both
+  plugins through `GST_PLUGIN_SYSTEM_PATH_1_0` if using separate Nix outputs.
+
+- 2026-12-20: `tests/assist-window.sh` exercised a compiled audio-enabled GPUI
+  window on private Xvfb. OCR checked Setup, local completion, preview, Pause
+  during review, stale approval refusal, Resume, recording banner with a simulated
+  writer and language settings. A private D-Bus watcher activated tray Stop and
+  Pause. `tests/assist-sway.sh` checked steady focus, workspace switches and pointer
+  motion on headless Sway. None of these checks used the host display.
+- 2026-12-20: On isolated GTK, a reviewed edited workflow tabbed and typed in the
+  second field, then one-shot Unicode paste reached that field. The real terminal
+  review expired after 30 seconds, a competing client reported `busy`, and the
+  lease recovered without typing the stale input. Detached CLI checks covered
+  empty input, piped approval refusal, oversized lines and JSON terminal events.
+
+- **2026-12-20 — Assist on isolated Linux.** Private D-Bus fixtures exercised
+  logind active/locked/absent states and fixed browser activation. Xvfb covered
+  shortcut conflict and Stop, XKB group changes, drag press/release and Unicode
+  clipboard transfer, including refusal with an occupied selection. A GTK entry
+  received `Riga-日本` after terminal review on an empty clipboard. This is
+  neither a test of arbitrary clipboard managers nor a claim of X11 privacy.
+- **2026-12-20 — Assist CLI and local planner fixtures.** `cmp` matched the
+  multilingual data to `../opensky/app/phrases.json`. Under GTK, AT-SPI and a
+  PTY, three mock protocols each handled a reviewed visual turn, 444 offline
+  previews with no further POST, a text turn and a second client approved by
+  the original owner. Stop prevented delivery of the next request. The checks
+  used `--provider lab --model mock`, not an actual provider account.
+- **2026-12-20 — Recording and packaging.** A private Xvfb form and compiled
+  CLI exercised cancellation with no leftover partial, mode-0600 WebM output,
+  listing and reviewed deletion. FFprobe counted frames and checked the duration;
+  a separate FFmpeg decode verified pixel values. The opt-in Linux debug archive
+  contained a byte-identical executable, notices, completion and a CycloneDX
+  inventory. Diagnostics ran from the extracted binary. Nothing was published.
+  Independent strict CycloneDX 1.5 validation with `cyclonedx-python-lib==11.14.0`
+  accepted the extracted 768-component inventory and rejected an invalid type.
+
+- 2026-12-20: `just check-assist` passed (107 unit tests). A loopback mock
+  verified that only automatic proposals require `expect_new` and that a missing
+  name fails. Synthetic accessibility snapshots covered disabled, duplicate
+  and newly present names. All eight compiled CLI tests and the disposable form
+  passed in isolated Xvfb. The form did not exercise automatic planning.
+- 2026-12-20: Assist profile pause and resume. The Linux CLI test held a workflow
+  contender out during a microphone review on a PTY, froze the review owner with
+  SIGSTOP and paused from another process. Resume failed while the owner held the
+  lease. After SIGCONT the review failed, another request stayed blocked, and a fresh save succeeded
+  after explicit resume. The lifecycle test checked session rotation across pauses.
+
+- **Assist CLI, 2026-12-20.** `just check-assist` starts a private 1024×768 Xvfb
+  for the screen regression. The compiled CLI preserved
+  display text, exposed matching JSON bounds and supplied local Bash completions.
+  Two requests on one open pipe allowed another client between requests. SIGINT
+  returned `interrupted` and exit 130 without waiting for stdin to close.
+  Separately, in an isolated GTK session with a PTY and loopback mock, holding
+  review for two seconds blocked another `displays` but not `--complete`.
+  `ask` and `follow text` used different challenges. The second request retained
+  the first question and answer but not the image. Remote Stop at the third
+  challenge prevented a third POST and released the lease.
+
+- **Desktop Assist, 2026-12-20.** The offline catalogue is pinned in
+  `src/assist/fixtures/opensky-shortcuts.txt`. Unit tests compare every phrase
+  and its negation for three platform contexts. The dry-run listener received
+  no planner connections while processing the catalogue, a saved workflow and
+  a rejected `ask`. This checks that endpoint, not arbitrary network egress.
+  The production replay loop with scripted observations and effects stops at
+  step two on failed expectation, changed focus, cancellation, expired budget
+  or display disconnect; no retry or third effect occurs. The Xvfb test checks all Linux
+  chord plans, sends a multi-modifier chord, checks release and refuses held
+  input. This is not three native OS runs or delivery of every chord.
+  `tests/assist.rs` suspends a reviewing CLI process, requests Stop from another
+  process and resumes it. It also verifies redaction of bound workflow previews.
+  The recording suite exercises abrupt exit, recovery and slow capture.
+  The private Sway bar/CLI exclusion run and XWayland rejection passed again.
+  A private PulseAudio monitor returned 80,000 samples and Kokoro/Moonshine
+  tests ran with installed weights. `just check` passed; `just check-assist`
+  passed 104 Assist unit and five CLI tests. Both ignored Assist cases passed
+  separately, as did the two local voice diagnostics and legacy X11 control.
+  The older wake-word test was run separately with `MAGE_VOICE_TEST`.
+  The separate pasted-image GUI test missed
+  its tool boundary under software rendering; after extending the wait before
+  release, both ignored GUI cases passed. That wait is not deterministic
+  synchronization. The unrelated Studio export test passed with `fmd.glb`;
+  an uncompressed hammer file failed its Draco extension assertion.
+
+- **2026-12-20, OpenSky fixture comparison:** at upstream
+  `762d6e5af7a11ce9d7a58a555a32f6c4adbf35c6`, enumerated literal `keys` and
+  `navigation` entries in `app/shortcuts.js`. Compared `app/commands.local`
+  with `assist --json --dry-run` on Linux. All 40 press actions and chords
+  matched. An isolated loopback planner listener accepted no connections
+  across these and five rejected requests (`type `, `press ctrl`, `scroll
+  down -1`, absent workflow preview and a text follow-up without a task).
+  This does not cover generated phrases, layouts, execution or a prior turn.
+
+- **2026-12-20, Assist review and refusal:** `just check-assist` ran 87 unit
+  tests, four CLI cases and the opt-in X11 case. This includes incompatible
+  duplex formats before upload, text-only planner requests without image or
+  tools, redacted partial results, literal spaces and single-action dry run.
+  On a private Xvfb GPUI window, held `listen 1` at review without approving
+  audio. CLI `--json help` failed during review and succeeded after Escape.
+  Repeated the Sway guard check. An isolated XWayland advertised both XTEST
+  and XWAYLAND; with session indicators unset, `assist displays` still refused.
+- **2026-12-20, tests outside the default run:** reran offline Kokoro,
+  Moonshine and the opt-in virtual monitor check (3 passed, 80,000 samples,
+  RMS 0.027816853), and ran the pronunciation diagnostic and five sample
+  voices. The legacy X11 screenshot/type check passed in Xvfb with xterm.
+  Both ignored GPUI input e2es passed together on retry; the pasted-image
+  case first failed a tool-result ordering assertion. No reliability fix is
+  claimed. The separate mesh test passed on `tests/data/gem.glb`, not proof
+  of a Studio export: a local hammer file required unsupported
+  `KHR_mesh_quantization`. The separate Whisper run above used its own
+  `said.wav` and `ggml-tiny.en.bin` fixtures. Moonshine does not cover it.
+
+- **2026-12-20, directory picker on Linux.** In an isolated Xvfb window, used
+  `/cd` to visit another folder, clicked the previous folder to switch back,
+  and verified **Add directory…** was last and survived a search with no matches.
+
+- **2026-12-20, Sway 1.12.** Ran a private headless Pixman compositor with
+  XWayland disabled and a native GTK demo. `portal guard` reported stable focus;
+  `click foo` refused input even then. During separate one-second samples,
+  `swaymsg 'workspace 2;workspace 1'` triggered the desktop-event refusal and
+  `swaymsg 'seat seat0 cursor move 10 10'` triggered the activity refusal.
+  Motion was synthetic, not a hardware test. No portal permission was requested.
+- **2026-12-20, trained audio.** With networking isolated, Kokoro rendered 3.5 s
+  and Assist captured 80,000 samples at 16 kHz (RMS 0.027816853) via a private
+  PulseAudio null sink and monitor. The ignored test
+  `offline_narration_reaches_virtual_microphone` requires both defaults isolated,
+  `MAGE_TEST_VIRTUAL_AUDIO=1` and features `assist-audio,assist-ocr,local-voice`.
+  Cold startup timed out; a silent `pacat --latency-msec=30` keepalive and
+  `PULSE_LATENCY_MSEC=40` worked. Separately, Moonshine Base decoded Kokoro's
+  “please run the tests and fix the build.” exactly. Neither uses RTen.
+- **2026-12-20, binding checks only.** Rust 1.99.1 `cargo check --frozen --tests`
+  passed for isolated Windows GNU sources with a stub permit and for Apple
+  bindings with macOS cfg on an iOS target and stub action/control/permit types.
+  Neither linked or ran on its target OS.
+
+- **2026-12-20, Linux Assist planning.** In a network namespace with only loopback,
+  `auto type hello` on Xvfb sent a screenshot to a mock, typed `hello` into a GTK
+  entry via XTEST, then sent a fresh screenshot and returned the mock answer.
+  Three terminal challenges were required. The mock asserted one image in each
+  of two requests. No live service, user desktop or real model was involved.
+
 - **2026-12-20 — Assist handoff.** In an isolated Xvfb session with AT-SPI, used
   GPUI to review `target type hello`, approved once with Ctrl-Shift-Y and returned
   to a disposable fullscreen GTK entry. Verified `hello` in the entry's change
@@ -511,6 +910,26 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   separate Xvfb GPUI window, checked Ctrl-X J, typing and submitting `help`,
   Escape, reopen and toggle using screenshots and OCR. This is not a physical
   takeover, hardware audio, real OCR model or live provider test.
+
+- [x] **2026-12-19, Linux (Xvfb).** Opened two terminal tabs with
+  **ctrl-shift-t**, ran different commands, switched shells and closed a tab.
+  Docking to either side hid the sidebar. Hiding the terminal restored it.
+  A mock ChatGPT response with 27% used in a seven-day window showed
+  **ChatGPT weekly: 73% left**.
+
+- **Inline patch paths (2026-12-19).** In the Linux GPUI window under Xvfb, the mock
+  provider added `src/one.rs` and `tests/two.rs` in one patch. Each path appeared
+  in bold above its own hunk.
+
+- 2026-12-19: In a Linux Xvfb window, switched from a blank tab to a conversation
+  in another folder. The directory and “change…” control updated just left of
+  `tab agents` below the prompt, with no duplicate in the sidebar.
+
+- 2026-12-19: In a Linux Xvfb window with the mock provider, opened four tabs
+  across two folders using `/cd`, including three blank tabs. Sent the window
+  manager close event and relaunched from the original folder. The workspace
+  labels, order, conversation and selected blank tab matched. Switching tabs
+  changed the working directory, and the strip scrolled to the active tab at 15 tabs.
 
 - 2026-12-19 **Grouped tools and usage notices on Linux.** In a GPUI window
   under Xvfb, opened three grouped commands, dragged the scrollbar through 75
@@ -552,7 +971,7 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   Used the MAGE window under Xvfb with software Vulkan and a mock ChatGPT
   endpoint. Loaded webfetch and fetched three loopback pages. The final request
   included all three 56,622-byte results and the turn completed. The headless
-  test also checks the warning and that explicit budgets still block requests.
+  test now checks that the advisory is absent and explicit budgets still block requests.
 
 - 2026-12-18 **Local provider usage in the Linux window.** Ran MAGE with Xvfb
   and software Vulkan against a loopback Chat Completions server. After one
@@ -577,6 +996,20 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   synthesized sentence at normal volume and attenuated by 40 dB. Without a
   second click the old build reported no speech for the quiet sample; the new
   build transcribed both into the prompt. Physical microphones remain unchecked.
+- 2026-12-18: **Startup and larger repositories** (Linux debug CLI, before/after
+  `a535eaa` plus the performance changes). With a local scripted endpoint, median
+  launch to first POST fell from 150 to 103 ms for a fresh profile and 35 to 34 ms
+  for an existing one (16 launches per build and profile type). The earlier
+  14.86-second stall didn't recur; its cause is unknown. In a generated Git project
+  with 5,000 Python files and 50,000 definitions, 16 file-scoped symbol calls went
+  from 4.49 to 0.22 s; adding ten global lookups went from 5.87 to 1.81 s (four
+  runs per build). For the live `nova-code` comparison, reset four booking modules
+  before each run. Ask for outlines, definitions, a caller search, fixes to ID
+  normalization, discounts, item pricing and grouped totals, tests and diff review.
+  Both builds passed public and hidden checks in all four pairs. Median wall time
+  went from 15.72 to 12.19 s, and time outside provider requests from 5.37 to 2.27 s.
+  Mean wall time increased from 15.70 to 18.06 s, including one 37.31 s run with
+  34.71 s in provider requests.
 - 2026-12-18 **Sandbox recovery on Linux.** Ran the binary against the mock provider.
   Reading the warning in YOLO mode and printing a permission error on standard output
   both allowed another call. A denied write outside the project led to one reply
@@ -598,6 +1031,16 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   308,672 / 315,845 (97.73%) and 228,928 / 234,026 (97.82%). Tool follow-ups alone
   hit 98.78% and 98.48%. The server accepted replayed reasoning. These are warm
   prefix results, not a cold-cache or pre-tuning comparison.
+- 2026-12-18: **Live `nova-code` rerun after input savings.** Built the working
+  tree at `68faf37` and reran the same prompts, provider settings, and checks
+  against OpenCode 2.2.1 with fresh profiles. There were eight measured runs per
+  CLI after one warm-up pair, with order balanced across runs but not identical
+  to the original. MAGE sent 109,686 input tokens (4,918 uncached) in 43 requests
+  and averaged 3.73 s; OpenCode sent 225,165 (3,789 uncached) in 37 requests and
+  averaged 5.03 s. MAGE's initial request fell from 7,604 to 2,262 tokens.
+  The original scorer gave MAGE 7/8 and OpenCode 8/8: renaming a private helper
+  in the rejected MAGE solution was enough to pass all behavioral checks.
+  These short, warm runs do not measure long sessions or cache-write costs.
 - 2026-12-18: **Queued input** (Linux Xvfb and the scripted provider). Queued
   three messages during a foreground shell command, clicked the red × on the
   middle one and switched tabs. The next model request contained the tool result

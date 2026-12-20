@@ -14,7 +14,7 @@ use gpui::{
 use super::theme;
 use super::view::MageView;
 
-pub const HEIGHT: f32 = 38.;
+pub const HEIGHT: f32 = 50.;
 /// How far from the edge a press starts a resize (client-side decorations only).
 const GRIP: f32 = 6.;
 

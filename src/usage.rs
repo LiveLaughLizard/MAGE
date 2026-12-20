@@ -47,10 +47,8 @@ impl UsageLog {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let db = Connection::open(path)?;
-        db.busy_timeout(std::time::Duration::from_secs(10))?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
-        db.execute_batch(SCHEMA)?;
+        let db = crate::store::connect(path)?;
+        crate::store::ensure_schema(&db, SCHEMA)?;
         // Older releases recorded only ChatGPT. Recheck under the write lock
         // in case another window upgraded the database while we waited.
         let needs_upgrade = || {

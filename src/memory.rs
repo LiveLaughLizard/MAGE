@@ -83,7 +83,7 @@ impl Memories {
         let db = Connection::open(path)?;
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
-        db.execute_batch(SCHEMA)?;
+        crate::store::ensure_schema(&db, SCHEMA)?;
         Ok(Memories { db: Mutex::new(db) })
     }
 

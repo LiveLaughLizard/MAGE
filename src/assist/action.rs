@@ -11,6 +11,11 @@ pub enum Action {
     Type {
         text: String,
     },
+    // Only a direct, literal local command may temporarily own CLIPBOARD.
+    #[serde(skip)]
+    Paste {
+        text: String,
+    },
     Press {
         text: String,
     },
@@ -22,6 +27,12 @@ pub enum Action {
     Move {
         x: f64,
         y: f64,
+    },
+    Drag {
+        x: f64,
+        y: f64,
+        to_x: f64,
+        to_y: f64,
     },
     Click {
         x: Option<f64>,
@@ -59,6 +70,9 @@ pub enum Action {
         height: f64,
     },
     Record {
+        seconds: u8,
+    },
+    RecordWebm {
         seconds: u8,
     },
     Wait {
@@ -110,6 +124,7 @@ impl Action {
     pub(super) fn validate(&mut self) -> Result<(), &'static str> {
         if let Self::Open { text }
         | Self::Type { text }
+        | Self::Paste { text }
         | Self::Press { text }
         | Self::Label { text, .. } = self
             && (text.trim().is_empty() || text.encode_utf16().count() > 5000)
@@ -120,6 +135,13 @@ impl Action {
             Self::Open { text } => *text = app_id(text).ok_or("Unsupported app.")?.into(),
             Self::Press { text } => *text = chord(text).ok_or("Unsupported shortcut.")?,
             Self::Move { x, y } | Self::Label { x, y, .. } => point(*x, *y)?,
+            Self::Drag { x, y, to_x, to_y } => {
+                point(*x, *y)?;
+                point(*to_x, *to_y)?;
+                if (*x, *y) == (*to_x, *to_y) {
+                    return Err("Drag endpoints must differ.");
+                }
+            }
             Self::Scroll { delta, .. } if delta.unsigned_abs() > 3000 => {
                 return Err("Invalid scroll amount.");
             }
@@ -158,13 +180,22 @@ impl Action {
                     return Err("Expected a positive region inside the grid.");
                 }
             }
-            Self::Record { seconds } if !(1..=15).contains(&*seconds) => {
+            Self::RecordWebm { .. } if !cfg!(feature = "assist-webm") => {
+                return Err("WebM recording requires the assist-webm build feature.");
+            }
+            Self::Record { seconds } | Self::RecordWebm { seconds }
+                if !(1..=15).contains(&*seconds) =>
+            {
                 return Err("Record for 1–15 seconds.");
             }
             Self::Wait { ms } if !(1..=15_000).contains(&*ms) => {
                 return Err("Wait for 1–15000 milliseconds.");
             }
-            Self::Type { .. } | Self::Record { .. } | Self::Wait { .. } => (),
+            Self::Type { .. }
+            | Self::Paste { .. }
+            | Self::Record { .. }
+            | Self::RecordWebm { .. }
+            | Self::Wait { .. } => (),
         }
         Ok(())
     }
@@ -202,7 +233,11 @@ pub(super) fn app_id(text: &str) -> Option<&'static str> {
         .join(" ")
         .to_ascii_lowercase();
     let id = match name.strip_suffix(".app").unwrap_or(&name) {
-        "safari" | "web browser" | "default browser" => "browser",
+        #[cfg(target_os = "linux")]
+        "safari" | "default browser" | "photo booth" => return None,
+        #[cfg(not(target_os = "linux"))]
+        "safari" | "default browser" => "browser",
+        "web browser" => "browser",
         "google chrome" => "chrome",
         "microsoft edge" => "edge",
         "microsoft word" => "word",
@@ -211,6 +246,7 @@ pub(super) fn app_id(text: &str) -> Option<&'static str> {
         "visual studio code" | "vs code" => "vscode",
         "finder" | "file explorer" => "files",
         "system settings" | "system preferences" => "settings",
+        #[cfg(not(target_os = "linux"))]
         "photo booth" => "camera",
         "apple music" => "music",
         other => other,
@@ -298,6 +334,13 @@ pub fn schema() -> serde_json::Value {
             y: 0.,
         },
         Action::Move { x: 0., y: 0. },
+        #[cfg(target_os = "linux")]
+        Action::Drag {
+            x: 0.,
+            y: 0.,
+            to_x: 1.,
+            to_y: 1.,
+        },
         Action::Click { x: None, y: None },
         Action::DoubleClick { x: None, y: None },
         Action::RightClick { x: None, y: None },
@@ -325,6 +368,8 @@ pub fn schema() -> serde_json::Value {
             height: 1.,
         },
         Action::Record { seconds: 1 },
+        #[cfg(feature = "assist-webm")]
+        Action::RecordWebm { seconds: 1 },
         Action::Wait { ms: 1 },
     ];
     let choices = variants.into_iter().map(|action| {
@@ -341,7 +386,7 @@ pub fn schema() -> serde_json::Value {
                 "ms" => json!({"type":"integer","minimum":1,"maximum":15000}),
                 "seconds" => json!({"type":"integer","minimum":1,"maximum":15}),
                 "width" | "height" => json!({"type":"number","exclusiveMinimum":0,"maximum":1000}),
-                "x" | "y" => json!({"type":"number","minimum":0,"maximum":1000}),
+                "x" | "y" | "to_x" | "to_y" => json!({"type":"number","minimum":0,"maximum":1000}),
                 _ => unreachable!(),
             };
         }
@@ -360,7 +405,10 @@ mod tests {
 
     #[test]
     fn strict_wire_format() {
-        assert_eq!(schema()["oneOf"].as_array().unwrap().len(), 14);
+        let expected = 14
+            + usize::from(cfg!(feature = "assist-webm"))
+            + usize::from(cfg!(target_os = "linux"));
+        assert_eq!(schema()["oneOf"].as_array().unwrap().len(), expected);
         for input in [
             r#"{"action":"click","origin":"user"}"#,
             r#"{"action":"click","text":"extra"}"#,

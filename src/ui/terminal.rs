@@ -37,6 +37,7 @@ const DEFAULT_HEIGHT: f32 = 280.;
 const DEFAULT_WIDTH: f32 = 560.;
 const LINE: f32 = 18.;
 const PAD: f32 = 10.;
+const TAB_HEIGHT: f32 = 26.;
 /// The grab area along the inner edge for dragging the pane bigger or smaller.
 const DIVIDER: f32 = 6.;
 /// The height of the ⋯ button that opens the dock menu.
@@ -45,7 +46,7 @@ const BUTTON: f32 = 18.;
 const SMALL_STEP: f32 = LINE;
 const BIG_STEP: f32 = 8. * LINE;
 /// The pane never gets shorter than four lines...
-const MIN_HEIGHT: f32 = 4. * LINE + 2. * PAD;
+const MIN_HEIGHT: f32 = 4. * LINE + 2. * PAD + TAB_HEIGHT;
 /// ...or so tall that it leaves less than this for the conversation and the prompt.
 const KEEP_ABOVE: f32 = 200.;
 
@@ -64,8 +65,12 @@ fn clamp_width(width: f32, viewport: f32) -> f32 {
     width.clamp(MIN_WIDTH, (viewport - KEEP_BESIDE).max(MIN_WIDTH))
 }
 
-/// The pane moved to another side of the window, so the window lays it out again.
-pub struct Docked;
+/// Changes to the shared pane requested by the active shell.
+pub enum TerminalEvent {
+    Docked,
+    Select(usize),
+    Close,
+}
 
 #[derive(Clone)]
 struct Listener(tokio::sync::mpsc::UnboundedSender<TermEvent>);
@@ -95,6 +100,9 @@ impl Dimensions for Size {
 }
 
 pub struct TerminalPane {
+    active: usize,
+    count: usize,
+    tab_scroll: gpui::ScrollHandle,
     term: Arc<FairMutex<Term<Listener>>>,
     /// `None` until the first layout (so the shell starts at its real size), or when
     /// it couldn't start (`failed` says why).
@@ -146,6 +154,9 @@ impl TerminalPane {
             listener.clone(),
         )));
         Self {
+            active: 0,
+            count: 1,
+            tab_scroll: gpui::ScrollHandle::new(),
             exited: false,
             term,
             pty: None,
@@ -336,13 +347,26 @@ impl TerminalPane {
         });
     }
 
+    pub fn copy_layout(&mut self, previous: &Self) {
+        self.dock = previous.dock;
+        self.width = previous.width;
+        self.height = previous.height;
+    }
+
+    pub fn activate(&mut self, active: usize, count: usize) {
+        self.menu = false;
+        self.active = active;
+        self.count = count;
+        self.tab_scroll.scroll_to_item(active);
+    }
+
     /// Docks the pane to another side of the window, and remembers it.
     fn set_dock(&mut self, dock: TerminalDock, cx: &mut Context<Self>) {
         self.menu = false;
         if self.dock != dock {
             self.dock = dock;
             crate::state::State::update(|s| s.terminal_dock = Some(dock));
-            cx.emit(Docked);
+            cx.emit(TerminalEvent::Docked);
         }
         cx.notify();
     }
@@ -351,7 +375,7 @@ impl TerminalPane {
     fn cell_at(&self, position: gpui::Point<Pixels>) -> (Point, Side) {
         let origin = self.bounds.get().origin;
         let x = f32::from(position.x - origin.x) - PAD;
-        let y = f32::from(position.y - origin.y) - PAD;
+        let y = f32::from(position.y - origin.y) - PAD - TAB_HEIGHT;
         let column = (x / self.cell_width).max(0.);
         let side = if column.fract() < 0.5 {
             Side::Left
@@ -737,7 +761,7 @@ impl Render for TerminalPane {
         } else {
             (self.viewport.width, self.height)
         };
-        self.fit(width, height, cell_width, cx);
+        self.fit(width, height - TAB_HEIGHT, cell_width, cx);
         let lines = self.lines();
 
         // Where the pane is drawn (for mouse positions), and the mouse anywhere in the
@@ -826,6 +850,7 @@ impl Render for TerminalPane {
             })
             .flex_none()
             .p(px(PAD))
+            .pt(px(PAD + TAB_HEIGHT))
             .overflow_hidden()
             .bg(theme::bg())
             .map(|d| match dock {
@@ -861,14 +886,61 @@ impl Render for TerminalPane {
             body = body.child(
                 div()
                     .text_color(theme::muted())
-                    .child("The shell exited; ctrl-` starts a new one."),
+                    .child("The shell exited. Press ctrl-shift-t for a new tab."),
             );
         }
-        body.child(tracker).child(divider).child(options)
+        let tabs = div()
+            .id("terminal-tabs")
+            .absolute()
+            .top(px(DIVIDER + 2.))
+            .left(px(PAD))
+            .right(px(DIVIDER + 8. + BUTTON))
+            .h(px(BUTTON))
+            .flex()
+            .items_center()
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children((0..self.count).map(|index| {
+                let selected = index == self.active;
+                div()
+                    .id(("terminal-tab", index))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .rounded_sm()
+                    .text_color(theme::muted())
+                    .when(selected, |d| {
+                        d.bg(theme::border()).text_color(theme::primary())
+                    })
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme::border()))
+                    .child(format!("Shell {}", index + 1))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::Select(index))))
+                    .when(selected, |d| {
+                        d.child(
+                            div()
+                                .id("close-terminal-tab")
+                                .px_1()
+                                .child("×")
+                                .hover(|d| d.text_color(theme::error()))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(TerminalEvent::Close);
+                                })),
+                        )
+                    })
+            }));
+        body.child(tabs)
+            .child(tracker)
+            .child(divider)
+            .child(options)
     }
 }
 
-impl EventEmitter<Docked> for TerminalPane {}
+impl EventEmitter<TerminalEvent> for TerminalPane {}
 
 impl TerminalPane {
     /// The ⋯ button at the pane's top right, and the menu it opens for docking the pane

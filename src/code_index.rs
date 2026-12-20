@@ -2,7 +2,8 @@
 //! definition in the project, for the `symbols`, `find_symbol` and `read_symbol` tools.
 //!
 //! It lives in SQLite next to the sessions and is brought up to date before each
-//! lookup by checking file sizes and times (respecting `.gitignore`), so it follows
+//! lookup by checking file sizes and times (just the requested path for local
+//! lookups, respecting `.gitignore`), so it follows
 //! edits without a file watcher. Languages are Cargo features (`lang-rust`, ...).
 
 use std::collections::HashMap;
@@ -24,7 +25,8 @@ pub struct Symbol {
 
 struct Grammar {
     language: Language,
-    query: Query,
+    source: String,
+    query: OnceLock<Option<Query>>,
 }
 
 /// The grammar for a file, by extension.
@@ -120,23 +122,32 @@ fn load_grammars() -> HashMap<&'static str, Grammar> {
         tree_sitter_java::TAGS_QUERY.into(),
     ));
 
-    let mut grammars = HashMap::new();
-    for (key, language, source) in list {
-        // Only the definition patterns matter here; a query that doesn't compile for
-        // this grammar (mixed JS/TS patterns) falls back to the grammar's own.
-        match Query::new(&language, &source) {
-            Ok(query) => {
-                grammars.insert(key, Grammar { language, query });
-            }
-            Err(error) => eprintln!("mage: tags query for {key} didn't compile: {error}"),
-        }
-    }
-    grammars
+    list.into_iter()
+        .map(|(key, language, source)| {
+            (
+                key,
+                Grammar {
+                    language,
+                    source,
+                    query: OnceLock::new(),
+                },
+            )
+        })
+        .collect()
 }
 
 /// The definitions in one file.
 pub fn extract(path: &str, source: &str) -> Vec<Symbol> {
     let Some(grammar) = grammar(Path::new(path)) else {
+        return Vec::new();
+    };
+    // Compiling every tags query on the first lookup loads the tables for
+    // languages the project may never use. Compile once per language on demand.
+    let Some(query) = grammar.query.get_or_init(|| {
+        Query::new(&grammar.language, &grammar.source)
+            .inspect_err(|error| eprintln!("mage: tags query for {path} didn't compile: {error}"))
+            .ok()
+    }) else {
         return Vec::new();
     };
     let mut parser = Parser::new();
@@ -146,9 +157,9 @@ pub fn extract(path: &str, source: &str) -> Vec<Symbol> {
     let Some(tree) = parser.parse(source, None) else {
         return Vec::new();
     };
-    let names = grammar.query.capture_names();
+    let names = query.capture_names();
     let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&grammar.query, tree.root_node(), source.as_bytes());
+    let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
     let mut symbols: Vec<Symbol> = Vec::new();
     while let Some(m) = matches.next() {
         let mut name = None;
@@ -217,10 +228,8 @@ impl Index {
         if let Some(dir) = db.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let connection = Connection::open(db)?;
-        connection.busy_timeout(std::time::Duration::from_secs(10))?;
-        connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.execute_batch(SCHEMA)?;
+        let connection = crate::store::connect(db)?;
+        crate::store::ensure_schema(&connection, SCHEMA)?;
         Ok(Index {
             root: root.to_owned(),
             db: Mutex::new(connection),
@@ -234,13 +243,28 @@ impl Index {
     /// Brings the index up to date with the files on disk. Returns how many files
     /// were (re)parsed.
     pub fn refresh(&self) -> anyhow::Result<usize> {
+        self.refresh_scope(None)
+    }
+
+    /// Scope both the database read and the walk. Otherwise a one-file refresh
+    /// would mark unrelated files as deleted, or index the entire repository.
+    fn refresh_scope(&self, only: Option<&str>) -> anyhow::Result<usize> {
         let project = self.project();
         let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         let mut known: HashMap<String, (i64, i64)> = HashMap::new();
         {
-            let mut statement =
-                db.prepare("SELECT path, mtime, size FROM code_files WHERE project = ?1")?;
-            let rows = statement.query_map(params![project], |r| {
+            let (sql, args): (_, &[&dyn rusqlite::ToSql]) = match &only {
+                Some(path) => (
+                    "SELECT path, mtime, size FROM code_files WHERE project = ?1 AND path = ?2",
+                    &[&project, path],
+                ),
+                None => (
+                    "SELECT path, mtime, size FROM code_files WHERE project = ?1",
+                    &[&project],
+                ),
+            };
+            let mut statement = db.prepare(sql)?;
+            let rows = statement.query_map(args, |r| {
                 Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?)))
             })?;
             for row in rows.flatten() {
@@ -248,8 +272,18 @@ impl Index {
             }
         }
         let mut changed = Vec::new();
-        let walker = ignore::WalkBuilder::new(&self.root).hidden(true).build();
-        for entry in walker.flatten() {
+        let mut walker = ignore::WalkBuilder::new(&self.root);
+        if let Some(relative) = only {
+            // Walk just the ancestors, rather than opening an arbitrary path.
+            // Hidden, ignored and symlinked files stay out of the index.
+            let target = self.root.join(relative);
+            walker.filter_entry(move |entry| {
+                entry.path() == target
+                    || (entry.file_type().is_some_and(|t| t.is_dir())
+                        && target.starts_with(entry.path()))
+            });
+        }
+        for entry in walker.build().flatten() {
             let path = entry.path();
             if !entry.file_type().is_some_and(|t| t.is_file()) || grammar(path).is_none() {
                 continue;
@@ -277,40 +311,57 @@ impl Index {
         if changed.is_empty() && gone.is_empty() {
             return Ok(0);
         }
-        // Parse outside the transaction; it's the slow part.
-        let parsed: Vec<(String, (i64, i64), Vec<Symbol>)> = changed
-            .into_iter()
-            .map(|(relative, path, stamp)| {
-                let source = std::fs::read_to_string(&path).unwrap_or_default();
-                let symbols = extract(&relative, &source);
-                (relative, stamp, symbols)
+        // Parse outside the transaction. Bound parallelism on large initial
+        // scans and avoid creating any threads for small incremental edits.
+        let parse = |(relative, path, _): &(String, PathBuf, (i64, i64))| {
+            let source = std::fs::read_to_string(path).unwrap_or_default();
+            extract(relative, &source)
+        };
+        let workers = if changed.len() < 64 {
+            1
+        } else {
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(4)
+        };
+        let parsed: Vec<_> = if workers == 1 {
+            changed.iter().map(parse).collect()
+        } else {
+            std::thread::scope(|scope| {
+                let jobs: Vec<_> = changed
+                    .chunks(changed.len().div_ceil(workers))
+                    .map(|chunk| scope.spawn(move || chunk.iter().map(parse).collect::<Vec<_>>()))
+                    .collect();
+                jobs.into_iter()
+                    .flat_map(|job| job.join().unwrap())
+                    .collect()
             })
-            .collect();
+        };
         let tx = db.transaction()?;
-        for path in &gone {
-            tx.execute(
-                "DELETE FROM code_files WHERE project = ?1 AND path = ?2",
-                params![project, path],
-            )?;
-            tx.execute(
-                "DELETE FROM code_symbols WHERE project = ?1 AND path = ?2",
-                params![project, path],
-            )?;
-        }
-        for (path, (mtime, size), symbols) in &parsed {
-            tx.execute(
-                "DELETE FROM code_symbols WHERE project = ?1 AND path = ?2",
-                params![project, path],
-            )?;
-            tx.execute(
-                "INSERT OR REPLACE INTO code_files (project, path, mtime, size) VALUES (?1, ?2, ?3, ?4)",
-                params![project, path, mtime, size],
-            )?;
-            for s in symbols {
-                tx.execute(
-                    "INSERT INTO code_symbols (project, path, name, kind, start_line, end_line) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![project, path, s.name, s.kind, s.start_line as i64, s.end_line as i64],
-                )?;
+        {
+            let mut delete_file =
+                tx.prepare("DELETE FROM code_files WHERE project = ?1 AND path = ?2")?;
+            let mut delete_symbols =
+                tx.prepare("DELETE FROM code_symbols WHERE project = ?1 AND path = ?2")?;
+            let mut put_file = tx.prepare("INSERT OR REPLACE INTO code_files (project, path, mtime, size) VALUES (?1, ?2, ?3, ?4)")?;
+            let mut put_symbol = tx.prepare("INSERT INTO code_symbols (project, path, name, kind, start_line, end_line) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+            for path in &gone {
+                delete_file.execute(params![project, path])?;
+                delete_symbols.execute(params![project, path])?;
+            }
+            for ((path, _, (mtime, size)), symbols) in changed.iter().zip(&parsed) {
+                delete_symbols.execute(params![project, path])?;
+                put_file.execute(params![project, path, mtime, size])?;
+                for s in symbols {
+                    put_symbol.execute(params![
+                        project,
+                        path,
+                        s.name,
+                        s.kind,
+                        s.start_line as i64,
+                        s.end_line as i64
+                    ])?;
+                }
             }
         }
         tx.commit()?;
@@ -337,6 +388,16 @@ impl Index {
             "SELECT path, name, kind, start_line, end_line FROM code_symbols
              WHERE project = ?1 AND path = ?2 ORDER BY start_line, end_line DESC",
             &[&self.project(), &path],
+        )
+    }
+
+    fn exact(&self, name: &str) -> anyhow::Result<Vec<Symbol>> {
+        // Use the NOCASE index, but only accept the spelling the caller requested.
+        self.query(
+            "SELECT path, name, kind, start_line, end_line FROM code_symbols
+             WHERE project = ?1 AND name = ?2 COLLATE NOCASE AND name = ?2
+             ORDER BY path, start_line LIMIT 200",
+            &[&self.project(), &name],
         )
     }
 
@@ -443,7 +504,6 @@ pub fn specs() -> Vec<crate::providers::ToolSpec> {
 /// Runs one of the code tools.
 pub fn tool(name: &str, input: &serde_json::Value, cwd: &Path) -> anyhow::Result<(String, String)> {
     let index = for_project(cwd)?;
-    index.refresh()?;
     let root = index.root().to_owned();
     let relative = |path: &str| -> String {
         let full = if Path::new(path).is_absolute() {
@@ -471,6 +531,7 @@ pub fn tool(name: &str, input: &serde_json::Value, cwd: &Path) -> anyhow::Result
                     "no symbol support for {path} (supported: Rust, TypeScript, JavaScript, Python, Go, C, C++, Java)"
                 );
             }
+            index.refresh_scope(Some(&path))?;
             let symbols = index.in_file(&path)?;
             let text = if symbols.is_empty() {
                 format!("No definitions found in {path}.")
@@ -481,6 +542,7 @@ pub fn tool(name: &str, input: &serde_json::Value, cwd: &Path) -> anyhow::Result
         }
         "find_symbol" => {
             let wanted = arg("name").ok_or_else(|| anyhow::anyhow!("missing name"))?;
+            index.refresh()?;
             let found = index.find(wanted, arg("kind"), 100)?;
             let text = if found.is_empty() {
                 format!("No definitions named like '{wanted}'.")
@@ -498,15 +560,18 @@ pub fn tool(name: &str, input: &serde_json::Value, cwd: &Path) -> anyhow::Result
         }
         "read_symbol" => {
             let wanted = arg("name").ok_or_else(|| anyhow::anyhow!("missing name"))?;
-            let mut found: Vec<Symbol> = index
-                .find(wanted, None, 200)?
-                .into_iter()
-                .filter(|s| s.name == wanted)
-                .collect();
-            if let Some(path) = arg("path") {
+            let found = if let Some(path) = arg("path") {
                 let path = relative(path);
-                found.retain(|s| s.path == path);
-            }
+                index.refresh_scope(Some(&path))?;
+                index
+                    .in_file(&path)?
+                    .into_iter()
+                    .filter(|s| s.name == wanted)
+                    .collect()
+            } else {
+                index.refresh()?;
+                index.exact(wanted)?
+            };
             match found.len() {
                 0 => anyhow::bail!("no definition named '{wanted}'; try find_symbol"),
                 1 => {}
@@ -552,6 +617,59 @@ pub fn tool(name: &str, input: &serde_json::Value, cwd: &Path) -> anyhow::Result
 mod tests {
     #[allow(unused_imports)]
     use super::*;
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn scoped_refresh_respects_ignores_deletions_and_other_files() {
+        let root = std::env::temp_dir().join(format!("mage-index-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join("src/.gitignore"), "private.rs\n").unwrap();
+        for file in ["a", "b", "private", ".hidden"] {
+            std::fs::write(root.join(format!("src/{file}.rs")), "fn hello() {}").unwrap();
+        }
+        let index = Index::open_at(&root, &root.join("test.db")).unwrap();
+        let refresh = |file: &str| {
+            let relative = Path::new("src").join(format!("{file}.rs"));
+            index.refresh_scope(relative.to_str()).unwrap()
+        };
+        assert_eq!(refresh("private"), 0);
+        assert_eq!(refresh(".hidden"), 0);
+        assert_eq!(refresh("a"), 1);
+        assert_eq!(refresh("a"), 0);
+        assert_eq!(index.exact("hello").unwrap().len(), 1);
+        assert!(index.exact("Hello").unwrap().is_empty());
+        assert_eq!(refresh("b"), 1);
+        assert_eq!(index.exact("hello").unwrap().len(), 2);
+        std::fs::remove_file(root.join("src/a.rs")).unwrap();
+        assert_eq!(refresh("a"), 1);
+        assert_eq!(index.exact("hello").unwrap().len(), 1);
+        assert_eq!(index.refresh().unwrap(), 0);
+        drop(index);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn large_refresh_indexes_every_chunk_and_picks_up_edits() {
+        let root = std::env::temp_dir().join(format!("mage-index-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let index = Index::open_at(&root, &root.join("test.db")).unwrap();
+        for n in 0..71 {
+            std::fs::write(root.join(format!("f{n}.rs")), format!("fn f{n}() {{}}")).unwrap();
+        }
+        assert_eq!(index.refresh().unwrap(), 71);
+        for n in 0..71 {
+            let path = format!("f{n}.rs");
+            assert_eq!(index.in_file(&path).unwrap()[0].name, format!("f{n}"));
+        }
+        std::fs::write(root.join("f70.rs"), "fn changed() {}").unwrap();
+        assert_eq!(index.refresh_scope(Some("f70.rs")).unwrap(), 1);
+        assert_eq!(index.exact("changed").unwrap().len(), 1);
+        assert!(index.exact("f70").unwrap().is_empty());
+        drop(index);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[cfg(feature = "lang-rust")]
     #[test]

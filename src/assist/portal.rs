@@ -4,9 +4,21 @@ use ashpd::desktop::screenshot::Screenshot;
 use image::{ImageFormat, ImageReader, RgbaImage};
 use std::time::Duration;
 
+mod authorization;
+mod guard;
+mod pixels;
+mod preview;
+mod registry;
+pub(super) use authorization::{bind, probe, stream};
+pub(super) use guard::{monitor, require_input};
+
 pub fn wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
-        || std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland")
+        || std::env::var_os("WAYLAND_SOCKET").is_some()
+        || ["SWAYSOCK", "NIRI_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE"]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some())
+        || std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s.trim().eq_ignore_ascii_case("wayland"))
 }
 
 fn decode(data: &[u8]) -> Result<RgbaImage, String> {
@@ -78,6 +90,10 @@ pub fn observe(text: &str) -> Result<String, String> {
     })?;
     super::check()?;
     let image = load(&url)?;
+    #[cfg(feature = "assist-ocr")]
+    if text == "classify" {
+        return super::vision::classify(&image);
+    }
     #[cfg(feature = "assist-ocr")]
     if let Some(name) = text.strip_prefix("read ") {
         let labels = super::ocr::labels(&image, (0, 0))?;

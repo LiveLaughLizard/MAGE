@@ -35,7 +35,7 @@ pub struct Config {
     /// Compact ChatGPT plan turns after three requests with at least this many
     /// uncached input tokens each (96,000). Zero disables this extra trigger.
     pub chatgpt_uncached_compact_at: Option<u64>,
-    /// Uncached ChatGPT input reserved across a turn and its subagents. Zero disables the limit.
+    /// Uncached ChatGPT input reserved across a turn and its subagents. Unset or zero means unlimited.
     pub chatgpt_turn_budget: Option<u64>,
     pub chatgpt_session_budget: Option<u64>,
     pub chatgpt_daily_budget: Option<u64>,
@@ -57,7 +57,7 @@ pub struct Config {
     /// window shows its icon (default true).
     pub desktop_integration: Option<bool>,
     /// A plain launch reopens the tabs open at last quit, instead of the start
-    /// screen with recent sessions (default false).
+    /// screen with recent sessions (default true).
     pub reopen_tabs: Option<bool>,
     /// A SearXNG server for `websearch` (needs `format=json` enabled).
     pub searxng_url: Option<String>,
@@ -206,6 +206,7 @@ pub struct ProviderConfig {
     pub max_output_tokens: Option<u32>,
     /// A local server: shown only when it answers.
     pub local: Option<bool>,
+    /// Hard limits on uncached input. Unset or zero means unlimited for that scope.
     pub turn_budget: Option<u64>,
     pub session_budget: Option<u64>,
     pub daily_budget: Option<u64>,
@@ -477,7 +478,11 @@ impl Config {
         if layer.voice != Default::default() {
             self.voice = layer.voice;
         }
-        if layer.desktop.enabled || layer.desktop.backend.is_some() {
+        if layer.desktop.enabled
+            || layer.desktop.backend.is_some()
+            || layer.desktop.language.is_some()
+            || layer.desktop.ui_language.is_some()
+        {
             self.desktop = layer.desktop;
         }
         if layer.video_model.is_some() {

@@ -1,5 +1,8 @@
 # Providers and models
 
+[Desktop Assist](assist.md) uses a separate, explicitly configured visual
+planner. A chat provider selection does not authorize sharing a screenshot.
+
 ## Providers
 
 The easiest way to connect one is in the app. Click **Connect a provider** on the home

@@ -296,6 +296,10 @@ pub(crate) async fn complete(
         endpoint.key_ring(),
     )
     .await?;
+    #[cfg(feature = "cloud")]
+    if plan {
+        crate::chatgpt::observe_limits(response.headers());
+    }
     if let Some(routing) = routing
         && let Some(state) = response.headers().get(TURN_STATE_HEADER)
     {

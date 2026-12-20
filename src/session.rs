@@ -381,7 +381,7 @@ impl Session {
                 self.updated = now();
                 self.entries.push(Entry::Notice {
                     text: format!(
-                        "Compacted the conversation: {} → about {} tokens. Earlier messages stay here, but the model now sees a summary.",
+                        "Compacted the conversation: {} → about {} tokens.",
                         crate::ui::render::thousands(*before),
                         crate::ui::render::thousands(self.context_tokens)
                     ),

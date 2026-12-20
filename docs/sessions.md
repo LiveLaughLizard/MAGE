@@ -23,14 +23,12 @@ compact_at = 0.8
 ### Provider input limits
 
 MAGE tracks uncached input separately for each provider ID. Models on the same
-provider share its counters. Hosted providers warn at 50,000 tokens per turn,
-250,000 per session and 500,000 per UTC day. **These warnings let the request
-continue.** Each appears at most once per provider per turn. Local providers
-and loopback servers have no default warnings unless you use ChatGPT sign-in.
+provider share its counters. By default, MAGE records usage without sending
+notices or limiting requests.
 
 To stop a request before it could exceed a budget, set an explicit limit in
 `config.toml`. For example, this enforces a daily limit on Anthropic while
-keeping the default turn and session warnings.
+leaving turns and sessions unlimited.
 
 ```toml
 [provider.anthropic]
@@ -38,16 +36,14 @@ daily_budget = 500000
 ```
 
 Use `turn_budget`, `session_budget` and `daily_budget` under any provider, including
-`[provider.chatgpt]`. A positive value sets a hard limit even if it equals the
-warning threshold. Set a value to `0` to disable both the warning and the limit
-for that scope. Remove the setting to restore the default.
+`[provider.chatgpt]`. A positive value sets a hard limit. Set a value to `0` to
+disable the limit for that scope.
 
 Existing top-level `chatgpt_turn_budget`, `chatgpt_session_budget`,
 `chatgpt_daily_budget` and `chatgpt_uncached_compact_at` still work. Provider
 settings take precedence. Existing ChatGPT reservations carry over.
 
-For a proxy on localhost that forwards to a paid API, set `local = false` or
-set explicit limits. Claude Code, ACP agents and Muse Code run their own turns
+Claude Code, ACP agents and Muse Code run their own turns
 outside these controls. Connection tests also run outside session budgets.
 
 A new prompt starts a new turn. Subagents, goal continuations, titles, summaries,
@@ -56,10 +52,7 @@ use. A new session resets the session allowance. The daily limit resets at midni
 UTC. Windows and headless processes sharing a MAGE data directory share counters.
 Separate data directories have independent limits.
 
-The window keeps advisory warnings in a single **View usage** link in the
-sidebar. Open it or use `/usage` to check reservations, actual cache reads and
-recent prefix changes. Headless runs still report estimates before sending
-requests of 12,000 input tokens or more.
+Use `/usage` to check reservations, actual cache reads and recent prefix changes.
 
 Before each send, MAGE reserves an estimate for the full request, including tools
 and instructions, assuming no cache hit. If the estimate exceeds an explicit
@@ -77,7 +70,7 @@ compaction block keep that block and skip this local step. The transcript stays
 visible, but you may need to repeat older details. During a turn, the default trimming threshold is
 at most 24,000 tokens. The budget and these context settings work independently.
 
-With a higher budget, MAGE can also compact early if three consecutive requests in the
+MAGE can also compact early if three consecutive requests in the
 same turn each report at least 96,000 uncached input tokens. One cold request doesn't
 trigger it. Set the provider’s `uncached_compact_at` to change the threshold, or to `0` to
 disable this extra trigger.

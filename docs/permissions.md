@@ -1,5 +1,8 @@
 # Permissions, the sandbox and policy
 
+[Desktop Assist](assist.md) requires its own local review. A tool permission
+or portal grant is not approval to send input to the currently focused window.
+
 ## Permissions and the sandbox
 
 Every tool call is checked before it runs. The runtime decides, not the model.

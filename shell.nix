@@ -19,6 +19,10 @@ let
     libxrandr
     # Kokoro speech plays through ALSA (cpal).
     alsa-lib
+    pipewire
+    libglvnd
+    libgbm
+    libdrm
   ];
 in
 pkgs.mkShell {

@@ -1,5 +1,8 @@
 # Using the window
 
+With [Desktop Assist](assist.md) enabled, **Ctrl-X, J** opens the tab's
+command bar. Escape stops the task. Closing an idle bar does not stop another bar.
+
 ## The interface
 
 | Key | Action |
@@ -11,7 +14,7 @@
 | `ctrl-x m`, `f2` | Model picker, cycle recent models |
 | `ctrl-t`, `ctrl-x e` | Cycle effort, effort picker |
 | `ctrl-x n`, `ctrl-x l` | New session in this tab, sessions |
-| `ctrl-x t`, `ctrl-x w` | New tab (up to 15; they shrink to fit), close tab |
+| `ctrl-x t`, `ctrl-x w` | New tab (up to 15; they shrink then scroll), close tab |
 | `ctrl-tab`, `ctrl-shift-tab`, `ctrl-x 1`–`9` | Next / previous tab, go to tab N |
 | `ctrl-x k` | Skills |
 | `ctrl-x b` | Toggle sidebar |
@@ -33,19 +36,25 @@ Slash commands: `/connect`, `/new`, `/sessions`, `/models`, `/effort [level]`, `
 `/skills`, `/init` (write AGENTS.md), `/reload`, `/copy`, `/rename <title>`,
 `/cd <dir>`, `/sidebar`, `/visualizer`, `/tab`, `/close`, `/mcp`, `/help`, `/exit`, `/btw <note>`,
 `/learn [what to keep]`, and `/<skill-name> [request]`. To change folders by mouse, click
-the directory at the foot of the sidebar or the start screen ("change…").
+the workspace directory just left of `tab agents` below the prompt ("change…").
+Type to filter recent folders, or click **Add directory…** at the bottom to browse
+for another folder. If there are no other recent folders, the browser opens directly.
 
 **Tool calls.** Two or more consecutive calls appear together as a count,
 such as **3 tool calls**. While the turn runs, the count shows which calls
 are running, queued or waiting for approval. Failures stay marked. Click
 the count to see each command, its arguments, status and available output.
 Scroll through the list or drag the scrollbar. **Back** or **Esc** returns
-to the conversation. Single calls still appear inline.
+to the conversation. Single calls still appear inline. Each file in an inline
+patch has its path above its changes. Click the patch to expand a long preview.
 
 The window hides routine notices about background updates, request estimates
-and trimming old results, including when you reopen a session. If a provider
-crossed an advisory input threshold, click **View usage** in the sidebar or
-open `/usage` to check the totals. Errors and hard budget stops stay visible.
+and trimming old results, including when you reopen a session. Open `/usage`
+to check token totals. Errors and hard budget stops stay visible.
+
+On a ChatGPT plan, the sidebar links to ChatGPT usage settings. If a response
+reports a seven-day limit, the link shows the last reported percentage left
+for the week. This is separate from the conversation's context percentage.
 
 **When the model has a question** (its `question` tool, for choices that are yours to
 make), a card shows each question with options to click. Enter sends; anything typed
@@ -91,9 +100,14 @@ A new tab's start screen lists the project's five most recent sessions (pinned o
 first) above the prompt; click one, or press `alt-1` to `alt-5`, to pick it up where you
 left off.
 
-`mage -s last` reopens the latest session. A plain launch opens the start screen,
-which lists your five most recent sessions to click (or alt-1…5); set
-`reopen_tabs = true` to reopen the tabs that were open when you last quit instead. Sessions saved as JSON by older versions are imported on
+Each tab shows its workspace folder above the conversation title. New tabs
+inherit the current folder; `/cd` changes only the current tab. A plain launch
+restores this project's tabs in order, including blank tabs, and selects the
+tab you were using. Set `reopen_tabs = false` to start with your five most
+recent sessions to click (or alt-1…5) instead. Passing `-s` or a prompt skips
+restoration. `mage -s last` reopens the latest session.
+
+Sessions saved as JSON by older versions are imported on
 first start; the old files are kept in `sessions.imported/`.
 
 **First run.** The start screen shows a short welcome: connect a provider, try a sample
@@ -139,9 +153,14 @@ has focus every key goes to the shell (ctrl-c, esc, tab, ctrl-d) except MAGE's c
 chords and the pane's own keys below; `` ctrl-` `` again hides it (the shell keeps
 running) and goes back to the prompt.
 
+- **ctrl-shift-t** opens a new terminal tab in the current workspace. Click a
+  shell tab to switch to it or **×** to close it. Hiding the pane keeps all
+  the shells running.
 - **Move it** to the top, bottom, left or right of the window with the **⋯** button at
   its top right. Left or right, it stands beside the conversation, the whole height of
-  the window. The side is remembered.
+  the window. The sidebar defaults to hidden in this layout. Toggle it with
+  **ctrl-x b**. Hiding the pane or moving it above or below the conversation
+  restores the normal sidebar setting. The terminal's side is remembered.
 - **Resize** by dragging the divider on its inner edge (the one facing the
   conversation), or with **ctrl-up/down** (a line at a time) and **ctrl-shift-up/down**
   (eight lines); up makes it bigger, taller or wider. Its height (top or bottom) and

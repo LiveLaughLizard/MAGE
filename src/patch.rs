@@ -388,6 +388,41 @@ pub fn plan(patch: &str, cwd: &std::path::Path) -> anyhow::Result<(Vec<Planned>,
     Ok((planned, summary))
 }
 
+// Trim large files individually so the preview never loses a file boundary.
+fn patch_detail(diffs: Vec<String>) -> String {
+    let mut remaining = 12_000;
+    let mut sizes: Vec<_> = diffs.iter().map(String::len).collect();
+    sizes.sort_unstable();
+    let mut limit = remaining;
+    for (i, size) in sizes.iter().enumerate() {
+        limit = remaining / (sizes.len() - i);
+        if *size > limit {
+            break;
+        }
+        remaining -= size;
+    }
+    let mut detail = String::new();
+    for diff in diffs {
+        let header_end = diff.find("\n@@ ").map_or(diff.len(), |i| i + 1);
+        let (header, body) = diff.split_at(header_end);
+        detail.push_str(header);
+        detail.push_str(&crate::tools::truncate_middle(
+            body,
+            limit.saturating_sub(header_end),
+        ));
+    }
+    detail
+}
+
+fn file_diff(path: &str, before: &str, after: &str) -> String {
+    let diff = crate::tools::unified_diff(path, before, after);
+    if diff.is_empty() {
+        format!("{path} (no text changes)\n")
+    } else {
+        diff
+    }
+}
+
 pub async fn tool(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     // Review mode, some hunks kept: the files as the user left them.
     if let Some(writes) = input.get("__writes").and_then(Value::as_array) {
@@ -399,9 +434,9 @@ pub async fn tool(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("missing patch"))?;
     let (planned, summary) = plan(patch, &ctx.cwd)?;
-    let mut diffs = String::new();
+    let mut diffs = Vec::new();
     for file in &planned {
-        diffs.push_str(&crate::tools::unified_diff(
+        diffs.push(file_diff(
             &file.shown,
             &file.before,
             file.after.as_deref().unwrap_or(""),
@@ -424,7 +459,7 @@ pub async fn tool(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput
         ToolMeta {
             kind: DisplayKind::Diff,
             title: format!("Patch {files} file{}", if files == 1 { "" } else { "s" }),
-            detail: Some(crate::tools::truncate_middle(&diffs, 12_000)),
+            detail: Some(patch_detail(diffs)),
             link: None,
         },
     ))
@@ -433,7 +468,7 @@ pub async fn tool(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput
 /// Writes the files of a patch the user accepted in part (review mode): each entry
 /// is `{path, content}`, or `{path, delete: true}`.
 fn partial(writes: &[Value], input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
-    let mut diffs = String::new();
+    let mut diffs = Vec::new();
     let mut changed = Vec::new();
     for write in writes {
         let shown = write["path"].as_str().unwrap_or_default();
@@ -441,14 +476,14 @@ fn partial(writes: &[Value], input: &Value, ctx: &ToolContext) -> anyhow::Result
         let before = std::fs::read_to_string(&path).unwrap_or_default();
         if write["delete"] == Value::Bool(true) {
             std::fs::remove_file(&path)?;
-            diffs.push_str(&crate::tools::unified_diff(shown, &before, ""));
+            diffs.push(file_diff(shown, &before, ""));
         } else {
             let content = write["content"].as_str().unwrap_or_default();
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             std::fs::write(&path, content)?;
-            diffs.push_str(&crate::tools::unified_diff(shown, &before, content));
+            diffs.push(file_diff(shown, &before, content));
         }
         changed.push(shown.to_owned());
     }
@@ -464,7 +499,7 @@ fn partial(writes: &[Value], input: &Value, ctx: &ToolContext) -> anyhow::Result
                 changed.len(),
                 if changed.len() == 1 { "" } else { "s" }
             ),
-            detail: Some(crate::tools::truncate_middle(&diffs, 12_000)),
+            detail: Some(patch_detail(diffs)),
             link: None,
         },
     ))
@@ -473,6 +508,23 @@ fn partial(writes: &[Value], input: &Value, ctx: &ToolContext) -> anyhow::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_patch_keeps_small_files_between_large_changes() {
+        let large = "line\n".repeat(3000);
+        let detail = patch_detail(vec![
+            file_diff("first", "", &large),
+            file_diff("middle", "", "small\n"),
+            file_diff("empty", "", ""),
+            file_diff("last", &large, ""),
+        ]);
+        assert_eq!(detail.matches("characters truncated").count(), 2);
+        assert!(detail.contains("+++ b/first"));
+        assert!(detail.contains("+++ b/middle"));
+        assert!(detail.contains("+small\n"));
+        assert!(detail.contains("empty"));
+        assert!(detail.contains("+++ b/last"));
+    }
 
     const PATCH: &str = "*** Begin Patch
 *** Update File: src/app.rs

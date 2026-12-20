@@ -11,29 +11,12 @@ use std::sync::{Arc, OnceLock};
 #[derive(Clone, Debug, Default)]
 pub struct Policy {
     provider: String,
-    // Only explicit limits block a send. None selects the hosted warning threshold.
-    limits: [Option<u64>; 3],
+    limits: [u64; 3],
     pub uncached_compact_at: u64,
 }
 
 impl Policy {
     pub fn new(id: &str, config: &crate::config::ProviderConfig) -> Self {
-        let local = config.auth.as_deref() != Some("chatgpt")
-            && config.local.unwrap_or_else(|| {
-                config
-                    .base_url
-                    .as_deref()
-                    .and_then(|s| reqwest::Url::parse(s).ok())
-                    .is_some_and(|url| {
-                        url.host_str().is_some_and(|host| {
-                            host == "localhost"
-                                || host
-                                    .trim_matches(['[', ']'])
-                                    .parse::<std::net::IpAddr>()
-                                    .is_ok_and(|ip| ip.is_loopback())
-                        })
-                    })
-            });
         Self {
             provider: id.into(),
             limits: [
@@ -41,7 +24,7 @@ impl Policy {
                 config.session_budget,
                 config.daily_budget,
             ]
-            .map(|limit| limit.or(local.then_some(0))),
+            .map(Option::unwrap_or_default),
             uncached_compact_at: config.uncached_compact_at.unwrap_or(96_000),
         }
     }
@@ -51,8 +34,6 @@ impl Policy {
 pub struct InputBudget {
     turn: String,
     session: Arc<OnceLock<String>>,
-    warned: Arc<std::sync::Mutex<std::collections::BTreeSet<(String, &'static str)>>>,
-    events: Option<tokio::sync::mpsc::WeakUnboundedSender<crate::agent::AgentEvent>>,
 }
 
 #[derive(Debug)]
@@ -70,8 +51,6 @@ impl InputBudget {
         Self {
             turn: uuid::Uuid::new_v4().to_string(),
             session: Default::default(),
-            events: None,
-            warned: Default::default(),
         }
     }
 
@@ -79,29 +58,15 @@ impl InputBudget {
         self.session.get_or_init(|| session.to_owned());
     }
 
-    pub fn report_to(&mut self, events: &crate::agent::Events) {
-        self.events = Some(events.downgrade());
-    }
-
     fn reserve(&self, policy: &Policy, estimate: u64, diagnostic: &str) -> anyhow::Result<i64> {
-        let id = self
-            .reserve_at(
-                &mut crate::usage::get().db(),
-                policy,
-                estimate,
-                diagnostic,
-                chrono::Utc::now().timestamp(),
-            )
-            .map_err(|error| BudgetExceeded(error.to_string()))?;
-        if estimate >= 12_000
-            && let Some(events) = self.events.as_ref().and_then(|tx| tx.upgrade())
-        {
-            let _ = events.send(crate::agent::AgentEvent::Notice(format!(
-                "Sending a request to {} estimated at {estimate} input tokens before cache reuse.",
-                policy.provider
-            )));
-        }
-        Ok(id)
+        self.reserve_at(
+            &mut crate::usage::get().db(),
+            policy,
+            estimate,
+            diagnostic,
+            chrono::Utc::now().timestamp(),
+        )
+        .map_err(|error| BudgetExceeded(error.to_string()).into())
     }
 
     fn reserve_at(
@@ -118,28 +83,23 @@ impl InputBudget {
             .ok_or_else(|| anyhow::anyhow!("Missing input budget session."))?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let day = now.div_euclid(86400);
-        let mut warnings = Vec::new();
-        for ((scope, threshold, sql), configured) in [
+        for ((scope, sql), limit) in [
             (
                 "turn",
-                50_000,
                 "SELECT COALESCE(SUM(input),0) FROM plan_requests WHERE turn=?1 AND provider=?2",
             ),
             (
                 "session",
-                250_000,
                 "SELECT COALESCE(SUM(input),0) FROM plan_requests WHERE session=?1 AND provider=?2",
             ),
             (
                 "daily",
-                500_000,
                 "SELECT COALESCE(SUM(input),0) FROM plan_requests WHERE day=?1 AND provider=?2",
             ),
         ]
         .into_iter()
         .zip(policy.limits)
         {
-            let limit = configured.unwrap_or(threshold);
             if limit == 0 {
                 continue;
             }
@@ -151,10 +111,6 @@ impl InputBudget {
             let used =
                 tx.query_row(sql, params![key, policy.provider], |r| r.get::<_, i64>(0))? as u64;
             if estimate > limit.saturating_sub(used) {
-                if configured.is_none() {
-                    warnings.push((scope, limit, used));
-                    continue;
-                }
                 let provider = &policy.provider;
                 let setting = if provider == "chatgpt" {
                     format!("chatgpt_{scope}_budget or [provider.chatgpt] {scope}_budget")
@@ -171,19 +127,6 @@ impl InputBudget {
             params![policy.provider,self.turn,session,day,estimate,estimate,diagnostic])?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
-        if !warnings.is_empty()
-            && let Some(events) = self.events.as_ref().and_then(|tx| tx.upgrade())
-        {
-            let mut warned = self.warned.lock().unwrap_or_else(|e| e.into_inner());
-            for (scope, limit, used) in warnings {
-                if warned.insert((policy.provider.clone(), scope)) {
-                    let _ = events.send(crate::agent::AgentEvent::Notice(format!(
-                        "{} may exceed the {scope} warning threshold of {limit} input tokens. Used or reserved so far: {used}. Continuing because cache reuse is unknown. See /usage.",
-                        policy.provider
-                    )));
-                }
-            }
-        }
         Ok(id)
     }
 }
@@ -365,30 +308,21 @@ mod tests {
     }
 
     #[test]
-    fn local_limits_are_opt_in() {
+    fn only_positive_configured_limits_apply() {
         let mut config = crate::config::ProviderConfig::default();
-        assert_eq!(Policy::new("remote", &config).limits, [None; 3]);
-        for url in ["http://localhost", "http://127.0.0.2", "http://[::1]"] {
-            config.base_url = Some(url.into());
-            assert_eq!(Policy::new("mock", &config).limits, [Some(0); 3]);
-        }
+        assert_eq!(Policy::new("remote", &config).limits, [0; 3]);
         config.turn_budget = Some(42);
-        assert_eq!(
-            Policy::new("mock", &config).limits,
-            [Some(42), Some(0), Some(0)]
-        );
-        config.local = Some(false);
-        assert_eq!(Policy::new("proxy", &config).limits, [Some(42), None, None]);
+        config.session_budget = Some(0);
+        config.local = Some(true);
+        assert_eq!(Policy::new("mock", &config).limits, [42, 0, 0]);
     }
 
     #[test]
-    fn defaults_warn_once_and_explicit_limits_still_stop_the_same_request() {
+    fn unlimited_requests_still_count_toward_explicit_limits() {
         let log = crate::usage::UsageLog::open_at(std::path::Path::new(":memory:")).unwrap();
         let mut db = log.db();
-        let (events, mut notices) = tokio::sync::mpsc::unbounded_channel();
-        let mut budget = InputBudget::new();
+        let budget = InputBudget::new();
         budget.bind("one");
-        budget.report_to(&events);
         let policy = Policy::new("chatgpt", &Default::default());
         let id = budget.reserve_at(&mut db, &policy, 14_687, "", 0).unwrap();
         settle(
@@ -401,11 +335,10 @@ mod tests {
         )
         .unwrap();
         let strict = Policy {
-            limits: [Some(50_000), None, None],
+            limits: [50_000, 0, 0],
             ..policy.clone()
         };
-        assert!(budget.reserve_at(&mut db, &strict, 74_261, "", 0).is_err());
-        assert!(notices.try_recv().is_err());
+        assert!(budget.reserve_at(&mut db, &strict, 40_000, "", 0).is_err());
         for _ in 0..2 {
             let id = budget.reserve_at(&mut db, &policy, 74_261, "", 0).unwrap();
             settle(
@@ -419,10 +352,6 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(
-            matches!(notices.try_recv().unwrap(),crate::agent::AgentEvent::Notice(t) if t.contains("turn warning"))
-        );
-        assert!(notices.try_recv().is_err());
         assert_eq!(
             db.query_row("SELECT sum(input) FROM plan_requests", [], |r| r
                 .get::<_, i64>(0))
@@ -430,7 +359,7 @@ mod tests {
             14_887
         );
         budget.reserve_at(&mut db, &policy, 510_000, "", 0).unwrap();
-        assert_eq!(std::iter::from_fn(|| notices.try_recv().ok()).count(), 2);
+        assert!(budget.reserve_at(&mut db, &strict, 1, "", 0).is_err());
     }
 
     #[test]
@@ -440,7 +369,7 @@ mod tests {
         let b = crate::usage::UsageLog::open_at(&dir).unwrap();
         let policy = Policy {
             provider: "chatgpt".into(),
-            limits: [Some(100), Some(120), Some(150)],
+            limits: [100, 120, 150],
             ..Default::default()
         };
         let budget = |session: &str| {

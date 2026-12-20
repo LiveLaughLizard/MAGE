@@ -322,14 +322,13 @@ pub type Events = mpsc::UnboundedSender<AgentEvent>;
 
 /// Runs one user turn to completion. `history` already ends with the user's message.
 pub async fn run_turn(
-    mut config: TurnConfig,
+    config: TurnConfig,
     mut history: Vec<Message>,
     tools: ToolContext,
     events: Events,
     mut cancel: watch::Receiver<bool>,
 ) -> Vec<Message> {
     config.budget.bind(&tools.session_id);
-    config.budget.report_to(&events);
     let started = Instant::now();
     // The bash tool follows the live mode: YOLO runs commands outside the sandbox
     // (subagents inherit this).

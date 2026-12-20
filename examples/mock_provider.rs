@@ -242,7 +242,9 @@ async fn handle(
         });
         reply.push_str(&format!("x-codex-turn-state: {CODEX_TURN_STATE}\r\n"));
     }
-    reply.push_str("\r\n");
+    reply.push_str(
+        "x-codex-secondary-window-minutes: 10080\r\nx-codex-secondary-used-percent: 27\r\n\r\n",
+    );
     socket.write_all(reply.as_bytes()).await?;
     for event in events {
         socket.write_all(event.as_bytes()).await?;

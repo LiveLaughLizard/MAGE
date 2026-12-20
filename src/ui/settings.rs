@@ -1,7 +1,7 @@
 //! Settings: theme, font, default effort, mode, permissions and the rest. What each
 //! setting can be and how a choice is applied live here, shared by the Settings page
 //! (`ui/settings_page.rs`, ctrl-, and /settings) and the keyboard list it replaced.
-//! Choices apply at once; theme and font are remembered in mage's state, the rest is
+//! Most choices apply at once; theme and font are remembered in mage's state, the rest is
 //! written to the user's own config file.
 
 use gpui::*;
@@ -20,6 +20,26 @@ fn item(id: &str, title: &str, value: String, current: bool) -> PickerItem {
         current,
         disabled: false,
     }
+}
+
+#[cfg(feature = "assist")]
+fn assist_language_choices(current: Option<&str>) -> Vec<PickerItem> {
+    let mut choices: Vec<_> = [
+        ("auto", super::assist::labels().automatic),
+        ("en", "English"),
+        ("ko", "한국어"),
+        ("zh-CN", "简体中文"),
+        ("zh-TW", "繁體中文"),
+    ]
+    .iter()
+    .map(|&(id, title)| item(id, title, String::new(), current.unwrap_or("auto") == id))
+    .collect();
+    for (&id, activity) in crate::assist::ACTIVITIES.iter() {
+        if !matches!(id, "en" | "ko" | "zh" | "zh-Hant") {
+            choices.push(item(id, id, activity.working.into(), current == Some(id)));
+        }
+    }
+    choices
 }
 
 impl MageView {
@@ -162,8 +182,31 @@ impl MageView {
             },
             false,
         ));
+        #[cfg(feature = "assist")]
+        {
+            let desktop = &self.ws.config.desktop;
+            let l = super::assist::labels();
+            let value = |language: Option<&str>| match language {
+                None | Some("auto") => l.automatic.into(),
+                Some(id) => id.into(),
+            };
+            items.push(item(
+                "assist_ui_language",
+                l.ui_language,
+                value(desktop.ui_language.as_deref()),
+                false,
+            ));
+            items.push(item(
+                "assist_language",
+                l.command_language,
+                value(desktop.language.as_deref()),
+                false,
+            ));
+        }
         for i in &mut items {
             i.category = Some(match i.id.as_str() {
+                #[cfg(feature = "assist")]
+                "assist_ui_language" | "assist_language" => "Assist".into(),
                 "theme" | "font" => "Appearance".into(),
                 "web_ui" => "Access".into(),
                 "kanban" => "Appearance".into(),
@@ -187,6 +230,14 @@ impl MageView {
     pub(super) fn setting_choices(&self, key: &str, cx: &App) -> Vec<PickerItem> {
         let choice = |id: &str, title: &str, current: bool| item(id, title, String::new(), current);
         match Some(key) {
+            #[cfg(feature = "assist")]
+            Some("assist_ui_language") => {
+                assist_language_choices(self.ws.config.desktop.ui_language.as_deref())
+            }
+            #[cfg(feature = "assist")]
+            Some("assist_language") => {
+                assist_language_choices(self.ws.config.desktop.language.as_deref())
+            }
             Some("effort") => self.effort_items(),
             Some("agent") => self.agent_items(),
             // The models of connected providers (Providers connects more).
@@ -558,6 +609,28 @@ impl MageView {
         cx: &mut Context<Self>,
     ) {
         match key {
+            #[cfg(feature = "assist")]
+            "assist_ui_language" | "assist_language" => {
+                if !assist_language_choices(None)
+                    .iter()
+                    .any(|row| row.id == value)
+                {
+                    return;
+                }
+                let desktop = &mut self.ws.config.desktop;
+                let (field, selected) = if key == "assist_ui_language" {
+                    ("ui_language", &mut desktop.ui_language)
+                } else {
+                    ("language", &mut desktop.language)
+                };
+                match crate::config::set_user_value("desktop", field, value.into()) {
+                    Ok(_) => {
+                        *selected = Some(value.to_owned());
+                        self.show_toast("Restart MAGE to apply the Assist language.", false, cx);
+                    }
+                    Err(error) => self.show_toast(format!("Couldn't save: {error:#}"), true, cx),
+                }
+            }
             "effort" => {
                 if let Some(effort) = crate::providers::Effort::parse(value) {
                     self.set_effort(effort, cx);
@@ -829,5 +902,28 @@ impl MageView {
         }
         self.save_pool_members(members, cx);
         cx.notify();
+    }
+}
+
+#[cfg(all(test, feature = "assist"))]
+mod tests {
+    #[test]
+    fn assist_language_choices_default_to_auto_and_keep_chinese_variants_distinct() {
+        let choices = super::assist_language_choices(None);
+        assert_eq!(choices.len(), crate::assist::ACTIVITIES.len() + 1);
+        assert_eq!(choices[0].title, super::super::assist::labels().automatic);
+        assert!(
+            super::assist_language_choices(Some("es"))
+                .iter()
+                .any(|row| row.current && row.id == "es")
+        );
+        for current in [None, Some("en"), Some("ko"), Some("zh-CN"), Some("zh-TW")] {
+            let selected: Vec<_> = super::assist_language_choices(current)
+                .into_iter()
+                .filter(|choice| choice.current)
+                .map(|choice| choice.id)
+                .collect();
+            assert_eq!(selected, [current.unwrap_or("auto")]);
+        }
     }
 }

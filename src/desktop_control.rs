@@ -7,7 +7,8 @@
 //! - Wayland: `grim` (wlroots) or `spectacle` (KDE) for screenshots, `ydotool` (its
 //!   `ydotoold` running) for the mouse and keyboard;
 //! - macOS: `screencapture` and `cliclick`;
-//! - Windows: PowerShell.
+//! - Windows: PowerShell;
+//! - Assist: local profile status only, without any desktop commands.
 //!
 //! ```toml
 //! [desktop]
@@ -31,6 +32,8 @@ use std::time::{Duration, Instant};
 pub struct Settings {
     pub enabled: bool,
     pub backend: Option<String>,
+    pub ui_language: Option<String>,
+    pub language: Option<String>,
 }
 
 /// The largest picture the model is sent.
@@ -68,8 +71,14 @@ fn take_geometry(
         .map(|frame| frame.geometry)
 }
 
-pub fn spec() -> crate::providers::ToolSpec {
-    crate::providers::ToolSpec {
+pub fn spec(settings: &Settings) -> Option<crate::providers::ToolSpec> {
+    if !settings.enabled {
+        return None;
+    }
+    if settings.backend.as_deref() == Some("assist") {
+        return cfg!(feature = "assist").then(assist_spec);
+    }
+    Some(crate::providers::ToolSpec {
         name: "desktop".into(),
         description: "Look at the user's screen and use the mouse and keyboard, for apps no other tool reaches. \
             Take a fresh `screenshot` before each click or move; positions are pixels in that screenshot. `click` (button left, right \
@@ -87,7 +96,42 @@ pub fn spec() -> crate::providers::ToolSpec {
             "text": {"type": "string"},
             "keys": {"type": "string", "description": "e.g. ctrl+s, Return, alt+tab, shift+Tab"}
         }, "required": ["action"]}),
+    })
+}
+
+fn assist_spec() -> crate::providers::ToolSpec {
+    crate::providers::ToolSpec {
+        name: "desktop".into(),
+        description: "Read the local Assist profile's pause and recording status. \
+            Screen capture and input require separate review in the Assist bar."
+            .into(),
+        schema: json!({
+            "type": "object",
+            "properties": {"action": {"type": "string", "enum": ["status"]}},
+            "required": ["action"],
+            "additionalProperties": false
+        }),
     }
+}
+
+/// Ordinary tool approval can be automatic. Never forward requests to the Assist
+/// command parser or treat this approval as consent to observe or control the desktop.
+#[cfg(feature = "assist")]
+fn assist_status(
+    input: &Value,
+    enabled: bool,
+    read: impl FnOnce() -> crate::assist::ProfileStatus,
+) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        *input == json!({"action": "status"}),
+        "Use the local Assist bar for reviewed desktop requests."
+    );
+    anyhow::ensure!(enabled, "Assist is not enabled in your user config.");
+    let status = read();
+    Ok(format!(
+        "Assist paused: {}. Recording: {}.",
+        status.paused, status.recording
+    ))
 }
 
 /// Which desktop this is.
@@ -605,7 +649,12 @@ pub fn tool(
     if settings.backend.as_deref() == Some("assist") {
         drop(frames);
         #[cfg(feature = "assist")]
-        anyhow::bail!("Use the local Assist bar for reviewed desktop requests.");
+        return assist_status(
+            input,
+            crate::assist::enabled(),
+            crate::assist::profile_status,
+        )
+        .map(|text| (text, Vec::new()));
         #[cfg(not(feature = "assist"))]
         anyhow::bail!("the assist desktop backend is not built into this version of MAGE");
     }
@@ -640,6 +689,16 @@ pub fn tool(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_settings_do_not_enable_desktop_control() {
+        let settings: Settings = toml::from_str("ui_language = 'zh-TW'\nlanguage = 'ko'").unwrap();
+        assert_eq!(settings.ui_language.as_deref(), Some("zh-TW"));
+        assert_eq!(settings.language.as_deref(), Some("ko"));
+        assert!(!settings.enabled);
+        assert!(settings.backend.is_none());
+        assert!(spec(&settings).is_none());
+    }
 
     const DOUBLE: Geometry = Geometry {
         width: 1280,
@@ -724,6 +783,7 @@ mod tests {
         let settings = Settings {
             enabled: true,
             backend: Some("test-unavailable".into()),
+            ..Settings::default()
         };
         for owner in ["refresh-a", "refresh-b"] {
             FRAMES.lock().unwrap().insert(
@@ -744,13 +804,59 @@ mod tests {
         assert_eq!(b.unwrap().geometry.input_width, 2560);
     }
 
+    #[cfg(feature = "assist")]
+    #[test]
+    fn assist_only_reports_profile_status_with_user_opt_in() {
+        let settings = Settings {
+            enabled: true,
+            backend: Some("assist".into()),
+            ..Settings::default()
+        };
+        let schema = spec(&settings).unwrap().schema;
+        assert_eq!(schema["properties"]["action"]["enum"], json!(["status"]));
+        assert_eq!(schema["additionalProperties"], false);
+
+        let status = json!({"action": "status"});
+        assert!(assist_status(&status, false, || panic!()).is_err());
+        let result = assist_status(&status, true, || crate::assist::ProfileStatus {
+            paused: true,
+            recording: "idle",
+        });
+        assert_eq!(result.unwrap(), "Assist paused: true. Recording: idle.");
+    }
+
+    #[cfg(feature = "assist")]
+    #[test]
+    fn assist_rejects_all_other_requests_without_falling_back() {
+        let settings = Settings {
+            enabled: true,
+            backend: Some("assist".into()),
+            ..Settings::default()
+        };
+        for input in [
+            json!({"action": "screenshot"}),
+            json!({"action": "click", "x": 1, "y": 2}),
+            json!({"action": "move"}),
+            json!({"action": "scroll"}),
+            json!({"action": "type", "text": "hello"}),
+            json!({"action": "key", "keys": "Return"}),
+            json!({"action": "status", "grant": true}),
+            json!({}),
+        ] {
+            let error = tool("assist-test", &settings, &input).unwrap_err();
+            assert!(error.to_string().contains("local Assist bar"));
+        }
+    }
+
     #[cfg(not(feature = "assist"))]
     #[test]
     fn unavailable_assist_never_falls_back() {
         let settings = Settings {
             enabled: true,
             backend: Some("assist".into()),
+            ..Settings::default()
         };
+        assert!(spec(&settings).is_none());
         let error = tool("assist-test", &settings, &json!({"action": "invalid"})).unwrap_err();
         assert!(error.to_string().contains("not built"));
     }
@@ -798,6 +904,7 @@ mod tests {
         let settings = Settings {
             enabled: true,
             backend: Some("x11".into()),
+            ..Settings::default()
         };
         let tool = |settings: &Settings, input: &Value| tool("x11-test", settings, input);
         let (text, images) = tool(&settings, &json!({"action": "screenshot"})).unwrap();

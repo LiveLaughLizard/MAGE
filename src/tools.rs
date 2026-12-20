@@ -417,9 +417,7 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
     all.push(crate::media::video_spec());
     all.push(crate::browser::spec());
     // Only when the user turned it on.
-    if ctx.config.desktop.enabled {
-        all.push(crate::desktop_control::spec());
-    }
+    all.extend(crate::desktop_control::spec(&ctx.config.desktop));
     // Offered to the models trained on it (see `agent::turn_specs`).
     all.push(crate::patch::spec());
     all.push(crate::skills::manage_spec());

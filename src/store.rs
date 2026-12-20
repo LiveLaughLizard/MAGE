@@ -226,7 +226,9 @@ pub fn get() -> &'static Store {
 /// How long to wait for another process that has the database locked.
 const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn connect(path: &Path) -> anyhow::Result<Connection> {
+/// Use the same WAL policy for session writes, derived indexes and usage
+/// telemetry. Otherwise a secondary connection syncs the WAL on every step.
+pub(crate) fn connect(path: &Path) -> anyhow::Result<Connection> {
     let connection = Connection::open(path)?;
     connection.busy_timeout(BUSY_WAIT)?;
     // Turning on WAL doesn't wait for the busy timeout when another process is doing
@@ -243,19 +245,43 @@ fn connect(path: &Path) -> anyhow::Result<Connection> {
     Ok(connection)
 }
 
+/// Each optional subsystem has its own schema in mage.db. Create its tables,
+/// indexes and triggers in one commit, not a disk sync per statement. A deferred
+/// transaction stays read-only when the schema is already installed.
+pub(crate) fn ensure_schema(connection: &Connection, schema: &str) -> anyhow::Result<()> {
+    let tx = connection.unchecked_transaction()?;
+    if let Err(error) = tx.execute_batch(schema) {
+        // Another process can initialize a table after our first read. Retry
+        // under the write lock rather than upgrading a stale WAL snapshot.
+        if error.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) {
+            return Err(error.into());
+        }
+        tx.rollback()?;
+        let tx = rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+        tx.execute_batch(schema)?;
+        tx.commit()?;
+        return Ok(());
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 fn migrate(connection: &mut Connection) -> anyhow::Result<()> {
     connection
         .execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")?;
+    // A normal startup shouldn't queue behind a writer (e.g. a large code index
+    // refresh). The migration loop checks again under the lock before upgrading.
+    let version = "SELECT COALESCE(MAX(version), 0) FROM schema_version";
+    let current: i64 = connection.query_row(version, [], |r| r.get(0))?;
+    if current == MIGRATIONS.len() as i64 {
+        return Ok(());
+    }
     let mut upgraded_to_index = false;
     loop {
         // Other processes may be opening this database too. Take the write lock before
         // reading the version, so each step is applied by exactly one of them.
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_version",
-            [],
-            |r| r.get(0),
-        )?;
+        let current: i64 = tx.query_row(version, [], |r| r.get(0))?;
         let Some(sql) = MIGRATIONS.get(current as usize) else {
             break;
         };
@@ -354,6 +380,31 @@ impl Store {
 
     pub fn save_session(&self, write: SessionWrite) {
         let _ = self.writer.send(Job::Save(Box::new(write)));
+    }
+
+    /// Remember visits even when the user never sends a message in this folder.
+    pub fn remember_directory(&self, cwd: &Path) {
+        self.set_kv(
+            &format!("cwd:{}", cwd.display()),
+            chrono::Utc::now().timestamp_millis().to_string(),
+        );
+    }
+
+    pub fn recent_directories(&self) -> Vec<PathBuf> {
+        let connection = self.reader.lock().unwrap();
+        let Ok(mut statement) = connection.prepare(
+            "SELECT cwd FROM (
+                SELECT cwd, updated * 1000 AS visited FROM sessions WHERE id NOT LIKE 'sub-%'
+                UNION ALL
+                SELECT substr(key, 5), CAST(value AS INTEGER) FROM kv WHERE key GLOB 'cwd:*'
+             ) GROUP BY cwd ORDER BY max(visited) DESC, cwd",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(0)) else {
+            return Vec::new();
+        };
+        rows.flatten().map(PathBuf::from).collect()
     }
 
     pub fn delete_session(&self, id: &str) {
@@ -802,6 +853,31 @@ mod tests {
     }
 
     #[test]
+    fn recent_directories_include_empty_visits_and_deduplicate_sessions() {
+        let dir = temp_dir();
+        let store = Store::open(&dir.join("mage.db")).unwrap();
+        let project = dir.join("project");
+        for (folder, updated) in [("other", 100), ("project", 200), ("other", 300)] {
+            let mut session = Session::new(&dir.join(folder));
+            turn(&mut session, "question", "answer");
+            session.updated = updated;
+            session.save_to(&store);
+        }
+        store.flush();
+        assert_eq!(
+            store.recent_directories(),
+            [dir.join("other"), project.clone()]
+        );
+        store.remember_directory(&project);
+        store.remember_directory(&dir.join("empty"));
+        store.flush();
+        let recent = store.recent_directories();
+        assert_eq!(recent.len(), 3);
+        assert!(recent.contains(&dir.join("empty")));
+        assert_eq!(recent[2], dir.join("other"));
+    }
+
+    #[test]
     fn pinned_sessions_list_first_and_survive_saves() {
         let dir = temp_dir();
         let store = Store::open(&dir.join("mage.db")).unwrap();
@@ -913,6 +989,30 @@ mod tests {
         store.delete_session(&old.id);
         assert!(store.flush().is_empty());
         assert!(search("flyctl", "", None).is_empty());
+    }
+
+    #[test]
+    fn current_schema_does_not_require_the_write_lock() {
+        let dir = temp_dir();
+        let path = dir.join("mage.db");
+        let mut writer = connect(&path).unwrap();
+        migrate(&mut writer).unwrap();
+        let mut reader = connect(&path).unwrap();
+        reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let tx = writer
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        migrate(&mut reader).unwrap();
+        tx.rollback().unwrap();
+        drop((reader, writer));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn subsystem_schema_is_installed_atomically() {
+        let db = Connection::open_in_memory().unwrap();
+        assert!(ensure_schema(&db, "CREATE TABLE example(id); INVALID SQL").is_err());
+        assert!(!db.table_exists(None, "example").unwrap());
     }
 
     /// Several processes can open a new or older database at once (`crack batch` runs

@@ -89,13 +89,14 @@ check:
     cargo test
     cargo test --no-default-features
 
-# On Linux the only ignored test selected here starts its own X server.
+# On Linux both ignored tests selected here start their own X servers.
 check-assist:
-    cargo clippy --all-targets --features assist-audio,assist-ocr -- -D warnings
+    cargo clippy --all-targets --features assist-audio,assist-ocr,assist-webm -- -D warnings
     cargo clippy --bin mage --no-default-features --features assist -- -D warnings
-    cargo test --bin mage --features assist-audio,assist-ocr assist
-    cargo test --test assist --features assist-audio,assist-ocr
-    cargo test --bin mage --features assist-audio,assist-ocr disposable_xvfb_form -- --ignored
+    cargo test --bin mage --features assist-audio,assist-ocr,assist-webm assist
+    cargo test --test assist --features assist-audio,assist-ocr,assist-webm
+    cargo test --test assist --features assist-audio,assist-ocr,assist-webm screen_geometry_matches_legacy_descriptions -- --ignored
+    cargo test --bin mage --features assist-audio,assist-ocr,assist-webm disposable_xvfb_form -- --ignored
 
 # Format the code
 fmt:

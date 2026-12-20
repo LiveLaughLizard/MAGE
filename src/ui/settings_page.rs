@@ -2,7 +2,7 @@
 //! by section, each with what it does and a control to change it: a switch, a row of
 //! choices, a list that opens for long ones (fonts, models), or a button for things
 //! that open or run (MCP servers, memory, reloading). The Providers section is the
-//! providers view itself. A search box finds a setting by name. Changes apply at once,
+//! providers view itself. A search box finds a setting by name. Most changes apply at once,
 //! as in `settings.rs`. Things done in a conversation (`/goal`, `/review`, `/export`…)
 //! are slash commands, not settings.
 
@@ -62,6 +62,8 @@ const SECTIONS: &[(&str, &str)] = &[
     ),
     ("Permissions", "What runs without asking"),
     ("Sandbox", "Where shell commands run"),
+    #[cfg(feature = "assist")]
+    ("Assist", "Interface and local command languages"),
     ("Extensions", "Skills, plugins, MCP servers"),
     ("Project", "This project's files and memory"),
     #[cfg(feature = "voice")]
@@ -214,7 +216,7 @@ impl MageView {
                 section: "Appearance",
                 title: "Sidebar",
                 help: "The panel beside the conversation: the session's files, todos, context and costs. ctrl-x b also toggles it.",
-                control: Control::Switch(self.sidebar_visible(window)),
+                control: Control::Switch(self.sidebar_visible(window, cx)),
             },
             Row {
                 key: "theme",
@@ -506,6 +508,25 @@ impl MageView {
             help: "Whether sandboxed commands can reach the network (to install packages, say).",
             control: Control::Switch(sandbox.network),
         });
+        #[cfg(feature = "assist")]
+        let assist = super::assist::labels();
+        #[cfg(feature = "assist")]
+        rows.extend([
+            Row {
+                key: "assist_ui_language",
+                section: "Assist",
+                title: assist.ui_language,
+                help: assist.ui_help,
+                control: Control::List(choices("assist_ui_language")),
+            },
+            Row {
+                key: "assist_language",
+                section: "Assist",
+                title: assist.command_language,
+                help: assist.command_help,
+                control: Control::List(choices("assist_language")),
+            },
+        ]);
         #[cfg(feature = "voice")]
         rows.push(Row {
             key: "speak_replies",
@@ -1411,6 +1432,8 @@ mod tests {
             "Agent",
             "Permissions",
             "Sandbox",
+            #[cfg(feature = "assist")]
+            "Assist",
             #[cfg(feature = "voice")]
             "Voice",
             "Access",

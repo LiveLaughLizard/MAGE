@@ -3,6 +3,8 @@
 use super::action::{Action, FOLDERS, app_id};
 use std::time::Duration;
 
+mod phrasebook;
+
 #[derive(Debug)]
 pub struct ScrollMemory {
     target: String,
@@ -47,7 +49,13 @@ impl Default for Context<'_> {
 }
 
 pub fn parse(text: &str) -> Result<Option<Action>, String> {
-    parse_with_context(text, "auto", &Context::default())
+    parse_with_context(text, &language(), &Context::default())
+}
+
+pub(super) fn language() -> String {
+    static LANGUAGE: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| super::configured_language(false));
+    LANGUAGE.clone()
 }
 
 pub fn parse_with_context(
@@ -110,9 +118,23 @@ fn spoken(text: &str) -> String {
     command.into()
 }
 
+pub(super) fn request_text(input: &str) -> &str {
+    let input = input.trim_start();
+    let command = input.strip_prefix("target ").unwrap_or(input).trim_start();
+    if ["type ", "paste ", "label "].iter().any(|prefix| {
+        command
+            .get(..prefix.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+    }) {
+        input
+    } else {
+        input.trim_end()
+    }
+}
+
 fn recognize(input: &str, locale: &str, context: &Context<'_>) -> Result<Option<Action>, String> {
     let input = input.trim_start();
-    for prefix in ["type ", "label "] {
+    for prefix in ["type ", "paste ", "label "] {
         if input
             .get(..prefix.len())
             .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
@@ -120,6 +142,8 @@ fn recognize(input: &str, locale: &str, context: &Context<'_>) -> Result<Option<
             let text = input[prefix.len()..].to_owned();
             return Ok(Some(if prefix == "type " {
                 Action::Type { text }
+            } else if prefix == "paste " {
+                Action::Paste { text }
             } else {
                 Action::Label {
                     text,
@@ -128,6 +152,9 @@ fn recognize(input: &str, locale: &str, context: &Context<'_>) -> Result<Option<
                 }
             }));
         }
+    }
+    if let Some(action) = phrasebook::lookup(input, locale) {
+        return Ok(Some(action));
     }
     let raw = spoken(input);
     let text = raw.trim_end_matches(['.', '!', '?']).trim_end();
@@ -140,6 +167,24 @@ fn recognize(input: &str, locale: &str, context: &Context<'_>) -> Result<Option<
         "auto" | "zh" | "zh-Hans" | "zh-Hant" | "zh-CN" | "zh-TW"
     ) {
         let chinese = text.trim_end_matches(['。', '！']);
+        // Whisper shares the two scripts. Only match whole phrasebook commands.
+        match chinese {
+            "向下滚动" | "往下滚动" | "往下滚" | "下滑" | "向下滾動" | "往下滾動" | "向下捲動"
+            | "往下捲動" => return Ok(Some(scroll(600))),
+            "向上滚动" | "往上滚动" | "往上滚" | "上滑" | "向上滾動" | "往上滾動" | "向上捲動"
+            | "往上捲動" => return Ok(Some(scroll(-600))),
+            "打开计算器" | "打開計算器" | "打開計算機" | "開啟計算機" => {
+                return Ok(Some(Action::Open {
+                    text: "calculator".into(),
+                }));
+            }
+            "打开浏览器" | "打開瀏覽器" | "開啟瀏覽器" => {
+                return Ok(Some(Action::Open {
+                    text: "browser".into(),
+                }));
+            }
+            _ => (),
+        }
         for prefix in ["打开", "打開", "开启", "開啟"] {
             if chinese
                 .strip_prefix(prefix)
@@ -184,6 +229,25 @@ fn recognize(input: &str, locale: &str, context: &Context<'_>) -> Result<Option<
         return Err("Missing command argument.".into());
     }
     Ok(Some(match verb {
+        "drag" => {
+            let mut parts = arg.split_whitespace();
+            let mut number = || {
+                parts
+                    .next()
+                    .and_then(|n| n.parse::<f64>().ok())
+                    .ok_or("Use drag X Y END_X END_Y.")
+            };
+            let action = Action::Drag {
+                x: number()?,
+                y: number()?,
+                to_x: number()?,
+                to_y: number()?,
+            };
+            if parts.next().is_some() {
+                return Err("Unexpected text after drag coordinates.".into());
+            }
+            action
+        }
         "open" => {
             let name = arg.strip_prefix("up ").unwrap_or(arg);
             let name = name
@@ -213,12 +277,17 @@ fn recognize(input: &str, locale: &str, context: &Context<'_>) -> Result<Option<
             }
         }
         "record" => {
+            let webm = arg.strip_prefix("webm ");
+            let arg = webm.unwrap_or(arg);
             let amount = arg
                 .strip_suffix(" seconds")
                 .or_else(|| arg.strip_suffix(" second"))
                 .unwrap_or(arg);
-            Action::Record {
-                seconds: amount.parse().map_err(|_| "Expected whole seconds.")?,
+            let seconds = amount.parse().map_err(|_| "Expected whole seconds.")?;
+            if webm.is_some() {
+                Action::RecordWebm { seconds }
+            } else {
+                Action::Record { seconds }
             }
         }
         "wait" => {
@@ -339,6 +408,39 @@ fn shortcut(text: &str, mac: bool) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_opensky_literal_catalogue() {
+        let mut seen = std::collections::HashSet::new();
+        for line in include_str!("fixtures/opensky-shortcuts.txt").lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            let mut fields = line.split('|');
+            let phrase = fields.next().unwrap();
+            let chord = fields.next().unwrap();
+            let mac = fields.next().unwrap_or(chord);
+            assert!(fields.next().is_none() && seen.insert(phrase));
+            for platform in ["linux", "windows", "macos"] {
+                let context = Context {
+                    platform,
+                    ..Context::default()
+                };
+                let expected = if platform == "macos" { mac } else { chord };
+                assert_eq!(
+                    parse_with_context(phrase, "en", &context),
+                    Ok(Some(press(expected))),
+                    "{phrase} on {platform}"
+                );
+                assert!(complete(phrase, "en", &context));
+                assert_eq!(
+                    parse_with_context(&format!("don't {phrase}"), "en", &context),
+                    Ok(None)
+                );
+            }
+        }
+        assert_eq!(seen.len(), 40);
+    }
 
     #[test]
     fn literal_payload_and_shortcut_grammar() {
@@ -467,8 +569,33 @@ mod tests {
             parse("record 15 seconds"),
             Ok(Some(Action::Record { seconds: 15 }))
         );
+        #[cfg(feature = "assist-webm")]
+        assert_eq!(
+            parse("record webm 3 seconds"),
+            Ok(Some(Action::RecordWebm { seconds: 3 }))
+        );
         assert_eq!(parse("scroll up a bit"), Ok(Some(scroll(-200))));
         assert_eq!(parse("scroll down 3000"), Ok(Some(scroll(3000))));
+        assert_eq!(
+            parse("paste 日本 "),
+            Ok(Some(Action::Paste {
+                text: "日本 ".into()
+            }))
+        );
+        assert!(!complete("paste text", "auto", &Context::default()));
+        assert!(serde_json::from_str::<Action>(r#"{"action":"paste","text":"x"}"#).is_err());
+        assert!(matches!(
+            parse("drag 5 10 15 20"),
+            Ok(Some(Action::Drag { .. }))
+        ));
+        for bad in [
+            "drag 1 2 3",
+            "drag 1 2 3 4 now",
+            "drag 5 6 5 6",
+            "drag 1 2 3 1001",
+        ] {
+            assert!(parse(bad).is_err());
+        }
     }
 
     #[test]

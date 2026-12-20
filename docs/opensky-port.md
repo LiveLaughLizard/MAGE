@@ -1,7 +1,13 @@
 # Porting OpenSky into MAGE in Rust
 
-**Implementation status:** [Assist setup, checks and remaining gates](assist.md).
-This is the target design, not a claim of feature parity.
+**Implementation status:** See the [Assist port ledger](assist.md#port-ledger) for current
+coverage by system and the [milestone crosswalk](#milestone-crosswalk) for acceptance gaps.
+Use [Assist setup](assist.md#enable-and-run) for actual commands and permissions.
+
+**How to read this design:** “Today” describes the historical OpenSky source, not what MAGE
+must reproduce. The MAGE design and example contracts are proposals. Evaluate the port against
+the safety constraints and exit tests below, not the presence of a particular module, dependency
+or OpenSky behavior. An unsupported operation must fail closed even if OpenSky had a fallback.
 
 **Decision proposed:** build one guarded desktop service inside MAGE. Give it a GPUI command bar, a
 scoped model client and a CLI. Do not embed Electron, translate `main.js` line by line, or give a
@@ -218,6 +224,16 @@ OpenSky splits `app/native.js`, `linux.js`, `gnome.js`, `gnome-portal.py`, `wayl
 target identity, user activity, injection, accessibility, shortcuts, clipboard and overlay
 separately. Return `Available`, `NeedsGrant`, `Unavailable(reason)` or `Revoked` per feature.
 Candidate Rust APIs below are feasibility work, **not** verified crate support.
+
+**Delivery decision:** full GNOME parity requires authorized input, not injection
+on every compositor. `portal bind` retains a temporary RemoteDesktop grant
+for reviewed frame and target comparisons only. Even a matching stream ID maps
+pointer coordinates, not the receiving surface. Keyboard delivery follows seat
+focus. Sway IPC and idle events cannot make a focus check and a portal send one
+operation. A user can intervene between them. Do not add a send after the guard,
+even with another confirmation. A safe backend must retain and invalidate the
+reviewed stream, reject stale target/activity generations at delivery and release
+held input on revocation. The implementation meets refusal, not control.
 
 | Target | OpenSky behavior | Rust implementation and ship gate |
 | --- | --- | --- |
@@ -506,7 +522,258 @@ Repeat while changing focus, pressing Escape, switching tabs and moving the poin
 receives input. Run with no API keys, no microphone, networking blocked and no automation utilities
 on `PATH`. This proves the most important boundary before model, audio or video work starts.
 
+### Milestone crosswalk
+
+The numbers refer to the [system inventory](#1-system-inventory) and matching ledger rows.
+These are examples of what still blocks each exit test, not a second backlog. Later features
+have landed out of order. None of the milestones has passed its **full** gate. In particular,
+the [isolated X11 checks](assist.md#verification) demonstrate specific interactions, not
+physical takeover protection or release readiness.
+
+| Gate | Systems | Implementation compared with the exit test |
+| --- | --- | --- |
+| M0 | 03–06, 11, 19 | Versioned 40-phrase catalogue and negations for three platform contexts; compiled Linux comparisons with OpenSky for 495 previews and 44 refusals; scripted observations and clock for stale, stopped, late and declined reviews. Native platform and live protocol fixtures remain. |
+| M1 | 01–04, 06, 17 | Independent tab-owned GPUI overlay, Linux above/all-workspace requests, tray re-registration, localized controls, literal typing, remote Stop, Pause, suspend detection, stale marker recovery and opt-in forwarding. After a model turn, 444 previews made no further POST. Xvfb checked shortcut conflicts and a private bus checked logind, browser and XDG dispatch. Real shell policy, physical lock transitions and broader app coverage remain. |
+| M2 | 07, 09–10 | X11 capture, regions, ordered frame IDs, full numbered map recheck, secure overlaps and XRes bar exclusion. Display selections reject changed, zero-area and overflowing bounds. Verify mixed-scale mapping, compositor repaint and independent overlay exclusion. |
+| M3 | 05, 08, 11 | GTK typing, Xvfb form events, US and German XKB groups, same-control drag, single-use XRes paste into an empty clipboard, modifier release, held-key and echo guards. The ordinary desktop tool supports profile status only. Reviewed tool effects, cross-control drag, occupied clipboard restoration, composed text and physical takeover stress remain. |
+| M4 | 04, 06, 09–12 | Multi-step and per-effect review, bounded AT-SPI, redacted GPUI step editing, migration, multi-field binding and dry runs. GTK checked an OpenSky-saved form workflow and explicit X11 client switches with fresh review. Xvfb checked EWMH and ICCCM frames. Other platforms and automatic target resolution remain. |
+| M5 | 03, 11, 13–14, 17 | Mock Chat Completions, Responses and Gemini, bounded filtered follow-ups, task UUID, argument-free proposal summaries, optional rates, fixed and accessibility-based pixel masks, token and upload limits and duplicate rejection. GTK verified a semantic transition and an ignored Enter. Answers remain unverified. Need broader semantics, richer sensitive-content detection, capability discovery and live validation. |
+| M6 | 03, 11, 18 | Typed marks, coded errors, indexed bounds and legacy descriptions, Bash completion, PTY cancellation and timeout, guarded slow X11 input, provider/model selection and Linux RAM-only follow-ups. Separate clients retained text without pixels or tools in three protocol fixtures. Idle line clients release the lease and report SIGINT. Full exit matrix, non-Linux continuity and native Windows exclusion tests remain. |
+| M7 | 07–11, 18 | Temporary grant checks, final-poll revocation and subscription-loss tests, display-addition invalidation, bounded ScreenCast preview and Sway target binding checks. Linked headless Sway delivered one fixture-authorized click. Continuous recording and production conditional input remain. Windows and Apple binding checks were not native builds. |
+| M8 | 13, 15–16 | Trained Kokoro, Moonshine Base, Wav2Vec2, Whisper, RTen classification and OCR, virtual CPAL playback/capture, latched stalls, default-device checks, bounded same-device recovery and mock duplex rejection. Settings, physical echo, routing behind stable aliases, live interruption, quality evaluation and an embedded VLM remain. See [test evidence](../TESTING.md#checked). |
+| M9 | 01–02, 12, 17, 19 | GIF recovery, exclusive writers, slow-source checks, optional silent AV1 WebM decoded with FFmpeg, in-window recording banner, reviewed deletion, local diagnostics, 67 bar locales and [Linux packaging](assist-packaging.md) with notices and dependency inventory. System-wide recording visibility, accessible setup, detailed messages, signing, platform packages and installation checks remain. |
+
+**Crosswalk audit (2026-12-20).** `just check-assist` includes the isolated
+screen CLI test and X11 form test. The run passed 163 Assist unit tests,
+14 CLI tests and both isolated tests. The private PipeWire registry test passed
+separately. The full Assist-feature binary passed 509 tests with eight opt-in
+cases excluded from that run. The `yolo` E2E run passed 60 cases and two
+separately enabled cases. The extracted Linux debug executable matched the
+tested binary; strict CycloneDX 1.5 validation accepted 768 components and
+rejected an invalid type. `MAGE_TEST_FFMPEG=1` also decodes the AV1
+track and checks RGB values. The virtual microphone captured 80,000 samples
+at 16 kHz with PulseAudio latency set to 140 ms. Three consecutive 150 ms
+Kokoro playback and capture checks also passed. Forcing 40 ms led to
+intermittent failure. This is not an acoustic echo or hardware takeover test.
+The table distinguishes outstanding implementation from tests that still need
+native systems, physical devices or authorized endpoints.
+
+**Overlay and workflow comparisons (2026-12-20).** With `../opensky` passed as
+the second argument, `tests/assist-window.sh` runs `app/visibility.js` against
+a recording window object. It compares the Linux requests to actual X11
+properties on the compiled GPUI overlay. The bar stays visible after the main
+window is unmapped; Escape removes only the overlay and `--show` reopens it.
+This checks EWMH requests, not whether a particular shell honors them.
+
+`tests/assist-form.sh` uses OpenSky's workflow writer. Its native parser rejects
+`switch window`; this is an intentional MAGE extension, not a claim that
+OpenSky imports it. The compiled CLI reviewed each switch, typed only into
+the second GTK window and switched back. Unmapping or moving the proposed
+destination during review prevented the switch. Resolution binds an exact
+title to one viewable client, PID, XRes owner and geometry; the server grab
+covers final revalidation and focus, not human review or repaint. Each switch
+invalidates old control numbers. The same fixture compares unconfigured
+planner and workflow exits, including both orders of mixed failing lines,
+with the real OpenSky CLI. This is not the entire exit matrix.
+
+**Regression run for the independent window (2026-12-20).** `just check-assist`
+passed 166 Assist unit tests and 14 CLI cases, plus the isolated screen and X11
+form cases. The full feature binary passed 512 unit tests, with eight ignored.
+All three ignored Assist cases passed separately: X11, private PipeWire
+removal and virtual Kokoro playback. The mock E2E runs passed 60 default
+and two gated cases. Ten upstream Node suites passed 224 tests with Electron
+installed locally. `tests/assist-upstream.cjs` matched 495 previews and 44 refusals.
+
+The compiled app registered again when the private tray watcher restarted.
+The GTK handoff checked Escape during review and switching tabs, not just
+closing an idle window. The provider fixture decoded a submitted PNG: both
+text fields were black outside the fixed mask and background pixels remained.
+Private Sway still refused injection. The unsigned Linux archive matched the
+tested binary and its 768-component CycloneDX 1.5 file passed strict validation.
+The unoptimized OCR run missed its deadline; building RTen and `ocrs` at
+opt-level 3 passed classification and OCR. The pinned float speech model
+produced a non-executing draft with transcription errors. A mismatched model
+failed the fixture's checksum preflight. These are not device accuracy tests.
+
+**Editor and desktop follow-up (2026-12-20).** OpenSky's `app/workflows.js`
+accepts typed save, list, delete and run requests. The graphical editor is a
+MAGE extension, not an upstream file format or an unattended executor.
+`tests/assist-window.sh` clicked through invalid literal rejection, save,
+reopen, replacement, CLI inspection and staging for preview. The store test
+also checked input binding, reorder, rename, stale saves and deletion.
+`tests/assist-handoff.bash` ran a parameterized workflow in a real GTK field
+with Spanish approval controls and checked that refusal did not repeat input.
+`tests/assist-reparent.sh` checked missing WM state, moved frames, ambiguous
+titles and successful focus under synthetic frames. It did not test a real
+window manager's activation policy or weaken overlay coverage checks.
+
+The first pass had ten label sets, including German, Spanish, French, Japanese
+and two Portuguese variants. The audio retry test checks one 50 ms retry for
+a busy device before starting, never replaying audio after a stream error.
+
+**Follow-up regressions (2026-12-20).** Formatting and `just check-assist`
+passed, including both Clippy configurations, 175 Assist unit tests, 14 CLI
+tests and isolated geometry and Xvfb tests. The full feature-enabled unit run
+passed 521 tests with eight ignored. All three ignored Assist unit tests passed
+separately: Xvfb, virtual narration and the private PipeWire daemon. GStreamer
+advertised 320×240 RGB; the Rust client selected that format and detected source
+removal with the daemon still running. This checks format discovery, not video
+frames. Both E2E runs passed (60 normal and two isolated). OpenSky passed 224
+tests; differential checks matched 495 previews and 44 refusals. The private
+Sway checks still refused input without atomic surface binding.
+
+### Desktop parity matrix (2026-12-20)
+
+These results supersede the earlier format-only, EWMH-only, ten-language
+and pre-start retry checks.
+
+The 2026-12-20 rerun passed `just check-assist`, 546 unit tests (12 ignored
+by default, including seven Assist cases run separately), 62 E2Es including
+both GUI cases, and 224 tests from the ten upstream parity suites. Differential
+checks matched 495 previews, 44 refusals, 67 phrase rows and 15 shared labels.
+The trained RTen checks used a private display and a virtual microphone.
+These results do not establish production compositor or hardware support.
+
+| Area | Implemented and compared locally | Remaining implementation | External verification |
+| --- | --- | --- | --- |
+| Wayland capture | Local preview for 1–60 seconds (default 10), up to four frames per second. Private PipeWire covered 17 shared-memory formats, HLG linear NV12, PQ tiled NV12 with modifier fallback, DRM timelines, rotation and AMD tiled and DCC BGRx. GPU tests covered four YUV layouts, full and limited BT.601/709/2020 and simulated device failure. Unit tests covered eight orientations, bounded affine previews, eight packed 10-bit layouts and BT.2020 HDR to SDR conversion. | The preview grant does not authorize saving a recording. Affine settings are local, not negotiated target coordinates. Unknown layouts and hidden links fail closed. | Check GNOME and KDE consent, monitor identity, HDR reference content, cadence, revocation under GPU load, hotplug, scaling, physical multi-GPU import, packed tiled YUV and other drivers. |
+| Wayland input | `portal bind X Y` checks one monitor, a native Sway client interior, geometry, identity, source serial, orientation and repeat pixels. The linked Sway 1.12 patch ran headlessly. An instrumented build rejected activity, revocation and replay and delivered exactly one framed primary click to an XDG client with fixture approval. | **No end-to-end input from MAGE.** A trusted backend and client transport must bind portal authorization and approval to the compositor's reviewed frame, surface, action and seat. Stock RemoteDesktop has no such operation. Other input sequences have no conditional implementation. | Stock Sway must continue refusing input. Once the bridge exists, test real consent, focus handoffs, revocation, lock, disconnect and display changes during review. |
+| X11 | Xvfb compared EWMH and ICCCM clients. Missing client lists permit a bounded anonymous-frame search. Normal client state, ownership, unique title, geometry and review guards still apply. | No guessing through opaque frames, incomplete ownership or non-ASCII legacy titles. No raising override. | Exercise production reparenting and tiling managers, overlays and multiple monitors. |
+| Audio | `listen` and `transcribe` discard partial audio and offer one same-route retake. `live` and `duplex` end the failed session before offering one freshly reviewed session with the same endpoint and device IDs. Nothing is replayed. A private PulseAudio monitor and WebSocket peer check separate sessions and the replacement turn. | No stitching, driver-queue reconstruction, route migration or recall of audio already transmitted. Playback-only narration does not record a turn. | Induce busy and invalidated callbacks on hardware. Check substitutions behind stable device aliases, gaps, echo, recognition accuracy and server-side handling of disconnected partial turns. |
+| Localization | All 67 bar locales include action labels, redacted workflow steps, common diagnostics, microphone and portal reviews, restart warnings and live progress. Tests exercise template values, 67 upstream phrase rows and 15 shared labels. | The CLI, remaining device-specific and protocol diagnostics and free-form provider content are not automatically translated. | Native speakers should check meaning, text fit, font fallback, right-to-left layout and approval wording. |
+
+**Capture boundary (2026-12-20).** The rerun passed 551 unit tests (13 ignored
+by default), the ignored kernel import test and 44 private PipeWire cases.
+Wrong-source and approved-source/removal checks ran for 17 shared-memory
+formats and five DMA-BUF configurations: linear NV12 from `udmabuf` and AMD
+GBM, delayed explicit NV12, tiled BGRx and two-plane DCC BGRx. The last two
+used GLES writes and EGL image import, not CPU mapping. These were private
+producers, not a live desktop. The timeline and modifier tests ran separately.
+
+Tests cover independent I420, YV12, NV12 and NV21 plane bounds, padded rows,
+chroma order, truncation, invalid descriptors and transport mismatches. The
+receiver checks the negotiated modifier and dimensions again. Only linear
+layouts enter CPU mapping, with readiness polling and `DMA_BUF_IOCTL_SYNC`.
+The GPU path requires the exact GBM plane count and EGL modifier. Explicit
+sync requires paired DRM descriptors, a bounded acquire wait and release after
+readback. Timeout, malformed blocks, resize and modifier substitution were
+tested. Portal closure was tested with synthetic events, not desktop consent.
+
+**Input boundary.** Sway 1.12's `sway-ipc(7)` documents `SYNC` as unsupported.
+Even an ordering barrier would not make a focus query and injection atomic.
+The installed KDE and COSMIC portal manifests advertise both ScreenCast and
+RemoteDesktop. This is not evidence of a working grant on Sway.
+The standard RemoteDesktop XML exposes `NotifyPointerMotionAbsolute` and
+`ConnectToEIS`, neither with a reviewed-surface precondition. Installing a
+different backend alone cannot close the race.
+
+In Sway 1.12, [`cursor.c`](https://github.com/swaywm/sway/blob/1.12/sway/input/cursor.c)
+resolves scene hits, including lock surfaces. The
+[`default seat operation`](https://github.com/swaywm/sway/blob/1.12/sway/input/seatop_default.c)
+can change focus or enter a grab during button handling. Keyboard routing
+is separate. A focused container ID alone cannot authorize either path.
+The private Sway rerun refused input even with stable focus.
+
+The [Sway click gate](../contrib/assist-sway/README.md) consumes one approval
+and rechecks the surface, focus, seat, pointer, activity and exact hit before
+synchronous wlroots delivery. The patch applied to Sway 1.12 and the affected
+translation units passed syntax checks. The private socket-pair test used real
+Wayland events but substituted grant consumption, Sway hit testing and policy.
+Cancellation, revocation, expiry, replay and stale reviews did not deliver
+clicks. This is not a running portal backend. Do not substitute a client-side
+check followed by an unconditional portal call, or retry uncertain delivery.
+
+OpenSky rejects `switch window` and does not expose equivalent Rust stream
+or audio recovery APIs. Those comparisons use equivalent local paths or
+known media, not upstream feature support. The Linux Assist build links
+the OS PipeWire client through Rust bindings, not a capture subprocess.
+Broader provider semantics, native adapters and release tooling still need
+implementation. Live accounts, native desktops and signing credentials
+require separate access.
+
+**Additional Linux evidence (2026-12-20).** `tests/assist-window.sh` exercised
+the compiled GPUI window, tray Stop and Pause on a private bus, stale approvals,
+language selectors, second-process `--show`, Setup, Suggest and Preview. The
+client could not forward an argument or show over a pending review. A simulated clip writer triggered
+the recording banner with the bar closed. Xvfb tested conflicting Ctrl-Alt-Pause
+grabs and the pause marker. `tests/assist-form.sh` tested an edited workflow with
+`--slow`, decoded the mock provider's actual PNG with FFmpeg and checked every masked
+pixel, rejected changed mask geometry and let a real 30-second approval expire.
+`tests/assist-pipewire.sh` now checks actual synthetic frames, an absent node,
+wrong links and removal. It does not capture a user's desktop.
+
+The same private GTK fixture actually ignored the first planner-proposed Enter:
+no retry and no follow-up POST. A separate task revealed a new `Continue` button
+and allowed one freshly reviewed observation. With external desktop helpers
+removed from the GUI's PATH, `tests/assist-handoff.bash` verified the first
+slice: one approved input, refusal after failed focus return and pointer movement,
+and cancellation on Escape and tab switch. This does not test a floating overlay.
+
+`tests/assist-vision.sh` verified Samoyed on a real dog photograph and an OCR
+mark at (500, 494.1) for a centered Continue label. `tests/assist-ctc.sh` captured
+synthetic speech on a private PulseAudio monitor and produced a draft containing
+“WHAT DOES THIS PROJECT DO” but misheard the wake phrase. Both used optimized
+RTen kernels. The separate Whisper wake-word fixture passed. These checks do
+not establish speech accuracy, command authorization or model distribution rights.
+
+**M6 evidence (2026-12-20).** In private Linux network and mount namespaces with
+an isolated 1024×768 Xvfb, `tests/assist.rs` ran the compiled Assist binary.
+`screen_geometry_matches_legacy_descriptions` compared `displays`, `display 0`
+and the JSON `screens` event, including origin `(0, 0)` and both dimensions.
+`bash_uses_the_installed_binary_for_local_suggestions` sourced `completions/mage.bash`
+in clean Bash and checked option and two-word suggestions plus a non-command
+argument. The idle line regression ran two requests interleaved with a second
+client and checked the `interrupted` event and exit 130 with stdin still open.
+`just check-assist` starts the screen test's own X server; it needs no inherited display.
+In a separate GTK/PTY run, a two-second review excluded another observer but
+allowed completion. A loopback mock received `ask` and `follow text` under distinct
+approvals. Only the first POST had an image; the second retained the prior text.
+Remote Stop cancelled the third review before a POST and released the lease.
+The expanded test used a named profile and model override with loopback Chat
+Completions, Responses and Gemini servers. Each received one visual turn,
+no further request for the 444 local previews, a tool-free `follow text` and
+a separately approved `--follow` from another process. Stop prevented a
+fourth request, and the owner removed the private socket. No live credentials
+or remote inference were used.
+These checks do not establish native Windows or macOS geometry or exclusion.
+
+The GPUI settings lists include all 67 phrasebook locales plus Automatic.
+The real GTK handoff test read `Listo` from MAGE after a successful reviewed
+action with `MAGE_ASSIST_UI_LANGUAGE=es-MX`. Listening, working and completion
+labels come from the upstream phrasebook. This does not translate the rest
+of the bar, the approval text or the accessibility tree into 67 languages.
+
+M5 requires one reviewed accessibility prediction for automatic input. For `expect_new`,
+`src/assist/executor.rs` checks absence before and after review and requires a unique
+actionable match after input. For `expect_focus`, the same previously unfocused control
+must acquire exclusive focus without moving or changing identity. Neither transition
+proves that the goal was met. The GTK ignored-Enter test above covers the no-retry case.
+
+On 2026-12-20, 196 upstream headless, language, approval, shortcut, completion
+and workflow tests passed at `dc0c17b3a07a682ae73b0eb2f984e7d8d613e21b`.
+`node tests/assist-upstream.cjs /path/to/mage ../opensky` compares OpenSky's
+actual `local()` with compiled MAGE previews. It matched 495 positive cases
+(including 404 phrases from 67 locale rows) and 44 refusals. This checks parsing,
+not input support. MAGE now accepts `--provider=ID`, `--model=ID` and a stream
+of nonblank requests by default. Unlike upstream, a control stream still requires
+explicit `--lines`; `-` keeps multiline text together as one request.
+
+`bash tests/assist-form.sh /path/to/mage ../opensky` also exercised import of
+a file saved by OpenSky's `workflow()` itself, duplicate refusal without modification,
+and parameterized GTK replay without persisting the supplied value. The focus
+test refused an already focused field before input and verified Shift+Tab against
+the first named field. The compiled MAGE counterpart in
+`tests/assist-provider.py` used local Chat Completions, Responses and Gemini endpoints.
+Each checked 444 offline previews and estimates of $0.000050, $0.000100 and $0.000150
+over three requests. The client waited for the owner socket to reach mode 0600 before
+connecting. These are fixture rates, not an account balance or a billing check.
+
 ### Concrete contracts for the first change
+
+This was the proposed starting layout, not a file checklist. For example, the running code
+uses `src/assist/mod.rs` and `src/assist/executor.rs` for session and execution logic,
+`src/assist/platform/` for desktop access and `tests/assist.rs` for CLI integration.
+The feature check is `just check-assist`; it complements rather than replaces `just check`.
 
 - `assist/mod.rs` exports only service commands, snapshots and safe outcomes. `controller.rs` owns
   the queue, one lease, cancellation, activity monitor and state transitions. No GPUI entities in

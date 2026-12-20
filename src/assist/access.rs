@@ -110,7 +110,10 @@ impl Bus {
             &(),
         )?;
         let mut active = None;
-        for app in apps.into_iter().take(MAX_NODES) {
+        if apps.len() > MAX_NODES {
+            return Err("The accessibility application list is incomplete.".into());
+        }
+        for app in apps {
             if !app.0.starts_with(':') || app.1.as_str() != ROOT {
                 continue;
             }
@@ -125,7 +128,10 @@ impl Bus {
                 continue;
             }
             let frames: Vec<Object> = self.read(&app, "GetChildren")?;
-            for frame in frames.into_iter().filter(|f| f.0 == app.0).take(MAX_NODES) {
+            if frames.len() > MAX_NODES {
+                return Err("The accessibility window list is incomplete.".into());
+            }
+            for frame in frames.into_iter().filter(|f| f.0 == app.0) {
                 if is_active(self.state(&frame)?)
                     && is_frame(&self.read::<String>(&frame, "GetRoleName")?)
                 {
@@ -167,11 +173,11 @@ impl Bus {
                 "Get",
                 &(ACCESSIBLE, "Name"),
             )?;
-            String::try_from(value)
-                .map_err(|e| e.to_string())?
-                .chars()
-                .take(256)
-                .collect()
+            let name = String::try_from(value).map_err(|e| e.to_string())?;
+            if name.chars().count() > 256 {
+                return Err("The accessibility label is too long to verify.".into());
+            }
+            name
         };
         let interfaces: Vec<String> = self.read(object, "GetInterfaces")?;
         let mut hash = DefaultHasher::new();
@@ -210,16 +216,17 @@ fn enqueue(
     children: Vec<Object>,
     seen: &mut HashSet<Object>,
     queue: &mut VecDeque<Object>,
-) {
+) -> Result<(), String> {
     for child in children {
-        if seen.len() >= MAX_NODES {
-            break;
-        }
         // Never follow an embedded application onto another bus connection.
         if child.0 == frame.0 && child.1.as_str() != ROOT && seen.insert(child.clone()) {
+            if seen.len() > MAX_NODES {
+                return Err("The accessibility tree exceeds the safe traversal limit.".into());
+            }
             queue.push_back(child);
         }
     }
+    Ok(())
 }
 
 fn discover(pid: u32, deadline: Instant) -> Result<Vec<Control>, String> {
@@ -250,7 +257,7 @@ fn discover(pid: u32, deadline: Instant) -> Result<Vec<Control>, String> {
         bus.read(&frame, "GetChildren")?,
         &mut seen,
         &mut queue,
-    );
+    )?;
     let mut result = Vec::new();
     while let Some(object) = queue.pop_front() {
         let state = bus.state(&object)?;
@@ -265,7 +272,7 @@ fn discover(pid: u32, deadline: Instant) -> Result<Vec<Control>, String> {
             role == "password text" || bus.read::<u32>(&object, "GetRole")? == PASSWORD_TEXT;
         match bus.control(&object, state, role, secure) {
             Ok(control) => result.push(control),
-            Err(error) if state & FOCUSED != 0 => return Err(error),
+            Err(error) if secure || state & FOCUSED != 0 => return Err(error),
             // Structural nodes need not implement Component.
             Err(_) => {}
         }
@@ -275,10 +282,10 @@ fn discover(pid: u32, deadline: Instant) -> Result<Vec<Control>, String> {
                 bus.read(&object, "GetChildren")?,
                 &mut seen,
                 &mut queue,
-            );
+            )?;
         }
     }
-    if !is_active(bus.state(&frame)?) {
+    if bus.active_frame(pid)? != frame {
         return Err("The accessibility window lost focus.".into());
     }
     Ok(result)
@@ -315,12 +322,13 @@ mod tests {
             ],
             &mut seen,
             &mut queue,
-        );
+        )
+        .unwrap();
         assert!(queue.is_empty());
         let children = (0..MAX_NODES + 10)
             .map(|n| object(":1.1", &format!("/child{n}")))
             .collect();
-        enqueue(&frame, children, &mut seen, &mut queue);
+        assert!(enqueue(&frame, children, &mut seen, &mut queue).is_err());
         assert_eq!(queue.len(), MAX_NODES - 1);
     }
 }

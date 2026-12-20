@@ -32,6 +32,54 @@ const PORT: u16 = 1455;
 /// Where the user manages their plan's usage.
 pub const MANAGE_USAGE: &str = "https://chatgpt.com/settings/usage";
 
+// The plan is shared across tabs. Never estimate it from local token counts.
+static WEEKLY: std::sync::Mutex<Option<Weekly>> = std::sync::Mutex::new(None);
+
+#[derive(Clone, Copy)]
+struct Weekly {
+    left: u8,
+    reset: Option<i64>,
+}
+
+impl Weekly {
+    fn remaining(self, now: i64) -> Option<u8> {
+        self.reset.is_none_or(|end| now < end).then_some(self.left)
+    }
+}
+
+pub fn weekly_remaining() -> Option<u8> {
+    WEEKLY
+        .lock()
+        .unwrap()
+        .and_then(|w| w.remaining(chrono::Utc::now().timestamp()))
+}
+
+fn weekly_headers(headers: &reqwest::header::HeaderMap) -> Option<Weekly> {
+    ["primary", "secondary"].into_iter().find_map(|slot| {
+        let get = |field: &str| {
+            headers
+                .get(format!("x-codex-{slot}-{field}"))?
+                .to_str()
+                .ok()
+        };
+        let minutes: i64 = get("window-minutes")?.parse().ok()?;
+        let used: f64 = get("used-percent")?.parse().ok()?;
+        if minutes != 7 * 24 * 60 || !(0.0..=100.0).contains(&used) {
+            return None;
+        }
+        Some(Weekly {
+            left: (100.0 - used).round() as u8,
+            reset: get("reset-at").and_then(|s| s.parse().ok()),
+        })
+    })
+}
+
+pub fn observe_limits(headers: &reqwest::header::HeaderMap) {
+    if let Some(window) = weekly_headers(headers) {
+        *WEEKLY.lock().unwrap() = Some(window);
+    }
+}
+
 /// The authorization server (tests use a local one).
 fn auth_base() -> String {
     std::env::var("MAGE_CHATGPT_AUTH_URL").unwrap_or_else(|_| AUTH_BASE.into())
@@ -313,6 +361,7 @@ pub async fn sign_in(http: &reqwest::Client, open: impl FnOnce(&str)) -> anyhow:
     saved.client_id = Some(client_id);
     saved.tokens = Some(tokens);
     save(&saved)?;
+    *WEEKLY.lock().unwrap() = None;
     Ok(email)
 }
 
@@ -362,6 +411,7 @@ pub async fn access_token() -> anyhow::Result<String> {
             {
                 saved.tokens = None;
                 save(&saved)?;
+                *WEEKLY.lock().unwrap() = None;
                 bail!("your ChatGPT sign-in has ended: {}", SIGN_IN_HINT);
             }
             // A network hiccup or an outage: keep the sign-in for next time.
@@ -394,6 +444,7 @@ pub struct Ended {
 /// Forgets the tokens at once (the registration is kept for the next sign-in).
 /// Returns what to revoke, when there was a sign-in.
 pub fn forget() -> anyhow::Result<Option<Ended>> {
+    *WEEKLY.lock().unwrap() = None;
     let mut saved = load();
     let Some(tokens) = saved.tokens.take() else {
         return Ok(None);
@@ -471,6 +522,25 @@ pub fn explain(code: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_report_a_weekly_balance_until_reset() {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert("x-codex-primary-window-minutes", "300".parse().unwrap());
+        h.insert("x-codex-primary-used-percent", "98".parse().unwrap());
+        assert!(weekly_headers(&h).is_none());
+        h.insert("x-codex-secondary-window-minutes", "10080".parse().unwrap());
+        h.insert("x-codex-secondary-used-percent", "26.8".parse().unwrap());
+        h.insert("x-codex-secondary-reset-at", "200".parse().unwrap());
+        let week = weekly_headers(&h).unwrap();
+        assert_eq!(week.remaining(199), Some(73));
+        assert_eq!(week.remaining(200), None);
+        h.insert("x-codex-secondary-used-percent", "NaN".parse().unwrap());
+        assert!(weekly_headers(&h).is_none());
+        h.insert("x-codex-primary-window-minutes", "10080".parse().unwrap());
+        h.insert("x-codex-primary-used-percent", "100".parse().unwrap());
+        assert_eq!(weekly_headers(&h).unwrap().left, 0);
+    }
 
     fn attempt() -> Attempt {
         Attempt {
