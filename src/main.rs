@@ -11,6 +11,8 @@
 
 mod acp;
 mod agent;
+#[cfg(feature = "assist")]
+mod assist;
 mod background;
 mod batch;
 mod browser;

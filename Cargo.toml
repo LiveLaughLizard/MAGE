@@ -141,6 +141,8 @@ strip = true
 #   cargo build --no-default-features --features cloud  no Chinese services
 #   cargo build --no-default-features                   air-gapped: local servers only
 [features]
+# The local desktop assistant is independent of the general desktop tool.
+assist = []
 # Code intelligence: one tree-sitter grammar per language.
 lang-rust = ["dep:tree-sitter-rust"]
 lang-typescript = ["dep:tree-sitter-typescript"]
