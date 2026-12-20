@@ -10,6 +10,11 @@ pub mod marks;
 pub mod ocr;
 pub mod planner;
 pub mod platform;
+pub mod record;
+#[cfg(feature = "assist-audio")]
+pub mod speak;
+#[cfg(feature = "assist-audio")]
+pub mod speech;
 pub mod targeting;
 pub mod workflow;
 
