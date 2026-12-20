@@ -132,6 +132,9 @@ The Linux test creates its own server; do not point tests at your live session.
 On December 20, 2026, an isolated GTK form on a private X server and session bus
 received `hello` after terminal review. A reviewed two-second capture emitted countdown
 events and one GIF, and saving, dry-running and deleting `Greeting` redacted its
-input in the preview. This checks the terminal path, not GUI approval with real windows.
+input in the preview. In a separate run the GPUI bar accepted `target type hello`,
+showed the screenshot and literal action, and reported completion after Ctrl-Shift-Y
+and a return to the GTK window. The GTK entry emitted the expected text. The isolated
+X11 regression test also rejects an extra round trip and unsolicited focus changes.
 
 For outstanding hardware checks see [TESTING.md](../TESTING.md).

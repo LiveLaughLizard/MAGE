@@ -185,7 +185,7 @@ impl Run<'_> {
             pause(3000)?;
         }
         let fresh = self.desktop.observe(Some(s.display))?;
-        if !s.same_target(&fresh) {
+        if !s.same_target(&fresh, self.handoff) {
             return Err("The desktop changed during review. Request a fresh observation.".into());
         }
         Ok(fresh)

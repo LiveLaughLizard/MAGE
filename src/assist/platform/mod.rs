@@ -19,6 +19,8 @@ pub struct Snapshot {
     geometry: (i16, i16, u16, u16),
     focus: u32,
     epoch: u64,
+    focus_events: u64,
+    configure_events: u64,
     keyboard: u64,
     state: u16,
 }
@@ -32,12 +34,15 @@ impl Snapshot {
             && self.geometry == other.geometry
             && self.focus == other.focus
             && self.epoch == other.epoch
+            && self.focus_events == other.focus_events
+            && self.configure_events == other.configure_events
             && self.keyboard == other.keyboard
             && self.pointer == other.pointer
             && self.state == other.state
     }
-    /// A trusted keyboard review may change the keyboard activity counter only.
-    pub fn same_target(&self, other: &Self) -> bool {
+    /// Explicit handoff permits one focus round trip and restacking for review.
+    /// The final window, geometry, pixels, pointer and display must still match.
+    pub fn same_target(&self, other: &Self, handoff: bool) -> bool {
         self.window == other.window
             && self.pid == other.pid
             && self.display == other.display
@@ -47,6 +52,9 @@ impl Snapshot {
             && self.geometry == other.geometry
             && self.focus == other.focus
             && self.epoch == other.epoch
+            && (self.focus_events == other.focus_events
+                || (handoff && other.focus_events.checked_sub(self.focus_events) == Some(1)))
+            && (self.configure_events == other.configure_events || handoff)
             && self.state == other.state
             && self.image == other.image
     }

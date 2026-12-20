@@ -19,6 +19,8 @@ pub struct Desktop {
     root: Window,
     pid_atom: Atom,
     epoch: Cell<u64>,
+    focus_events: Cell<u64>,
+    configure_events: Cell<u64>,
     keyboard: Cell<u64>,
     synthetic: Vec<u16>,
 }
@@ -109,6 +111,8 @@ impl Desktop {
             root,
             pid_atom,
             epoch: Cell::new(0),
+            focus_events: Cell::new(0),
+            configure_events: Cell::new(0),
             keyboard: Cell::new(0),
             synthetic,
         })
@@ -154,6 +158,18 @@ impl Desktop {
                 // Xvfb announces its initial mapping when the first XTEST key
                 // arrives. The guard re-resolves the plan before continuing.
                 Event::MappingNotify(_) => continue,
+                // FocusOut may also describe the pointer's path to the root.
+                // Count returns, not departures; every snapshot separately
+                // checks that the original window is actually focused.
+                Event::FocusOut(_) => continue,
+                Event::FocusIn(_) => {
+                    self.focus_events.set(self.focus_events.get() + 1);
+                    continue;
+                }
+                Event::ConfigureNotify(_) => {
+                    self.configure_events.set(self.configure_events.get() + 1);
+                    continue;
+                }
                 Event::XinputRawKeyPress(e) => (KEY_PRESS_EVENT, e.detail, e.sourceid),
                 Event::XinputRawKeyRelease(e) => (KEY_RELEASE_EVENT, e.detail, e.sourceid),
                 Event::XinputRawButtonPress(e) => (BUTTON_PRESS_EVENT, e.detail, e.sourceid),
@@ -230,6 +246,8 @@ impl Desktop {
         ensure!(pointer.same_screen, "pointer is on another X screen");
         self.drain(None)?;
         let (epoch, keyboard) = (self.epoch.get(), self.keyboard.get());
+        let (focus_events, configure_events) =
+            (self.focus_events.get(), self.configure_events.get());
         ensure!(
             u64::from(m.width) * u64::from(m.height) <= 33_554_432,
             "display exceeds capture limit"
@@ -270,7 +288,10 @@ impl Desktop {
         );
         self.drain(None)?;
         ensure!(
-            epoch == self.epoch.get() && keyboard == self.keyboard.get(),
+            epoch == self.epoch.get()
+                && keyboard == self.keyboard.get()
+                && focus_events == self.focus_events.get()
+                && configure_events == self.configure_events.get(),
             "desktop activity during capture"
         );
         Ok(Snapshot {
@@ -284,6 +305,8 @@ impl Desktop {
             geometry: (pos.dst_x, pos.dst_y, geo.width, geo.height),
             focus,
             epoch,
+            focus_events,
+            configure_events,
             keyboard,
             state: pointer.mask.into(),
         })
@@ -417,7 +440,10 @@ impl Desktop {
             );
             self.drain(None)?;
             ensure!(
-                self.epoch.get() == s.epoch && self.keyboard.get() == s.keyboard,
+                self.epoch.get() == s.epoch
+                    && self.keyboard.get() == s.keyboard
+                    && self.focus_events.get() == s.focus_events
+                    && self.configure_events.get() == s.configure_events,
                 "desktop activity interrupted input"
             );
             ensure!(!cancel.load(Ordering::SeqCst), "input cancelled");
@@ -646,6 +672,13 @@ mod tests {
         focus(desktop.root);
         focus(window);
         assert!(desktop.apply(&snapshot, &action, &cancel).is_err());
+        let returned = desktop.observe(None).unwrap();
+        assert!(!snapshot.same_target(&returned, false));
+        assert!(snapshot.same_target(&returned, true));
+        assert!(!snapshot.same_context(&returned));
+        focus(desktop.root);
+        focus(window);
+        assert!(!snapshot.same_target(&desktop.observe(None).unwrap(), true));
         let snapshot = desktop.observe(None).unwrap();
         desktop.apply(&snapshot, &action, &cancel).unwrap();
         let click = Action::Click {

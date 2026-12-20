@@ -499,6 +499,12 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 
 ## Checked
 
+- **2026-12-20 — Assist handoff.** In an isolated Xvfb session with AT-SPI, used
+  GPUI to review `target type hello`, approved once with Ctrl-Shift-Y and returned
+  to a disposable fullscreen GTK entry. Verified `hello` in the entry's change
+  signal and the completed GPUI status. Separately verified the CLI's two-second
+  GIF countdown and workflow dry-run redaction.
+
 - **2026-12-19 — Assist, Linux X11.** Used an isolated network namespace, session
   bus, Xvfb and disposable GTK entry. The CLI listed the display and AT-SPI entry,
   required the TTY challenge, and the form emitted changes through `hello`. In a
