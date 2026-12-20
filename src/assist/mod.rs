@@ -16,6 +16,8 @@ mod marks;
 mod ocr;
 pub mod planner;
 mod platform;
+#[cfg(target_os = "linux")]
+mod portal;
 mod record;
 #[cfg(feature = "assist-audio")]
 mod speak;
@@ -174,6 +176,12 @@ impl Session {
         let readonly = self.owner.starts_with("cli:observe:");
         if text == "help" {
             return Ok("displays · display N · observe · controls · show numbers · click N/NAME · point NAME · ask PROMPT · list workflows · stop".into());
+        }
+        #[cfg(target_os = "linux")]
+        if portal::wayland()
+            && (text == "displays" || text == "observe" || text.starts_with("read "))
+        {
+            return portal::observe(text);
         }
         if let Some(n) = text.strip_prefix("display ") {
             let d: usize = n.parse().map_err(|_| "Use a zero-based display number.")?;

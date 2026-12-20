@@ -145,7 +145,7 @@ strip = true
 #   cargo build --no-default-features                   air-gapped: local servers only
 [features]
 # The local desktop assistant is independent of the general desktop tool.
-assist = ["dep:x11rb", "dep:zbus", "dep:gif"]
+assist = ["dep:x11rb", "dep:zbus", "dep:gif", "dep:ashpd"]
 assist-audio = ["assist", "dep:cpal"]
 assist-ocr = ["assist", "dep:ocrs", "dep:rten"]
 # Code intelligence: one tree-sitter grammar per language.
@@ -215,6 +215,7 @@ gpui = { version = "=0.2.2", default-features = false, features = ["runtime_shad
 
 # The built-in sandbox: Landlock (file access) and namespaces (network).
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.12.3", optional = true, default-features = false, features = ["async-std"] }
 x11rb = { version = "0.13", features = ["xtest", "randr", "xinput"], optional = true }
 zbus = { version = "5", optional = true }
 landlock = "0.4"
