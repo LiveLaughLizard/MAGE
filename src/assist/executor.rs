@@ -51,6 +51,12 @@ fn controls(s: &Snapshot) -> Result<targeting::Snapshot, String> {
         Some(s.window.into()),
     )?;
     let mut controls = access::controls(s.pid)?;
+    if controls
+        .iter()
+        .any(|c| c.focused && c.rect.clip(bounds) != Some(c.rect))
+    {
+        return Err("The focused control is outside this display.".into());
+    }
     controls.retain(|c| c.rect.clip(bounds) == Some(c.rect));
     Ok(targeting::Snapshot {
         frame,
@@ -83,13 +89,37 @@ fn grid(s: &Snapshot, rect: Rect) -> Result<(f64, f64), String> {
     ))
 }
 
+fn require_user(name: &str) -> bool {
+    let label = name.to_lowercase();
+    [
+        "password",
+        "passcode",
+        "security code",
+        "credit card",
+        "card number",
+        "cvv",
+        "one-time code",
+        "authentication required",
+        "authorize payment",
+        "recovery phrase",
+        "private key",
+        "unlock keyring",
+        "administrator privileges",
+    ]
+    .iter()
+    .any(|s| label.contains(s))
+}
+
 fn check_input(a: &Action, map: &targeting::Snapshot, pointer: (i32, i32)) -> Result<(), String> {
     let focused = map
         .controls
         .iter()
         .filter(|c| c.focused)
         .collect::<Vec<_>>();
-    if focused.iter().any(|c| c.secure || !c.enabled || !c.visible) {
+    if focused
+        .iter()
+        .any(|c| c.secure || !c.enabled || !c.visible || require_user(&c.name))
+    {
         return Err("Unsafe focused control.".into());
     }
     match a {
@@ -110,7 +140,9 @@ fn check_input(a: &Action, map: &targeting::Snapshot, pointer: (i32, i32)) -> Re
                 },
                 _ => return Err("Incomplete position.".into()),
             };
-            map.hit(point)?;
+            if require_user(&map.hit(point)?.name) {
+                return Err("This control requires the user.".into());
+            }
         }
         _ => {}
     }
@@ -249,10 +281,15 @@ impl Run<'_> {
             } else {
                 planner::Planner::from_env()?
             };
-            let endpoint = std::env::var("MAGE_ASSIST_ENDPOINT")
-                .map_err(|_| "Configure MAGE_ASSIST_ENDPOINT.")?;
-            let url = reqwest::Url::parse(&endpoint).map_err(|_| "Invalid endpoint.")?;
-            let origin = url.origin().ascii_serialization();
+            let origin = client.origin();
+            let screen = controls(&observed)?;
+            if screen
+                .controls
+                .iter()
+                .any(|c| c.visible && (c.secure || require_user(&c.name)))
+            {
+                return Err("Cannot share a screen containing sensitive controls.".into());
+            }
             observed = self.approve(
                 &observed,
                 format!("Share this screenshot and prompt with {origin}?"),
@@ -297,8 +334,12 @@ impl Run<'_> {
             })?;
         }
         let mut result = "Completed.".to_string();
+        let deadline = Instant::now() + Duration::from_secs(120);
         for (index, step) in steps.iter().enumerate() {
             check()?;
+            if Instant::now() >= deadline {
+                return Err("Task deadline reached.".into());
+            }
             if index != 0 {
                 let current = self.desktop.observe(Some(observed.display))?;
                 if !observed.same_context(&current) {
@@ -307,7 +348,7 @@ impl Run<'_> {
                 observed = current;
             }
             result = self
-                .step(&mut observed, step, &mut numbers)
+                .step(&mut observed, step, &mut numbers, (index + 1, steps.len()))
                 .map_err(|e| format!("Step {}: {e}", index + 1))?;
         }
         if let [Step::Act(a)] = steps.as_slice() {
@@ -322,6 +363,7 @@ impl Run<'_> {
         s: &mut Snapshot,
         step: &Step,
         numbers: &mut Option<targeting::Numbers>,
+        position: (usize, usize),
     ) -> Result<String, String> {
         let mut named = None;
         let action = match step {
@@ -405,7 +447,18 @@ impl Run<'_> {
                     return Err("Unsafe or unknown input target.".into());
                 }
                 check_input(&action, &map, s.pointer)?;
-                let summary = describe(&action);
+                let description = match &action {
+                    Action::Type { text }
+                        if text.chars().count() > 160
+                            || text.chars().any(char::is_control)
+                            || require_user(text) =>
+                    {
+                        return Err("Enter sensitive, long or multiline text manually.".into());
+                    }
+                    Action::Type { text } => format!("Type “{}”", text.escape_debug()),
+                    _ => describe(&action),
+                };
+                let summary = format!("Step {}/{}: {description}", position.0, position.1);
                 let fresh = self.approve(s, summary)?;
                 let current = controls(&fresh)?;
                 check_input(&action, &current, fresh.pointer)?;
@@ -423,7 +476,13 @@ impl Run<'_> {
                     },
                     &CANCEL,
                 )?;
-                *s = self.desktop.observe(Some(fresh.display))?;
+                let after = self.desktop.observe(Some(fresh.display))?;
+                if position.0 < position.1
+                    && (fresh.window != after.window || fresh.pid != after.pid)
+                {
+                    return Err("Target changed after input. Remaining steps cancelled.".into());
+                }
+                *s = after;
             }
         }
         Ok("Completed.".into())
@@ -449,5 +508,18 @@ mod tests {
         });
         assert!(!summary.contains("private"));
         assert!(summary.contains('7'));
+    }
+
+    #[test]
+    fn sensitive_field_names_require_manual_interaction() {
+        for name in [
+            "Card Number",
+            "One-time code",
+            "Administrator privileges",
+            "Password:",
+        ] {
+            assert!(require_user(name));
+        }
+        assert!(!require_user("Project title"));
     }
 }

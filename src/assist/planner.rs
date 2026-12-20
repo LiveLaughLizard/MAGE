@@ -41,6 +41,9 @@ pub struct Planner {
 }
 
 impl Planner {
+    pub(super) fn origin(&self) -> String {
+        self.endpoint.origin().ascii_serialization()
+    }
     pub fn from_env() -> Result<Self, String> {
         let required = |name| {
             std::env::var(name)
