@@ -21,8 +21,10 @@
 use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -34,14 +36,43 @@ pub struct Settings {
 /// The largest picture the model is sent.
 const FIT: (u32, u32) = (1280, 800);
 
-/// Screen pixels per picture pixel, from the last screenshot (1 before one is taken).
-static SCALE: Mutex<f64> = Mutex::new(1.0);
+#[derive(Clone, Copy)]
+struct Geometry {
+    width: u32,
+    height: u32,
+    input_width: u32,
+    input_height: u32,
+}
+
+struct Frame {
+    backend: String,
+    captured: Instant,
+    geometry: Geometry,
+}
+
+/// Serialize legacy desktop calls so a late capture cannot restore invalidated geometry.
+/// Keep only metadata, never the screenshot itself.
+static FRAMES: Mutex<BTreeMap<String, Frame>> = Mutex::new(BTreeMap::new());
+const FRAME_LIFETIME: Duration = Duration::from_secs(120);
+
+/// Consume the previous frame even if this action or replacement capture fails.
+fn take_geometry(
+    frames: &mut BTreeMap<String, Frame>,
+    owner: &str,
+    backend: &str,
+) -> Option<Geometry> {
+    frames.retain(|_, frame| frame.captured.elapsed() < FRAME_LIFETIME);
+    frames
+        .remove(owner)
+        .filter(|frame| frame.backend == backend)
+        .map(|frame| frame.geometry)
+}
 
 pub fn spec() -> crate::providers::ToolSpec {
     crate::providers::ToolSpec {
         name: "desktop".into(),
         description: "Look at the user's screen and use the mouse and keyboard, for apps no other tool reaches. \
-            Take a `screenshot` first; positions are pixels in the last screenshot. `click` (button left, right \
+            Take a fresh `screenshot` before each click or move; positions are pixels in that screenshot. `click` (button left, right \
             or middle; double for a double click), `move`, `scroll` (dy: lines, positive is down), `type` text, \
             or press a `key` combination such as \"ctrl+s\", \"Return\" or \"alt+tab\". Take another screenshot to \
             check what happened. Each action asks the user first."
@@ -170,15 +201,15 @@ fn input_width(backend: &str) -> Option<f64> {
 }
 
 /// The screenshot scaled to fit, as PNG; and screen units per picture pixel.
-fn fit(bytes: &[u8], input_width: Option<f64>) -> anyhow::Result<(Vec<u8>, u32, u32, f64)> {
+fn fit(bytes: &[u8], input_width: Option<f64>) -> anyhow::Result<(Vec<u8>, Geometry)> {
     let picture = image::load_from_memory(bytes)?;
     let (w, h) = (picture.width(), picture.height());
     let ratio = (FIT.0 as f64 / w as f64)
         .min(FIT.1 as f64 / h as f64)
         .min(1.0);
     let (fw, fh) = (
-        ((w as f64) * ratio).round() as u32,
-        ((h as f64) * ratio).round() as u32,
+        ((w as f64) * ratio).round().max(1.0) as u32,
+        ((h as f64) * ratio).round().max(1.0) as u32,
     );
     let scaled = if ratio < 1.0 {
         picture.resize_exact(fw, fh, image::imageops::FilterType::Triangle)
@@ -187,18 +218,38 @@ fn fit(bytes: &[u8], input_width: Option<f64>) -> anyhow::Result<(Vec<u8>, u32, 
     };
     let mut png = Vec::new();
     scaled.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
-    let scale = input_width.unwrap_or(w as f64) / fw as f64;
-    Ok((png, fw, fh, scale))
+    let units = input_width.unwrap_or(w as f64) / w as f64;
+    anyhow::ensure!(units.is_finite() && units > 0.0, "invalid screen width");
+    Ok((
+        png,
+        Geometry {
+            width: fw,
+            height: fh,
+            input_width: (units * w as f64).round().max(1.0) as u32,
+            input_height: (units * h as f64).round().max(1.0) as u32,
+        },
+    ))
 }
 
 /// A position in the last screenshot, in screen units.
-fn at(input: &Value) -> anyhow::Result<(i64, i64)> {
-    let (x, y) = (input["x"].as_f64(), input["y"].as_f64());
+fn at(input: &Value, geometry: Option<Geometry>) -> anyhow::Result<(i64, i64)> {
+    let (x, y) = (input["x"].as_u64(), input["y"].as_u64());
     let (Some(x), Some(y)) = (x, y) else {
         anyhow::bail!("give the position as `x` and `y` (pixels in the last screenshot)");
     };
-    let scale = *SCALE.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(((x * scale).round() as i64, (y * scale).round() as i64))
+    let g = geometry.ok_or_else(|| anyhow::anyhow!("take a fresh screenshot first"))?;
+    anyhow::ensure!(
+        x < u64::from(g.width) && y < u64::from(g.height),
+        "position is outside the last screenshot"
+    );
+    let map = |pixel: u64, picture: u32, screen: u32| {
+        let value = (pixel as f64 * f64::from(screen) / f64::from(picture)).round() as i64;
+        value.min(i64::from(screen) - 1)
+    };
+    Ok((
+        map(x, g.width, g.input_width),
+        map(y, g.height, g.input_height),
+    ))
 }
 
 /// "ctrl+shift+t" as (modifiers, key).
@@ -268,7 +319,12 @@ fn evdev(name: &str) -> Option<u32> {
 }
 
 /// The program and arguments that do one action on `backend`.
-fn command(backend: &str, input: &Value) -> anyhow::Result<Vec<(String, Vec<String>)>> {
+fn command(
+    backend: &str,
+    input: &Value,
+    geometry: Option<Geometry>,
+) -> anyhow::Result<Vec<(String, Vec<String>)>> {
+    let at = |input: &Value| at(input, geometry);
     let action = input["action"].as_str().unwrap_or_default();
     let button = input["button"].as_str().unwrap_or("left");
     let double = input["double"].as_bool().unwrap_or(false);
@@ -528,23 +584,51 @@ fn sendkeys_combo(keys: &str) -> String {
 }
 
 /// Runs the `desktop` tool: the text for the model, and a screenshot when it took one.
-pub fn tool(settings: &Settings, input: &Value) -> anyhow::Result<(String, Vec<(String, String)>)> {
+pub fn tool(
+    owner: &str,
+    settings: &Settings,
+    input: &Value,
+) -> anyhow::Result<(String, Vec<(String, String)>)> {
+    let mut frames = FRAMES
+        .lock()
+        .map_err(|_| anyhow::anyhow!("desktop state is unavailable"))?;
+    let backend = backend(settings);
+    let geometry = take_geometry(&mut frames, owner, &backend);
     anyhow::ensure!(
         settings.enabled,
         "desktop control is off: [desktop] enabled = true in your config turns it on"
     );
-    let backend = backend(settings);
+    anyhow::ensure!(
+        !owner.trim().is_empty(),
+        "desktop control needs a session owner"
+    );
+    if settings.backend.as_deref() == Some("assist") {
+        drop(frames);
+        #[cfg(feature = "assist")]
+        anyhow::bail!("Use the local Assist bar for reviewed desktop requests.");
+        #[cfg(not(feature = "assist"))]
+        anyhow::bail!("the assist desktop backend is not built into this version of MAGE");
+    }
     if input["action"].as_str() == Some("screenshot") {
+        let captured = Instant::now();
         let shot = capture(&backend)?;
-        let (png, w, h, scale) = fit(&shot, input_width(&backend))?;
-        *SCALE.lock().unwrap_or_else(|e| e.into_inner()) = scale;
+        let (png, geometry) = fit(&shot, input_width(&backend))?;
+        let (w, h) = (geometry.width, geometry.height);
+        frames.insert(
+            owner.to_owned(),
+            Frame {
+                backend,
+                captured,
+                geometry,
+            },
+        );
         let data = base64::engine::general_purpose::STANDARD.encode(png);
         return Ok((
             format!("The screen ({w}×{h}; positions are in these pixels)."),
             vec![("image/png".into(), data)],
         ));
     }
-    for (program, args) in command(&backend, input)? {
+    for (program, args) in command(&backend, input, geometry)? {
         run(&program, &args)?;
     }
     Ok((
@@ -557,9 +641,16 @@ pub fn tool(settings: &Settings, input: &Value) -> anyhow::Result<(String, Vec<(
 mod tests {
     use super::*;
 
+    const DOUBLE: Geometry = Geometry {
+        width: 1280,
+        height: 800,
+        input_width: 2560,
+        input_height: 1600,
+    };
+
     #[test]
     fn actions_become_each_desktops_commands() {
-        *SCALE.lock().unwrap() = 2.0;
+        let command = |backend: &str, input: &Value| command(backend, input, Some(DOUBLE));
         let click = json!({"action": "click", "x": 10, "y": 20, "double": true});
         assert_eq!(
             command("x11", &click).unwrap(),
@@ -589,7 +680,79 @@ mod tests {
             )
             .is_err()
         );
-        *SCALE.lock().unwrap() = 1.0;
+    }
+
+    #[test]
+    fn positions_require_a_frame_and_stay_inside_it() {
+        let point = json!({"x": 1279, "y": 799});
+        assert!(at(&point, None).is_err());
+        assert_eq!(at(&point, Some(DOUBLE)).unwrap(), (2558, 1598));
+        for point in [
+            json!({"x": -1, "y": 0}),
+            json!({"x": 1280, "y": 0}),
+            json!({"x": 0, "y": 800}),
+            json!({"x": 1.5, "y": 0}),
+        ] {
+            assert!(at(&point, Some(DOUBLE)).is_err());
+        }
+    }
+
+    #[test]
+    fn geometry_is_single_use_and_bound_to_owner_backend_and_age() {
+        let mut frames = BTreeMap::new();
+        for owner in ["a", "b", "expired"] {
+            frames.insert(
+                owner.to_owned(),
+                Frame {
+                    backend: "x11".into(),
+                    captured: Instant::now(),
+                    geometry: DOUBLE,
+                },
+            );
+        }
+        frames.get_mut("expired").unwrap().captured -= FRAME_LIFETIME;
+        assert!(take_geometry(&mut frames, "other", "x11").is_none());
+        assert!(take_geometry(&mut frames, "expired", "x11").is_none());
+        assert!(take_geometry(&mut frames, "a", "wayland").is_none());
+        assert!(take_geometry(&mut frames, "a", "x11").is_none());
+        assert!(take_geometry(&mut frames, "b", "x11").is_some());
+        assert!(take_geometry(&mut frames, "b", "x11").is_none());
+    }
+
+    #[test]
+    fn failed_refresh_only_invalidates_its_owner() {
+        let settings = Settings {
+            enabled: true,
+            backend: Some("test-unavailable".into()),
+        };
+        for owner in ["refresh-a", "refresh-b"] {
+            FRAMES.lock().unwrap().insert(
+                owner.into(),
+                Frame {
+                    backend: "test-unavailable".into(),
+                    captured: Instant::now(),
+                    geometry: DOUBLE,
+                },
+            );
+        }
+        assert!(tool("refresh-a", &settings, &json!({"action": "screenshot"})).is_err());
+        let mut frames = FRAMES.lock().unwrap();
+        let a = frames.remove("refresh-a");
+        let b = frames.remove("refresh-b");
+        drop(frames);
+        assert!(a.is_none());
+        assert_eq!(b.unwrap().geometry.input_width, 2560);
+    }
+
+    #[cfg(not(feature = "assist"))]
+    #[test]
+    fn unavailable_assist_never_falls_back() {
+        let settings = Settings {
+            enabled: true,
+            backend: Some("assist".into()),
+        };
+        let error = tool("assist-test", &settings, &json!({"action": "invalid"})).unwrap_err();
+        assert!(error.to_string().contains("not built"));
     }
 
     #[test]
@@ -607,10 +770,17 @@ mod tests {
         image::DynamicImage::ImageRgb8(picture)
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        let (_, w, h, scale) = fit(&png, None).unwrap();
-        assert_eq!((w, h, scale), (1280, 800, 2.0));
+        let (_, g) = fit(&png, None).unwrap();
+        assert_eq!(
+            (g.width, g.height, g.input_width, g.input_height),
+            (1280, 800, 2560, 1600)
+        );
         // A Retina Mac clicks in points: half the pixels.
-        assert_eq!(fit(&png, Some(1280.0)).unwrap().3, 1.0);
+        let (_, retina) = fit(&png, Some(1280.0)).unwrap();
+        assert_eq!(
+            at(&json!({"x": 100, "y": 60}), Some(retina)).unwrap(),
+            (100, 60)
+        );
     }
 
     /// The real thing on an X server of its own (never the user's desktop):
@@ -629,6 +799,7 @@ mod tests {
             enabled: true,
             backend: Some("x11".into()),
         };
+        let tool = |settings: &Settings, input: &Value| tool("x11-test", settings, input);
         let (text, images) = tool(&settings, &json!({"action": "screenshot"})).unwrap();
         assert!(text.contains("1280×800"), "{text}");
         assert_eq!(images[0].0, "image/png");
@@ -646,7 +817,12 @@ mod tests {
 
     #[test]
     fn it_does_nothing_while_off() {
-        let error = tool(&Settings::default(), &json!({"action": "screenshot"})).unwrap_err();
+        let error = tool(
+            "off-test",
+            &Settings::default(),
+            &json!({"action": "screenshot"}),
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("enabled = true"));
     }
 }

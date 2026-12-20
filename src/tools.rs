@@ -1288,22 +1288,25 @@ pub async fn run_with_images(
             })
         }
         "desktop" => {
+            let owner = ctx.session_id.clone();
             let (settings, input) = (ctx.config.desktop.clone(), input.clone());
-            tokio::task::spawn_blocking(move || crate::desktop_control::tool(&settings, &input))
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|r| r)
-                .map(|(text, images)| {
-                    let mut output = ToolOutput::ok(
-                        text,
-                        ToolMeta {
-                            title: title.clone(),
-                            ..Default::default()
-                        },
-                    );
-                    output.images = images;
-                    output
-                })
+            tokio::task::spawn_blocking(move || {
+                crate::desktop_control::tool(&owner, &settings, &input)
+            })
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|r| r)
+            .map(|(text, images)| {
+                let mut output = ToolOutput::ok(
+                    text,
+                    ToolMeta {
+                        title: title.clone(),
+                        ..Default::default()
+                    },
+                );
+                output.images = images;
+                output
+            })
         }
         "browser" => crate::browser::run(input, &ctx.browser)
             .await
