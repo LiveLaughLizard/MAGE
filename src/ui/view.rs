@@ -302,6 +302,8 @@ pub struct MageView {
     pub(super) selection: Selection,
     pub(super) session: Session,
     pub(super) input: Entity<TextInput>,
+    #[cfg(feature = "assist")]
+    pub(super) assist: Option<super::assist::Bar>,
     /// The transcript, virtualized: only entries on screen are laid out.
     pub(super) scroll: ListState,
     /// The session the transcript list was built for, and how many entries it had.
@@ -500,6 +502,8 @@ impl MageView {
             selection,
             session,
             input,
+            #[cfg(feature = "assist")]
+            assist: None,
             transcript_for: (String::new(), 0),
             transcript: Default::default(),
             tool_page: None,
@@ -653,6 +657,11 @@ impl MageView {
         // An open dialog keeps the keyboard (e.g. the recovery picker at startup).
         if let Some((picker, _)) = &self.picker {
             window.focus(&picker.focus_handle(cx));
+            return;
+        }
+        #[cfg(feature = "assist")]
+        if let Some(bar) = &self.assist {
+            window.focus(&bar.input.focus_handle(cx));
             return;
         }
         window.focus(&self.input.focus_handle(cx));
@@ -3365,6 +3374,10 @@ impl MageView {
     }
 
     fn restore_active(&mut self, id: u64, tab: TabState, cx: &mut Context<Self>) {
+        #[cfg(feature = "assist")]
+        {
+            self.assist = None;
+        }
         self.tab_id = id;
         self.session = tab.session;
         tab.model_choice

@@ -2,6 +2,8 @@
 //! home screen with the logo and prompt, a session screen with the transcript,
 //! prompt and sidebar, and keyboard-driven dialogs.
 
+#[cfg(feature = "assist")]
+mod assist;
 mod attach;
 mod extensions;
 mod input;
@@ -169,6 +171,13 @@ fn bind_keys(cx: &mut App) {
     picker::bind_keys(cx);
     providers::bind_keys(cx);
     let ws = Some("Workspace");
+    #[cfg(feature = "assist")]
+    if *assist::ENABLED {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-x j", assist::ToggleAssist, ws),
+            KeyBinding::new("ctrl-shift-y", assist::ApproveAssist, Some("AssistReview")),
+        ]);
+    }
     let prompt = Some("Prompt");
     cx.bind_keys([
         KeyBinding::new("ctrl-,", OpenSettings, ws),

@@ -144,6 +144,10 @@ impl MageView {
     }
 
     fn render_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(feature = "assist")]
+        if let Some(bar) = &self.assist {
+            return bar.render(self.tab_id, cx);
+        }
         let agent = self.selection.agent;
         let agent_color = theme::agent_color(agent);
         let (model, provider) = self.model_label();
@@ -494,6 +498,13 @@ impl MageView {
                 .child(div().text_color(theme::text()).child(k))
                 .child(div().text_color(theme::muted()).child(label))
         };
+        #[cfg(feature = "assist")]
+        if *assist::ENABLED {
+            column = column.child(
+                key("ctrl+x j", "desktop assist")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_assist(window, cx))),
+            );
+        }
         column = column.child(
             div()
                 .flex()
@@ -1991,6 +2002,11 @@ impl Render for MageView {
             .on_action(cx.listener(|this, _: &CycleEffort, _, cx| this.cycle_effort(cx)))
             .on_action(cx.listener(|this, _: &CycleRecentModel, _, cx| this.cycle_recent_model(cx)))
             .on_action(cx.listener(|this, _: &Interrupt, window, cx| {
+                #[cfg(feature = "assist")]
+                if this.assist.is_some() {
+                    this.toggle_assist(window, cx);
+                    return;
+                }
                 if this.tool_page.is_some()
                     && this.diff_view.is_none()
                     && this.settings_page.is_none()
@@ -2041,6 +2057,12 @@ impl Render for MageView {
                 cx.listener(|this, _: &CloseTabArmed, window, cx| this.close_tab_armed(window, cx)),
             )
             .child(self.render_title_bar(window, cx));
+        #[cfg(feature = "assist")]
+        if *assist::ENABLED {
+            root = root.on_action(cx.listener(|this, _: &assist::ToggleAssist, window, cx| {
+                this.toggle_assist(window, cx);
+            }));
+        }
         #[cfg(feature = "voice")]
         {
             root =
