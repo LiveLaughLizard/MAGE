@@ -14,6 +14,23 @@ and how it feels to use.
 - Remove nothing silently: an item leaves the list only by being checked or by the
   feature being removed.
 
+## Desktop Assist
+
+Use `nix-shell --run 'just check-assist'` and [the port ledger](docs/assist.md).
+Use disposable accounts, test documents and fake credentials for input and review.
+
+- [ ] Test a physical multi-monitor X11 session: change layout during review, move
+  the pointer, switch focus mid-batch and unplug a monitor. Check that no further
+  input reaches either window. Try rotated displays and non-US layouts.
+- [ ] On Wayland, call `observe`, decline the selector, then choose a test image.
+  Confirm the crop is correct and that XWayland input cannot be triggered.
+- [ ] Run real pinned OCR models and test microphone capture and playback against
+  loopback services. Stop during capture, transport and playback; verify no draft
+  is sent to the planner. Check the compatible endpoint against a live opt-in model.
+- [ ] Test clipboard expiry, activation of installed apps, recording stop/disk full,
+  setup, review timeouts and close/reopen in a real desktop session. Native Windows
+  and macOS control and realtime speech are not implemented; do not advertise them.
+
 ## Token efficiency
 
 In the dev shell, run `cargo test --features yolo --test e2e chatgpt_input_efficiency -- --nocapture`.
@@ -481,6 +498,13 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   in GitHub Actions.
 
 ## Checked
+
+- **2026-12-19 — Assist, Linux X11.** Used an isolated network namespace, session
+  bus, Xvfb and disposable GTK entry. The CLI listed the display and AT-SPI entry,
+  required the TTY challenge, and the form emitted changes through `hello`. In a
+  separate Xvfb GPUI window, checked Ctrl-X J, typing and submitting `help`,
+  Escape, reopen and toggle using screenshots and OCR. This is not a physical
+  takeover, hardware audio, real OCR model or live provider test.
 
 - 2026-12-19 **Grouped tools and usage notices on Linux.** In a GPUI window
   under Xvfb, opened three grouped commands, dragged the scrollbar through 75

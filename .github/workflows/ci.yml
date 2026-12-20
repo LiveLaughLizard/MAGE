@@ -29,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake clang git jq \
+            pkg-config cmake clang git jq xvfb xkb-data \
             libfontconfig-dev libfreetype-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libx11-xcb-dev libxcb1-dev libvulkan1 \
@@ -53,6 +53,9 @@ jobs:
 
       - name: Format, lint and test every build type
         run: just check
+
+      - name: Check the optional desktop assistant on an isolated display
+        run: just check-assist
 
   # macOS and Windows: build, lint and test (mage's main platform is Linux; these
   # catch breakage until they're tested on real machines).
