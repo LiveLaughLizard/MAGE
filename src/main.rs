@@ -12,7 +12,7 @@
 mod acp;
 mod agent;
 #[cfg(feature = "assist")]
-mod assist;
+pub mod assist;
 mod background;
 mod batch;
 mod browser;
@@ -820,6 +820,10 @@ fn main() {
     let raw: Vec<String> = std::env::args().collect();
     if raw.get(1).map(String::as_str) == Some(sandbox::HELPER) {
         sandbox::run_helper(&raw[2..]);
+    }
+    #[cfg(feature = "assist")]
+    if raw.get(1).map(String::as_str) == Some("assist") {
+        std::process::exit(assist::run(raw.into_iter().skip(2).collect()));
     }
     if matches!(raw.get(1).map(String::as_str), Some("--version" | "-V")) {
         println!("mage {}", env!("CARGO_PKG_VERSION"));

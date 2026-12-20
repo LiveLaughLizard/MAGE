@@ -378,7 +378,17 @@ impl Desktop {
         })
     }
 
-    pub fn apply(
+    pub(in crate::assist) fn inject(
+        &self,
+        permit: crate::assist::executor::Permit<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let (snapshot, action) = permit.consume()?;
+        self.execute(snapshot, action, cancel).map_err(error)
+    }
+
+    #[cfg(test)]
+    fn apply(
         &self,
         expected: &Snapshot,
         action: &Action,

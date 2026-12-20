@@ -69,7 +69,11 @@ impl Desktop {
     pub fn supports(&self, _: &Action) -> bool {
         false
     }
-    pub fn apply(&self, _: &Snapshot, _: &Action, _: &AtomicBool) -> Result<(), String> {
+    pub(super) fn inject(
+        &self,
+        _: super::executor::Permit<'_>,
+        _: &AtomicBool,
+    ) -> Result<(), String> {
         match self.0 {}
     }
 }
