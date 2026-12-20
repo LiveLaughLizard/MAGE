@@ -11,6 +11,8 @@ mod executor;
 pub mod frame;
 #[cfg(target_os = "linux")]
 mod launch;
+#[cfg(feature = "assist-audio")]
+mod live;
 mod marks;
 #[cfg(feature = "assist-ocr")]
 mod ocr;
@@ -208,6 +210,27 @@ impl Session {
         }
         if let Some(answer) = workflow::command(root, text)? {
             return Ok(answer);
+        }
+        #[cfg(feature = "assist-audio")]
+        if let Some(value) = text.strip_prefix("live ") {
+            let seconds = value
+                .parse::<u8>()
+                .ok()
+                .filter(|s| (1..=10).contains(s))
+                .ok_or("Use live 1–10.")?;
+            let destination = live::destination()?;
+            if !review(format!(
+                "Stream up to {seconds}s of live microphone audio to {destination}, then play a reply aloud? No actions will be performed."
+            )) {
+                return Err("Live voice declined.".into());
+            }
+            check()?;
+            if !progress(format!(
+                "Live voice · up to {seconds}s on microphone, then playback. Stop cancels."
+            )) {
+                return Err("Voice client closed.".into());
+            }
+            return live::converse(seconds).map(|s| format!("Voice reply (not executed): {s}"));
         }
         #[cfg(feature = "assist-audio")]
         if let Some(words) = text.strip_prefix("say ") {

@@ -1,6 +1,28 @@
 //! One explicit microphone request produces a draft, never an action or an approval.
 //! The caller must show the local destination before capture and ask for manual review.
 
+#[cfg(feature = "assist-audio")]
+static SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(not(feature = "assist-audio"))]
+pub fn stream(_seconds: u8, _tx: tokio::sync::mpsc::Sender<Vec<u8>>) -> Result<(), String> {
+    Err("Microphone capture requires a build with assist-audio.".into())
+}
+
+/// Run on a blocking worker. Each message holds 20 ms of mono 24 kHz PCM16 LE.
+#[cfg(feature = "assist-audio")]
+pub fn stream(seconds: u8, tx: tokio::sync::mpsc::Sender<Vec<u8>>) -> Result<(), String> {
+    let _session = SESSION.try_lock().map_err(|_| "Voice capture is busy.")?;
+    let duration = duration(seconds)?;
+    let mut sent = 0;
+    capture(
+        duration,
+        || tx.is_closed(),
+        |clip, rate| send_frames(clip, rate, &mut sent, &tx),
+    )?;
+    Ok(())
+}
+
 #[cfg(not(feature = "assist-audio"))]
 pub fn listen(_seconds: u8) -> Result<String, String> {
     Err("Microphone capture requires a build with assist-audio.".into())
@@ -8,14 +30,12 @@ pub fn listen(_seconds: u8) -> Result<String, String> {
 
 #[cfg(feature = "assist-audio")]
 pub fn listen(seconds: u8) -> Result<String, String> {
-    use std::sync::Mutex;
-
-    static SESSION: Mutex<()> = Mutex::new(());
     let _session = SESSION.try_lock().map_err(|_| "Voice capture is busy.")?;
     let duration = duration(seconds)?;
     check_idle()?;
     let url = endpoint(&std::env::var("MAGE_ASSIST_WHISPER_PORT").unwrap_or_default())?;
-    let samples = capture(duration)?;
+    let (clip, rate) = capture(duration, || false, |_, _| Ok(()))?;
+    let samples = resample(&clip.read(), rate);
     check_idle()?;
     if !audible(&samples) {
         return Err("No speech detected.".into());
@@ -103,12 +123,104 @@ fn check_idle() -> Result<(), String> {
     Ok(())
 }
 
+// A single writer publishes an immutable prefix. The entire bounded recording
+// fits, so the callback never waits for the worker or overwrites unread audio.
+#[cfg(any(feature = "assist-audio", test))]
+struct Clip {
+    samples: Vec<std::sync::atomic::AtomicU32>,
+    len: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(any(feature = "assist-audio", test))]
+impl Clip {
+    fn new(limit: usize) -> Self {
+        Self {
+            samples: (0..limit).map(|_| 0.into()).collect(),
+            len: 0.into(),
+        }
+    }
+
+    fn append(&self, input: impl Iterator<Item = f32>) {
+        use std::sync::atomic::Ordering;
+        let mut n = self.len.load(Ordering::Relaxed);
+        for (slot, value) in self.samples[n..].iter().zip(input) {
+            slot.store(value.to_bits(), Ordering::Relaxed);
+            n += 1;
+        }
+        self.len.store(n, Ordering::Release);
+    }
+
+    fn available(&self) -> usize {
+        self.len.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn sample(&self, index: usize) -> f32 {
+        f32::from_bits(self.samples[index].load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    #[cfg(feature = "assist-audio")]
+    fn read(&self) -> Vec<f32> {
+        (0..self.samples.len()).map(|i| self.sample(i)).collect()
+    }
+}
+
+#[cfg(any(feature = "assist-audio", test))]
+fn send_frames(
+    clip: &Clip,
+    rate: u32,
+    sent: &mut u64,
+    tx: &tokio::sync::mpsc::Sender<Vec<u8>>,
+) -> Result<(), String> {
+    use tokio::sync::mpsc::error::TrySendError;
+    let available = clip.available();
+    let rate = u64::from(rate);
+    // Absolute sample positions keep fractional rates aligned across callbacks.
+    while (*sent + 480) * rate <= available as u64 * 24_000 {
+        let mut frame = Vec::with_capacity(960);
+        for i in *sent..*sent + 480 {
+            let position = i * rate;
+            let low = (position / 24_000) as usize;
+            let fraction = position % 24_000;
+            if fraction != 0 && low + 1 == available && available < clip.samples.len() {
+                return Ok(());
+            }
+            let a = clip.sample(low);
+            let b = clip.sample((low + 1).min(available - 1));
+            let sample = a + (b - a) * (fraction as f32 / 24_000.0);
+            if !sample.is_finite() {
+                return Err("Invalid microphone sample.".into());
+            }
+            frame.extend(((sample * 32768.0) as i16).to_le_bytes());
+        }
+        tx.try_send(frame).map_err(|e| match e {
+            TrySendError::Full(_) => "Microphone stream overflow.",
+            TrySendError::Closed(_) => "Voice capture cancelled.",
+        })?;
+        *sent += 480;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "assist-audio")]
-fn capture(duration: std::time::Duration) -> Result<Vec<f32>, String> {
+fn capture(
+    duration: std::time::Duration,
+    closed: impl Fn() -> bool,
+    mut consume: impl FnMut(&Clip, u32) -> Result<(), String>,
+) -> Result<(std::sync::Arc<Clip>, u32), String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
     use std::time::{Duration, Instant};
 
+    let check = || -> Result<(), String> {
+        if closed() {
+            return Err("Voice capture cancelled.".into());
+        }
+        check_idle()
+    };
+    check()?;
     let device = cpal::default_host()
         .default_input_device()
         .ok_or("No default microphone is available.")?;
@@ -119,40 +231,37 @@ fn capture(duration: std::time::Duration) -> Result<Vec<f32>, String> {
     if !(8_000..=192_000).contains(&rate) || channels == 0 {
         return Err("Unsupported microphone configuration.".into());
     }
-    // Unlike continuous dictation, one fixed-size clip fits in a single buffer.
-    // Move it out exactly once; never block, grow the buffer or infer on the callback.
     let limit = rate as usize * duration.as_secs() as usize;
-    let mut samples = Vec::with_capacity(limit);
-    let (tx, rx) = sync_channel(1);
-    let errors = tx.clone();
+    let clip = Arc::new(Clip::new(limit));
+    let writer = clip.clone();
+    let failed = Arc::new(AtomicBool::new(false));
+    let malformed = failed.clone();
+    let errors = failed.clone();
     macro_rules! input {
         ($t:ty) => {
             device.build_input_stream::<$t, _, _>(
                 config,
                 move |data: &[$t], _| {
-                    if samples.capacity() == 0 {
+                    if !data.len().is_multiple_of(channels) {
+                        malformed.store(true, Ordering::Relaxed);
                         return;
                     }
-                    for frame in data.chunks_exact(channels) {
+                    writer.append(data.chunks_exact(channels).map(|frame| {
                         let sum = frame
                             .iter()
                             .map(|s| cpal::Sample::to_sample::<f32>(*s))
                             .sum::<f32>();
-                        samples.push(sum / channels as f32);
-                        if samples.len() == limit {
-                            let _ = tx.try_send(Ok(std::mem::take(&mut samples)));
-                            break;
-                        }
-                    }
+                        sum / channels as f32
+                    }));
                 },
                 move |_| {
-                    let _ = errors.try_send(Err("Microphone stream failed."));
+                    errors.store(true, Ordering::Relaxed);
                 },
                 None,
             )
         };
     }
-    check_idle()?;
+    check()?;
     let stream = match supported.sample_format() {
         cpal::SampleFormat::F32 => input!(f32),
         cpal::SampleFormat::I16 => input!(i16),
@@ -161,19 +270,30 @@ fn capture(duration: std::time::Duration) -> Result<Vec<f32>, String> {
         _ => return Err("Unsupported microphone sample format.".into()),
     }
     .map_err(|e| e.to_string())?;
-    check_idle()?;
+    check()?;
     stream.play().map_err(|e| e.to_string())?;
+    // Allow device startup latency, never extra samples beyond the requested clip.
     let deadline = Instant::now() + duration + Duration::from_millis(500);
-    let clip = loop {
-        check_idle()?;
-        match rx.recv_timeout(Duration::from_millis(20)) {
-            Ok(result) => break result?,
-            Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
-            Err(_) => return Err("The microphone stopped delivering samples.".into()),
+    loop {
+        check()?;
+        if failed.load(Ordering::Relaxed) {
+            return Err("Microphone stream failed.".into());
         }
-    };
-    drop(stream);
-    Ok(resample(&clip, rate))
+        if clip.available() == limit {
+            drop(stream);
+            check()?;
+            if failed.load(Ordering::Relaxed) {
+                return Err("Microphone stream failed.".into());
+            }
+            consume(&clip, rate)?;
+            return Ok((clip, rate));
+        }
+        if Instant::now() >= deadline {
+            return Err("The microphone stopped delivering samples.".into());
+        }
+        consume(&clip, rate)?;
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[cfg(any(feature = "assist-audio", test))]
@@ -238,6 +358,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn streaming_stays_aligned_across_callbacks_and_stops_at_the_limit() {
+        for rate in [8_000, 22_050, 24_000, 44_100, 48_000, 192_000] {
+            let clip = Clip::new(rate);
+            let (tx, mut rx) = tokio::sync::mpsc::channel(50);
+            let mut sent = 0;
+            for start in (0..rate).step_by(317) {
+                clip.append((start..start + 317).map(|i| i as f32 / rate as f32 - 0.5));
+                send_frames(&clip, rate as u32, &mut sent, &tx).unwrap();
+                if start >= rate / 2 {
+                    assert!(sent > 0);
+                }
+            }
+            assert_eq!(clip.available(), rate);
+            assert_eq!(sent, 24_000);
+            for i in 0..50 {
+                let bytes = rx.try_recv().unwrap();
+                assert_eq!(bytes.len(), 960);
+                let first = i16::from_le_bytes([bytes[0], bytes[1]]);
+                let expected = ((i as f32 / 50.0 - 0.5) * 32768.0) as i16;
+                assert!(first.abs_diff(expected) <= 1);
+            }
+            assert!(rx.is_empty());
+        }
+    }
+
+    #[test]
+    fn streaming_fails_on_overflow_or_disconnect() {
+        let clip = Clip::new(960);
+        clip.append(std::iter::repeat(0.5));
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let mut sent = 0;
+        let err = send_frames(&clip, 24_000, &mut sent, &tx).unwrap_err();
+        assert!(err.contains("overflow"));
+        assert_eq!(sent, 480);
+        drop(rx);
+        let err = send_frames(&clip, 24_000, &mut sent, &tx).unwrap_err();
+        assert!(err.contains("cancelled"));
+        assert_eq!(sent, 480);
+    }
+
+    #[test]
     fn capture_time_is_bounded() {
         assert!(duration(0).is_err());
         assert_eq!(duration(1).unwrap().as_secs(), 1);
@@ -288,5 +449,10 @@ mod tests {
     #[test]
     fn disabled_build_refuses_capture() {
         assert!(listen(1).unwrap_err().contains("assist-audio"));
+        assert!(
+            stream(1, tokio::sync::mpsc::channel(1).0)
+                .unwrap_err()
+                .contains("assist-audio")
+        );
     }
 }

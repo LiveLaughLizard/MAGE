@@ -58,6 +58,13 @@ pub fn speak(text: &str) -> Result<(), String> {
             } => Err("Speech cancelled.".into()),
         }
     })?;
+    play_pcm(samples)
+}
+
+pub(super) fn play_pcm(samples: Vec<i16>) -> Result<(), String> {
+    if samples.is_empty() || samples.len() > MAX_BYTES / 2 {
+        return Err("Invalid speech duration.".into());
+    }
     check_idle()?;
     let device = cpal::default_host()
         .default_output_device()

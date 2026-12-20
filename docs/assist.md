@@ -81,6 +81,10 @@ running GUI; a CLI crop does not overwrite the system clipboard.
   never executes. `say TEXT` sends reviewed text to `MAGE_ASSIST_TTS_PORT` on loopback
   (`/v1/audio/speech`) and plays PCM on the default output. Both require `assist-audio`.
   MAGE does not start either service. They are not embedded Rust speech models.
+* `live 4` uses `assist-audio` and streams a reviewed four-second microphone turn to
+  `ws://127.0.0.1:<MAGE_ASSIST_LIVE_PORT>/v1/realtime?model=gpt-realtime`. It requests
+  one spoken response with tools disabled, validates the response, and plays it after
+  capture stops. It never executes a transcript. This is not continuous duplex mode.
 * `read TEXT` uses `assist-ocr` and local RTen models. Under `[desktop.ocr]` set absolute
   `detection_model` and `recognition_model` paths and their respective `detection_sha256`
   and `recognition_sha256` hex digests verified against a trusted manifest. No download is
@@ -108,7 +112,7 @@ Items below are remaining work, not implicit fallbacks.
 | 13 Providers | Isolated compatible endpoint with bound credential | Native provider families, capability discovery, OAuth and parity with MAGE transport/accounting |
 | 14 Planner | Image and text requests, bounded task history and validated decisions | Automatic observe/verify/replan, stable task IDs, full cost and loop budgets |
 | 15 Local inference | Loopback options, pure Rust OCR | Provisioning, embedded vision and speech inference, offline resource and license checks |
-| 16 Speech | CPAL, transcription draft, reviewed playback | Realtime duplex transport, device settings, VAD, interruption, reconnect and echo control |
+| 16 Speech | CPAL, drafts, playback and single-turn realtime streaming | Full duplex, device settings, VAD, interruption, reconnect and echo control |
 | 17 Storage | User opt-in, separate data folder and in-memory previews | Redacted diagnostic export, retention controls, credential-store integration |
 | 18 CLI | One-shot and line mode, NDJSON, terminal review | Full protocol/exit parity, continuity across invocations, richer diagnostics |
 | 19 Delivery | Feature gates, source tests and staged checks | Fixture harness, distribution builds, permission manifests, SBOM and platform release checks |
