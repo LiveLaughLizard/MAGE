@@ -1226,17 +1226,12 @@ impl MageView {
                             .child("copy")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 // The response this footer closes: the assistant text before it.
-                                let text: Vec<String> = this.session.entries[..index]
-                                    .iter()
-                                    .rev()
-                                    .take_while(|e| !matches!(e, Entry::User { .. }))
-                                    .filter_map(|e| match e {
-                                        Entry::Text { text } => Some(text.clone()),
-                                        _ => None,
-                                    })
-                                    .collect();
-                                let text: Vec<String> = text.into_iter().rev().collect();
-                                this.copy_text(text.join("\n\n"), cx);
+                                let text = this.transcript.response(
+                                    &this.session.entries,
+                                    &this.session.messages,
+                                    index,
+                                );
+                                this.copy_text(text, cx);
                             })),
                     )
                     .child(
@@ -1391,6 +1386,11 @@ impl MageView {
                         let content = match this.transcript.rows.get(ix) {
                             Some(Row::Entry(index)) => {
                                 this.render_entry(*index, &this.session.entries[*index], cx)
+                            }
+                            Some(row @ (Row::Thought(_) | Row::Answer(_))) => {
+                                let (index, entry) =
+                                    row.joined(&this.session.entries, &this.session.messages);
+                                this.render_entry(index, &entry, cx)
                             }
                             Some(Row::Calls(indices)) => this.render_tool_summary(ix, indices, cx),
                             None => return div().into_any_element(),

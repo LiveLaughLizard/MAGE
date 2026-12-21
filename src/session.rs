@@ -271,7 +271,8 @@ impl Session {
                 match self.entries.last_mut() {
                     Some(Entry::Text { text }) => text.push_str(piece),
                     _ => self.entries.push(Entry::Text {
-                        text: piece.trim_start().to_owned(),
+                        // A thought can interrupt a word, a space or an indented block.
+                        text: piece.clone(),
                     }),
                 }
             }

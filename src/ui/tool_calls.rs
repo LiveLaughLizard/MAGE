@@ -1,8 +1,9 @@
 //! The transcript keeps its entry numbers for selection and rewind. The window
-//! groups adjacent tools without changing the saved session or the model history.
+//! groups adjacent tools and interleaved reasoning without rewriting the saved
+//! session or the model history.
 
 use super::{render::spinner, theme, view::MageView};
-use crate::providers::Part;
+use crate::providers::{Message, Part, Role};
 use crate::session::{Entry, ToolState};
 use crate::tools::DisplayKind;
 use gpui::prelude::*;
@@ -41,7 +42,92 @@ pub(super) fn tool_lines(detail: &str, kind: DisplayKind) -> Vec<ToolLine<'_>> {
 #[derive(Debug, PartialEq)]
 pub(super) enum Row {
     Entry(usize),
+    Thought(std::ops::Range<usize>),
+    Answer(std::ops::Range<usize>),
     Calls(Vec<usize>),
+}
+
+impl Row {
+    /// Keep indices, not strings: deltas can change the last entry without changing the
+    /// row count. Give selection and expansion stable keys in display order.
+    pub fn joined(&self, entries: &[Entry], history: &[Message]) -> (usize, Entry) {
+        match self {
+            Row::Thought(range) => {
+                let mut text = String::new();
+                let mut done = true;
+                for entry in &entries[range.clone()] {
+                    if let Entry::Thinking {
+                        text: piece,
+                        done: closed,
+                    } = entry
+                    {
+                        text.push_str(piece);
+                        done = *closed;
+                    }
+                }
+                (range.start, Entry::Thinking { text, done })
+            }
+            Row::Answer(range) => {
+                let pieces: Vec<_> = entries[range.clone()]
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        Entry::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                // A live prefix could match an earlier message by chance. Only try
+                // legacy recovery once something else has closed this run.
+                let restored = if range.end < entries.len() {
+                    restore_spaces(&pieces, &entries[range.clone()], history)
+                } else {
+                    None
+                };
+                let text = restored.unwrap_or_else(|| pieces.concat());
+                (range.start + 1, Entry::Text { text })
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// Older sessions trimmed the start of every resumed fragment. Recover only whitespace
+/// at those boundaries, and only when the saved assistant reply is unambiguous.
+fn restore_spaces(pieces: &[&str], run: &[Entry], history: &[Message]) -> Option<String> {
+    if pieces.len() < 2 || pieces.iter().any(|s| s.starts_with(char::is_whitespace)) {
+        return None;
+    }
+    let thought: String = run
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Thinking { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut matches = history
+        .iter()
+        .filter(|m| m.role == Role::Assistant)
+        .filter_map(|m| {
+            let [
+                Part::Thinking {
+                    text: reasoning, ..
+                },
+                Part::Text { text },
+                ..,
+            ] = m.parts.as_slice()
+            else {
+                return None;
+            };
+            if *reasoning != thought {
+                return None;
+            }
+            let mut rest = text.strip_prefix(pieces[0])?;
+            for piece in &pieces[1..] {
+                rest = rest.trim_start().strip_prefix(piece)?;
+            }
+            rest.is_empty().then_some(text)
+        });
+    let text = matches.next()?;
+    matches.next().is_none().then(|| text.clone())
 }
 
 #[derive(Default)]
@@ -50,6 +136,30 @@ pub(super) struct Transcript {
 }
 
 impl Transcript {
+    pub fn response(&self, entries: &[Entry], history: &[Message], end: usize) -> String {
+        let start = entries[..end]
+            .iter()
+            .rposition(|e| matches!(e, Entry::User { .. }))
+            .unwrap_or(0);
+        self.rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Entry(i) if (start..end).contains(i) => match &entries[*i] {
+                    Entry::Text { text } => Some(text.clone()),
+                    _ => None,
+                },
+                Row::Answer(range) if (start..end).contains(&range.start) => {
+                    let (_, Entry::Text { text }) = row.joined(entries, history) else {
+                        unreachable!()
+                    };
+                    Some(text)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
     pub fn new(entries: &[Entry]) -> Self {
         // Older sessions store notices as plain text. Match only the complete
         // routine messages, leaving errors, hard limits and user text alone.
@@ -70,7 +180,27 @@ impl Transcript {
         });
 
         let mut transcript = Self::default();
-        for (i, entry) in entries.iter().enumerate() {
+        let mut iter = entries.iter().enumerate().peekable();
+        while let Some((i, entry)) = iter.next() {
+            if matches!(entry, Entry::Thinking { .. } | Entry::Text { .. }) {
+                let mut end = i + 1;
+                while iter
+                    .next_if(|(_, e)| matches!(e, Entry::Thinking { .. } | Entry::Text { .. }))
+                    .is_some()
+                {
+                    end += 1;
+                }
+                if entries[i..end]
+                    .windows(2)
+                    .any(|pair| matches!(pair, [Entry::Text { .. }, Entry::Thinking { .. }]))
+                {
+                    transcript.rows.push(Row::Thought(i..end));
+                    transcript.rows.push(Row::Answer(i..end));
+                } else {
+                    transcript.rows.extend((i..end).map(Row::Entry));
+                }
+                continue;
+            }
             if let Entry::Notice { text } = entry
                 && ROUTINE.is_match(text)
             {
@@ -491,6 +621,121 @@ impl ToolPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interleaved_reasoning_stays_out_of_live_and_replayed_answers() {
+        use crate::agent::AgentEvent as Event;
+        use crate::session::Session;
+        use crate::tools::Agent;
+
+        let mut session = Session::new(std::path::Path::new("."));
+        for event in [
+            Event::Text("The runtime".into()),
+            Event::Thinking(".".into()),
+            Event::Text(" ".into()),
+            Event::Text("is actually well-built.\n    game".into()),
+            Event::Thinking("shape.".into()),
+        ] {
+            session.apply(&event, Agent::Build, "nova-code");
+        }
+        let live = Transcript::new(&session.entries);
+        let [thought, answer] = &live.rows[..] else {
+            panic!()
+        };
+        assert!(matches!(thought.joined(&session.entries, &[]).1,
+            Entry::Thinking { text, done: false } if text == ".shape."));
+        assert!(matches!(answer.joined(&session.entries, &[]).1,
+            Entry::Text { text } if text == "The runtime is actually well-built.\n    game"));
+        session.apply(
+            &Event::Text("play-sdk now compiles".into()),
+            Agent::Build,
+            "nova-code",
+        );
+        let expected = "The runtime is actually well-built.\n    gameplay-sdk now compiles";
+        let saved = serde_json::to_string(&session.entries).unwrap();
+        let entries: Vec<Entry> = serde_json::from_str(&saved).unwrap();
+        let replay = Transcript::new(&entries);
+        assert!(matches!(replay.rows[0].joined(&entries, &[]).1,
+            Entry::Thinking { text, done: true } if text == ".shape."));
+        assert!(matches!(replay.rows[1].joined(&entries, &[]).1,
+            Entry::Text { text } if text == expected));
+        assert_eq!(replay.response(&entries, &[], entries.len()), expected);
+    }
+
+    #[test]
+    fn answers_do_not_join_across_tools() {
+        let thought = || Entry::Thinking {
+            text: "thinking".into(),
+            done: true,
+        };
+        let text = |s: &str| Entry::Text { text: s.into() };
+        let entries = [
+            thought(),
+            text("Checking"),
+            thought(),
+            text(" now."),
+            tool("1"),
+            thought(),
+            text("Done."),
+        ];
+        let transcript = Transcript::new(&entries);
+        assert_eq!(
+            transcript.rows,
+            [
+                Row::Thought(0..4),
+                Row::Answer(0..4),
+                Row::Entry(4),
+                Row::Entry(5),
+                Row::Entry(6)
+            ]
+        );
+        assert_eq!(
+            transcript.response(&entries, &[], entries.len()),
+            "Checking now.\n\nDone."
+        );
+    }
+
+    #[test]
+    fn old_transcripts_restore_only_confirmed_whitespace() {
+        let entries = [
+            Entry::Text {
+                text: "The runtime".into(),
+            },
+            Entry::Thinking {
+                text: ".".into(),
+                done: true,
+            },
+            Entry::Text {
+                text: "is ready".into(),
+            },
+            tool("1"),
+        ];
+        let transcript = Transcript::new(&entries);
+        let message = |text: &str| Message {
+            role: Role::Assistant,
+            parts: vec![
+                Part::Thinking {
+                    text: ".".into(),
+                    signature: None,
+                    redacted: None,
+                    model: None,
+                },
+                Part::Text { text: text.into() },
+            ],
+        };
+        let history = [
+            message("The runtime is ready"),
+            message("The runtime\nis ready"),
+        ];
+        assert_eq!(
+            transcript.response(&entries, &history[..1], entries.len()),
+            "The runtime is ready"
+        );
+        assert_eq!(
+            transcript.response(&entries, &history, entries.len()),
+            "The runtimeis ready"
+        );
+    }
 
     #[test]
     fn patch_labels_each_file_and_preserves_header_like_content() {
