@@ -4622,6 +4622,33 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 name = "mage"
 version = "0.5.0"
 dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "image",
+ "libc",
+ "mage-core",
+ "rusqlite",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "winresource",
+ "x11rb",
+ "xkeysym",
+ "zbus",
+]
+
+[[package]]
+name = "mage-av1"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "rav1e",
+]
+
+[[package]]
+name = "mage-core"
+version = "0.5.0"
+dependencies = [
  "alacritty_terminal",
  "anyhow",
  "ashpd 0.12.3",
@@ -4703,19 +4730,10 @@ dependencies = [
  "wayland-protocols 0.32.13",
  "windows 0.62.2",
  "windows-sys 0.61.2",
- "winresource",
  "x11rb",
  "xkeysym",
  "zbus",
  "zip",
-]
-
-[[package]]
-name = "mage-av1"
-version = "0.1.0"
-dependencies = [
- "image",
- "rav1e",
 ]
 
 [[package]]

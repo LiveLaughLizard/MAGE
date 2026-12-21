@@ -1,8 +1,9 @@
 # Working on MAGE
 
-MAGE is a desktop coding agent written in Rust with GPUI. One crate: the agent loop
-(`src/agent.rs`), providers (`src/providers/`), tools (`src/tools.rs` and the modules
-it calls), and the window (`src/ui/`).
+MAGE is a Rust workspace. The `mage` binary enables `mage-core`'s desktop feature
+for GPUI (`src/ui/`) and the CLI (`src/cli.rs`). The core library (`src/lib.rs`)
+also builds without GPUI. Its embedding API (`src/sdk.rs`) uses the same agent loop
+(`src/agent.rs`), providers (`src/providers/`) and tools (`src/tools.rs`).
 
 ## Commands
 

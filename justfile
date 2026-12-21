@@ -75,6 +75,7 @@ test *args:
 # Format, lint and test every build type: what CI should run
 check:
     cargo fmt --check
+    cargo clippy -p mage-core --all-targets -- -D warnings
     cargo clippy --all-targets -- -D warnings
     cargo clippy -p autokan --all-targets -- -D warnings
     cargo clippy -p autokan --no-default-features --all-targets -- -D warnings
@@ -92,11 +93,11 @@ check:
 # On Linux both ignored tests selected here start their own X servers.
 check-assist:
     cargo clippy --all-targets --features assist-audio,assist-ocr,assist-webm -- -D warnings
-    cargo clippy --bin mage --no-default-features --features assist -- -D warnings
-    cargo test --bin mage --features assist-audio,assist-ocr,assist-webm assist
+    cargo clippy --lib --bin mage --no-default-features --features assist -- -D warnings
+    cargo test --lib --features assist-audio,assist-ocr,assist-webm assist
     cargo test --test assist --features assist-audio,assist-ocr,assist-webm
     cargo test --test assist --features assist-audio,assist-ocr,assist-webm screen_geometry_matches_legacy_descriptions -- --ignored
-    cargo test --bin mage --features assist-audio,assist-ocr,assist-webm disposable_xvfb_form -- --ignored
+    cargo test --lib --features assist-audio,assist-ocr,assist-webm disposable_xvfb_form -- --ignored
 
 # Format the code
 fmt:

@@ -387,7 +387,11 @@ impl Endpoint {
         let mut attempts = 0;
         loop {
             attempts += 1;
-            let learned = adapt::get(&key);
+            let learned = if crate::sdk::embedded() {
+                Default::default()
+            } else {
+                adapt::get(&key)
+            };
             // Tool schemas the receiving provider accepts…
             let strip = schema::Strip {
                 patterns: learned.strip_patterns,
@@ -456,7 +460,10 @@ impl Endpoint {
                         "the response stream broke before anything arrived; sending again: {error:#}"
                     );
                 }
-                Err(error) if attempts < 4 && adapt::learn(&key, &error, anthropic_api) => {}
+                Err(error)
+                    if attempts < 4
+                        && !crate::sdk::embedded()
+                        && adapt::learn(&key, &error, anthropic_api) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -787,6 +794,9 @@ where
 /// JSON files: the way to see why a provider's prompt cache misses (compare two
 /// consecutive requests; everything before the newest message should be identical).
 pub fn dump_request(body: &[u8]) {
+    if crate::sdk::embedded() {
+        return;
+    }
     static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let Some(dir) = std::env::var_os("MAGE_DUMP_REQUESTS") else {
         return;

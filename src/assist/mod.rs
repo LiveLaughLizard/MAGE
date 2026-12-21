@@ -4,6 +4,7 @@
 mod access;
 pub mod action;
 mod cli;
+#[cfg(feature = "desktop")]
 pub(crate) use cli::COMPLETIONS;
 #[cfg(target_os = "linux")]
 mod clipboard;
@@ -26,7 +27,7 @@ pub mod planner;
 mod platform;
 #[cfg(target_os = "linux")]
 mod portal;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "desktop"))]
 pub(crate) use {platform::overlay_window, portal::wayland};
 mod privacy;
 mod record;
@@ -47,6 +48,7 @@ pub(crate) mod tray;
 mod vision;
 pub(crate) mod workflow;
 
+#[cfg(feature = "desktop")]
 pub use cli::run;
 
 use image::RgbaImage;

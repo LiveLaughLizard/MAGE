@@ -337,10 +337,13 @@ pub async fn run_turn(
     tools.skill_previews = crate::providers::family::is_qwen4_35b(&config.model);
     tracing::info!(model = %config.model_ref, agent = config.agent.name(), session = %tools.session_id, "turn started");
     // The user's turn comes first: a review still going for this session stops.
-    crate::learn::begin_turn(&tools.session_id);
-    tools.checkpoint.begin_turn();
-    // A new session gets a proper name while the first turn runs.
-    crate::title::spawn_if_first(&config, &history, &events, &tools.session_id);
+    let embedded = tools.host_tools.is_some();
+    if !embedded {
+        crate::learn::begin_turn(&tools.session_id);
+        tools.checkpoint.begin_turn();
+        // A new session gets a proper name while the first turn runs.
+        crate::title::spawn_if_first(&config, &history, &events, &tools.session_id);
+    }
     let mut failed = false;
     // A coding CLI on the user's plan (Claude Code, an ACP agent, Muse Code) runs the
     // whole turn itself, with its own tools.
@@ -348,6 +351,7 @@ pub async fn run_turn(
     let mut interrupted = tokio::select! {
         result = async {
             match &config.endpoint {
+                _ if embedded && own_turns => anyhow::bail!("Embedded engines cannot delegate turns to a CLI."),
                 Endpoint::ClaudeCode(_) => {
                     crate::claude_code::run_turn(&config, &mut history, &tools, &events).await
                 }
@@ -374,7 +378,9 @@ pub async fn run_turn(
         } => true,
     };
     if interrupted {
-        tools.checkpoint.interrupt();
+        if !embedded {
+            tools.checkpoint.interrupt();
+        }
         // Only a new interrupt should stop the closing snapshot.
         cancel.borrow_and_update();
         // A tool_use without a tool_result makes the next request invalid.
@@ -400,6 +406,13 @@ pub async fn run_turn(
                 }));
             }
         }
+    }
+    if embedded {
+        let _ = events.send(AgentEvent::Done {
+            interrupted,
+            seconds: started.elapsed().as_secs_f32(),
+        });
+        return history;
     }
     // Even an interrupted turn records what it changed, so it can be undone.
     let tracker = tools.checkpoint.clone();
@@ -450,6 +463,9 @@ pub(crate) fn turn_specs(
     ctx: &ToolContext,
 ) -> Vec<crate::providers::ToolSpec> {
     let mut specs = tools::specs(config.agent, ctx);
+    if ctx.host_tools.is_some() {
+        return specs;
+    }
     // Some models already have the catalog in their instructions. Custom prompts
     // without that catalog still need the full tool description.
     if config.system.contains(crate::context::COMPACT_SKILLS)
@@ -621,20 +637,27 @@ pub(crate) async fn turn_loop(
     events: &Events,
 ) -> anyhow::Result<()> {
     let client = ctx.http.clone();
+    let embedded = ctx.host_tools.is_some();
     // MCP tools this session used before are loaded again (when they come on demand).
-    tools::load_mcp(
-        &ctx.session_id,
-        history
-            .iter()
-            .flat_map(|m| &m.parts)
-            .filter_map(|p| match p {
-                Part::ToolUse { name, .. } if name.starts_with("mcp__") => Some(name.clone()),
-                _ => None,
-            }),
-    );
+    if !embedded {
+        tools::load_mcp(
+            &ctx.session_id,
+            history
+                .iter()
+                .flat_map(|m| &m.parts)
+                .filter_map(|p| match p {
+                    Part::ToolUse { name, .. } if name.starts_with("mcp__") => Some(name.clone()),
+                    _ => None,
+                }),
+        );
+    }
     let mut specs = turn_specs(config, ctx);
     let mut loaded = tools::compact::preloaded(config.learning.is_some());
-    let mut mcp_loaded = tools::mcp_loaded(&ctx.session_id).len();
+    let mut mcp_loaded = if embedded {
+        0
+    } else {
+        tools::mcp_loaded(&ctx.session_id).len()
+    };
     let mut steps = 0;
     let mut context = config.context_tokens.max(estimate_tokens(history));
     let uncached_limit = config.endpoint.uncached_compact_at();
@@ -658,7 +681,7 @@ pub(crate) async fn turn_loop(
     // Replies with only thinking (no answer, no call) sent back to act.
     let mut silent_nudges = 0;
     // A local question with no tools, or a sandbox refusal, gets one final reply.
-    let mut final_reply = ctx.allow.as_ref().is_some_and(Vec::is_empty);
+    let mut final_reply = !embedded && ctx.allow.as_ref().is_some_and(Vec::is_empty);
     // Answers sent back once to fix numbers copied wrong from the notes or Python.
     let mut misquote_nudges = 0;
     // The last tool call made and how many times in a row (repeats mean a loop).
@@ -702,7 +725,7 @@ pub(crate) async fn turn_loop(
         .skip(1)
         .find(|m| m.parts.iter().any(|p| matches!(p, Part::Text { .. })) && m.role == Role::User)
         .is_some_and(|m| m.text().contains(TRIPO_IMAGE));
-    let can_upload = cfg!(feature = "cloud") && config.agent == tools::Agent::Build;
+    let can_upload = !embedded && cfg!(feature = "cloud") && config.agent == tools::Agent::Build;
     let mut references = if can_upload {
         tripo_references(history)
     } else {
@@ -758,7 +781,7 @@ pub(crate) async fn turn_loop(
         }
     }
     // A custom or plugin `/command`.
-    {
+    if !embedded {
         // It may run `!` snippets: off the async thread.
         let (prompt, cwd, policy, sandbox) = (
             prompt.clone(),
@@ -775,9 +798,11 @@ pub(crate) async fn turn_loop(
         }
     }
     // `@path` mentions attach files.
-    added.extend(tools::expand_file_mentions(&prompt, &ctx.cwd));
+    if !embedded {
+        added.extend(tools::expand_file_mentions(&prompt, &ctx.cwd));
+    }
     // What earlier sessions saved that bears on this request.
-    if ctx.memory {
+    if !embedded && ctx.memory {
         // Who the user is, when the conversation doesn't have the current profile.
         let earlier = history.clone();
         if let Ok(Some(profile)) = tokio::task::spawn_blocking(move || {
@@ -811,7 +836,9 @@ pub(crate) async fn turn_loop(
         }
     }
     // Background shells: what's running and what finished since the last turn.
-    added.extend(crate::background::reminder(&ctx.session_id));
+    if !embedded {
+        added.extend(crate::background::reminder(&ctx.session_id));
+    }
     // Subagents: who's working, their notes, and reports not yet seen.
     if config.subagents.is_some() {
         added.extend(crate::delegate::reminder(&crate::delegate::team_key(
@@ -842,7 +869,11 @@ pub(crate) async fn turn_loop(
             .unwrap_or((&config.endpoint, &config.model));
         let append = matches!(active_endpoint, Endpoint::OpenAi(endpoint) if endpoint.uses_responses(active_model));
         // Tools `mcp_search` loaded join from the next step.
-        let loaded_now = tools::mcp_loaded(&ctx.session_id).len();
+        let loaded_now = if embedded {
+            0
+        } else {
+            tools::mcp_loaded(&ctx.session_id).len()
+        };
         if loaded_now != mcp_loaded {
             mcp_loaded = loaded_now;
             specs = turn_specs(config, ctx);
@@ -915,7 +946,11 @@ pub(crate) async fn turn_loop(
         if image_first || !references.is_empty() {
             specs.retain(|s| !tripo_fallback(&s.name));
         }
-        let mut catalog = tools::compact::catalog(&specs, &loaded);
+        let mut catalog = if embedded {
+            specs.clone()
+        } else {
+            tools::compact::catalog(&specs, &loaded)
+        };
         // Make room before the conversation outgrows the context window.
         let compact_for_cache = uncached.should_compact() && fallback.is_none() && !final_reply;
         if (compact_for_cache
@@ -1022,7 +1057,7 @@ pub(crate) async fn turn_loop(
         let request = endpoint.complete_with_routing(
             &client,
             ChatRequest {
-                budget: Some(&config.budget),
+                budget: (!embedded).then_some(&config.budget),
                 model,
                 system: &config.system,
                 messages: history,
@@ -1123,6 +1158,7 @@ pub(crate) async fn turn_loop(
         let mut repair_notes: std::collections::HashMap<String, String> = Default::default();
         for part in &mut completion.message.parts {
             if let Part::ToolUse { id, name, input } = part
+                && !embedded
                 && let Some(fixed) = crate::repair::repair(name, input, &specs)
             {
                 tracing::info!(tool = %name, fixed = %fixed.name, "repaired a tool call");
@@ -1135,7 +1171,7 @@ pub(crate) async fn turn_loop(
         }
 
         let _ = events.send(AgentEvent::Usage(completion.usage));
-        if fallback.is_some() {
+        if !embedded && fallback.is_some() {
             let cost = usage_caps.cost(&completion.usage);
             let project = crate::memory::project_key(&ctx.cwd);
             crate::usage::get().record(
@@ -1175,7 +1211,7 @@ pub(crate) async fn turn_loop(
         if final_reply {
             return Ok(());
         }
-        if config.team_link.is_none() {
+        if !embedded && config.team_link.is_none() {
             crate::learn::note_step(&ctx.session_id);
         }
 
@@ -1350,6 +1386,61 @@ pub(crate) async fn turn_loop(
                 name: name.clone(),
                 input: input.clone(),
             });
+            // Hosts have their own authority. Never route an embedded call through
+            // desktop policy, hooks, MCP, subagents or the generic tool dispatcher.
+            if let Some(host) = &ctx.host_tools {
+                let outcome = if (host.get(&name).is_some() || crate::host::builtin(ctx, &name))
+                    && input.is_object()
+                    && input.get("__invalid_json").is_none()
+                {
+                    let (respond, answer) = tokio::sync::oneshot::channel();
+                    let request = ApprovalRequest {
+                        tool: name.clone(),
+                        input: input.clone(),
+                        reason: "The host must approve this call.".into(),
+                        suggestion: String::new(),
+                        respond,
+                    };
+                    if config
+                        .approvals
+                        .as_ref()
+                        .is_some_and(|tx| tx.send(request).is_ok())
+                        && matches!(
+                            wait_for_answer(answer, config.approval_timeout).await,
+                            Ok(crate::policy::Answer::Once)
+                        )
+                    {
+                        let _ = events.send(AgentEvent::ToolRunning { id: id.clone() });
+                        tools::embedded_call(host, &name, &input, ctx)
+                            .await
+                            .unwrap_or_else(|error| {
+                                tools::ToolOutput::error(error.to_string(), name.clone())
+                            })
+                    } else {
+                        tools::ToolOutput::refused(
+                            "The host declined this call.".into(),
+                            name.clone(),
+                        )
+                    }
+                } else {
+                    tools::ToolOutput::refused(
+                        "Unavailable tool or invalid arguments.".into(),
+                        name.clone(),
+                    )
+                };
+                prepared.push(Prepared {
+                    id,
+                    name,
+                    input,
+                    blocked: true,
+                    stop: None,
+                    outcome: Some(outcome),
+                    hook_permission: None,
+                    repeats: 1,
+                    in_a_row: false,
+                });
+                continue;
+            }
             let mut input = input;
             let tool_input = crate::hooks::claude_input(&input);
             let pre = config
@@ -2959,6 +3050,9 @@ pub async fn warm_cache(
 }
 
 fn record_usage(config: &TurnConfig, ctx: &ToolContext, usage: &Usage, events: &Events) {
+    if ctx.host_tools.is_some() {
+        return;
+    }
     let cost = log_usage(config, &ctx.session_id, &ctx.cwd, usage);
     let _ = events.send(AgentEvent::Cost(cost.unwrap_or(0.0)));
 }

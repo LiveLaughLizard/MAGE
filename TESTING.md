@@ -14,11 +14,18 @@ and how it feels to use.
 - Remove nothing silently: an item leaves the list only by being checked or by the
   feature being removed.
 
+## Embedding
+
+- `mage-core`: the loopback mock does not check a real host application's event loop
+  or provider credentials. Run the embedded example against a local model and a
+  cloud endpoint, then in a host window approve and decline a callback, cancel
+  while streaming, and restore the conversation after restarting the host.
+
 ## Desktop Assist
 
 The Linux checks below use disposable displays, buses, sockets and audio servers.
 Run inside the dev shell with a binary built with `assist-audio,assist-ocr,assist-webm`.
-For `assist-pipewire.sh`, pass the unit test executable from `cargo test --bin mage`
+For `assist-pipewire.sh`, pass the unit test executable from `cargo test --lib`
 with those features and `--no-run`. The other scripts take the application binary.
 
 ```sh
@@ -178,6 +185,11 @@ on-demand tools, checks session and daily limits across processes, and exercises
 a loopback learning review. Keep the scripted tasks fixed when comparing versions.
 
 ## Providers (needs an account or key)
+
+- [ ] **`nova-code` interleaved reasoning (live service).** Ask for a long coding
+  explanation with reasoning on. Watch for a thought between parts of a word or
+  sentence. Check that the answer reads continuously, the thought expands, and
+  copying the reply and reopening the chat preserve spaces and indentation.
 
 - [ ] **Luna for Explore on live accounts.** The mock covers ChatGPT sign-in
   and OpenAI API routing. With each account, leave the explorer and local
@@ -652,6 +664,11 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   in GitHub Actions.
 
 ## Checked
+
+- 2026-12-21: **Interleaved reasoning** (Linux Xvfb, GPUI debug build).
+  A loopback chat-completions server sent thoughts between `The runtime` and
+  ` is actually well-built` and inside `gameplay-sdk`. Both sentences rendered
+  together while streaming, on completion, and after reopening the saved chat.
 
 - 2026-12-20: **Voice ring over the Agents sidebar** (Linux Xvfb, private
   PulseAudio monitor, release build). With a long synthetic chat, clicking ×

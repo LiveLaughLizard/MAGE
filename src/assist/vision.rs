@@ -236,7 +236,7 @@ mod tests {
     #[test]
     fn verifies_local_bytes_before_parsing_and_rejects_control_text() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        let bytes = include_bytes!("../../Cargo.toml");
+        let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
         let mut cfg = Settings {
             model: path,
             model_bytes: bytes.len() as u64,

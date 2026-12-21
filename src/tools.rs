@@ -55,6 +55,8 @@ pub struct Todo {
 /// What tools share with the session.
 #[derive(Clone)]
 pub struct ToolContext {
+    /// An embedded instance has its own registry, even when it offers no tools.
+    pub(crate) host_tools: Option<Arc<crate::host::HostTools>>,
     pub cwd: PathBuf,
     pub skills: Arc<Vec<Skill>>,
     /// Long skill descriptions were shortened in this turn's catalog.
@@ -391,6 +393,11 @@ pub fn specs(agent: Agent, ctx: &ToolContext) -> Vec<ToolSpec> {
             }),
         ),
     ];
+    if let Some(host) = &ctx.host_tools {
+        all.retain(|tool| crate::host::builtin(ctx, &tool.name));
+        all.extend(host.specs());
+        return all;
+    }
     if crate::hg::is_hg_repo(&ctx.cwd) {
         all.extend(crate::hg::specs());
     } else if ctx.cwd.ancestors().any(|d| d.join(".git").exists()) {
@@ -895,6 +902,9 @@ pub async fn run_with_images(
     agent: Agent,
     images: &[String],
 ) -> ToolOutput {
+    if ctx.host_tools.is_some() {
+        return ToolOutput::refused("Embedded tools require approval.".into(), name.into());
+    }
     let title = title(name, input);
     if let Some(raw) = input.get("__invalid_json") {
         return ToolOutput::error(
@@ -1706,6 +1716,36 @@ async fn bash(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     })
 }
 
+pub(crate) async fn embedded_call(
+    host: &crate::host::HostTools,
+    name: &str,
+    input: &Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<ToolOutput> {
+    if let Some(tool) = host.get(name) {
+        return Ok(ToolOutput::ok(
+            tool.call(input.clone()).await?,
+            ToolMeta {
+                title: name.to_owned(),
+                ..Default::default()
+            },
+        ));
+    }
+    anyhow::ensure!(crate::host::builtin(ctx, name), "Unknown tool.");
+    let path = resolve(&ctx.cwd, str_arg(input, "path").unwrap_or("."));
+    let canonical = tokio::fs::canonicalize(path).await?;
+    anyhow::ensure!(canonical.starts_with(&ctx.cwd), "Path outside workspace.");
+    let mut input = input.clone();
+    input["path"] = json!(canonical);
+    match name {
+        "read" => read(&input, ctx).await,
+        "list" => list(&input, ctx).await,
+        "glob" => glob(&input, ctx).await,
+        "grep" => grep(&input, ctx).await,
+        _ => anyhow::bail!("Unknown tool."),
+    }
+}
+
 async fn read(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
     let raw = str_arg(input, "path").ok_or_else(|| anyhow::anyhow!("missing path"))?;
     let path = resolve(&ctx.cwd, raw);
@@ -1790,7 +1830,9 @@ async fn read(input: &Value, ctx: &ToolContext) -> anyhow::Result<ToolOutput> {
         ));
     }
     let mut content = truncate_middle(&out, 120_000);
-    content.push_str(&nested_instructions(&path, ctx));
+    if ctx.host_tools.is_none() {
+        content.push_str(&nested_instructions(&path, ctx));
+    }
     Ok(ToolOutput::ok(
         content,
         ToolMeta {
@@ -2718,6 +2760,7 @@ pub(crate) mod tests {
 
     pub(crate) fn ctx(dir: &Path) -> ToolContext {
         ToolContext {
+            host_tools: None,
             cwd: dir.to_owned(),
             skills: Arc::new(vec![]),
             skill_previews: false,

@@ -1097,6 +1097,7 @@ fn start(
         team_link: Some(link.clone()),
     };
     let sub_ctx = ToolContext {
+        host_tools: None,
         cwd: cwd.clone(),
         skill_previews: crate::providers::family::is_qwen4_35b(&sub_config.model),
         allow: def.tools.clone().map(|mut tools| {

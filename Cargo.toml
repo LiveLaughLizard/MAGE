@@ -1,140 +1,49 @@
 [package]
 name = "mage"
-version = "0.5.0"
+version.workspace = true
 description = "A GPUI coding agent that behaves like a terminal agent CLI"
 license = "MIT"
 repository = "https://github.com/LiveLaughLizard/mage"
 edition = "2024"
 rust-version = "1.88"
 publish = false
+autolib = false
+
+[workspace]
+members = ["crates/autokan", "crates/av1", "crates/mage-core"]
+# Include the engine's unit tests in the normal desktop test run.
+default-members = [".", "crates/mage-core"]
+
+[workspace.package]
+version = "0.5.0"
 
 [[bin]]
 name = "mage"
 path = "src/main.rs"
 
 [dependencies]
-ocrs = { version = "0.14", optional = true, default-features = false, features = ["rten"] }
-rten = { version = "0.28", optional = true, default-features = false, features = ["rten_format"] }
-gif = { version = "0.14", optional = true }
-av1 = { package = "mage-av1", path = "crates/av1", optional = true }
-gpui = { version = "=0.2.2", default-features = false, features = [
-    "font-kit",
-    "wayland",
-    "x11",
-] }
+# Even an air-gapped desktop build needs the window and command line.
+mage-core = { path = "crates/mage-core", default-features = false, features = ["desktop"] }
 # gpui -> gpui_http_client -> zed-async-tar -> xattr 0.2.x reads libc::ENOATTR, which
 # libc removed for Linux in 0.2.190. Keep libc below that until gpui ships a fix.
 libc = ">=0.2.1, <0.2.190"
 
-# Command line: GUI by default, `mage run` for headless/CI use.
-flag-rs = "0.10"
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
+[dev-dependencies]
 anyhow = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-toml = "0.8"
-toml_edit = "0.22"
-# Sessions, checkpoints, memory and the code index (bundled: no system SQLite needed).
-rusqlite = { version = "0.43", features = ["bundled"] }
-dirs = "5"
-uuid = { version = "1", features = ["v4", "v7"] }
-unicode-normalization = { version = "0.1", optional = true }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-
-# Networking runs on its own tokio runtime; results reach the UI over channels.
-reqwest = { version = "0.13", default-features = false, features = [
-    "rustls",
-    "http2",
-    "stream",
-    "json",
-    "multipart",
-] }
-tokio = { version = "1", features = [
-    "rt-multi-thread",
-    "macros",
-    "fs",
-    "io-util",
-    "io-std",
-    "process",
-    "sync",
-    "time",
-    "signal",
-] }
-futures = "0.3"
-bytes = "1"
-
-# Tools: .gitignore-aware walking, globbing, regex search, diffs.
-ignore = "0.4"
-# ripgrep's search engine, for the grep tool and the built-in `rg`.
-grep = "0.4"
-termcolor = "1"
 base64 = "0.22"
-# Read self-contained binary glTF models without importing external resources.
-gltf = { version = "1.4", default-features = false, features = ["utils"] }
-meshopt-pure = "1.3"
-glam = "0.29"
-# Reading documents and images with the read tool.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-lopdf = "0.38"
-calamine = "0.31"
-zip = { version = "4", default-features = false, features = ["deflate"] }
-roxmltree = "0.20"
-# The `execute` tool: scripts that call mage's tools, in an embedded JavaScript engine.
-rquickjs = { version = "0.9", features = ["futures"] }
-# The web UI (`mage serve`, or Settings): a local HTTP server, HTTPS when it listens
-# beyond this machine.
-axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "query", "tokio"] }
-axum-server = { version = "0.9", optional = true, features = ["tls-rustls"] }
-# The kanban (crates/autokan).
-autokan = { path = "crates/autokan", optional = true, default-features = false }
-# Sending the window's kanban requests to autokan's router in process.
-tower = { version = "0.5", optional = true, features = ["util"] }
-# Scheduled jobs: cron expressions.
-croner = "2"
-# The browser tool: the Chrome DevTools protocol over a local WebSocket.
-tokio-tungstenite = "0.27"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi", "std"] }
-tracing-appender = "0.2"
-tree-sitter = "0.27"
-tree-sitter-rust = { version = "0.24", optional = true }
-tree-sitter-typescript = { version = "0.23", optional = true }
-tree-sitter-javascript = { version = "0.25", optional = true }
-tree-sitter-python = { version = "0.25", optional = true }
-tree-sitter-go = { version = "0.25", optional = true }
-tree-sitter-c = { version = "0.24", optional = true }
-tree-sitter-cpp = { version = "0.23", optional = true }
-tree-sitter-java = { version = "0.23", optional = true }
-rmcp = { version = "3.11", default-features = false, features = [
-    "client",
-    "reqwest",
-    "transport-child-process",
-    "transport-streamable-http-client-reqwest",
-    "auth",
-] }
-globset = "0.4"
-regex = "1"
-similar = "2"
+image = { version = "0.25", default-features = false, features = ["png"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std"] }
+uuid = { version = "1", features = ["v4"] }
 
-# AWS SigV4 for Bedrock.
-hmac = "0.12"
-sha2 = "0.10"
-# Built-in voice (the `local-voice` feature): its models run in ONNX Runtime, statically linked
-# (MIT), and sound goes in and out through the system's audio (ALSA, CoreAudio, WASAPI).
-ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "tls-rustls"] }
-cpal = { version = "0.18", optional = true }
-hex = "0.4"
-# Verifies release signatures for self-update.
-minisign-verify = "0.2"
-# rmcp's credential-store trait is an async_trait.
-async-trait = "0.1"
-
-# Markdown in assistant messages.
-pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
-alacritty_terminal = "0.26.0"
-
-[workspace]
-members = ["crates/autokan", "crates/av1"]
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["xtest"], optional = true }
+xkeysym = { version = "0.2", optional = true }
+zbus = { version = "5", optional = true }
 
 # Keep the AV1 encoding delay short in debug builds too.
 [profile.dev.package.rav1e]
@@ -154,108 +63,28 @@ strip = true
 #   cargo build --no-default-features --features cloud  no Chinese services
 #   cargo build --no-default-features                   air-gapped: local servers only
 [features]
-# The local desktop assistant is independent of the general desktop tool.
-assist = ["dep:unicode-normalization", "dep:x11rb", "dep:xkeysym", "dep:zbus", "dep:gif", "dep:ashpd", "dep:pipewire", "dep:windows", "dep:objc2", "dep:block2", "dep:objc2-foundation", "dep:core-foundation", "dep:core-graphics", "dep:foreign-types", "dep:wayland-client", "dep:wayland-protocols"]
-assist-audio = ["assist", "dep:cpal"]
-assist-ocr = ["assist", "dep:ocrs", "dep:rten"]
-assist-webm = ["assist", "dep:av1"]
-# Code intelligence: one tree-sitter grammar per language.
-lang-rust = ["dep:tree-sitter-rust"]
-lang-typescript = ["dep:tree-sitter-typescript"]
-lang-javascript = ["dep:tree-sitter-javascript"]
-lang-python = ["dep:tree-sitter-python"]
-lang-go = ["dep:tree-sitter-go"]
-lang-c = ["dep:tree-sitter-c"]
-lang-cpp = ["dep:tree-sitter-cpp"]
-lang-java = ["dep:tree-sitter-java"]
-languages = ["lang-rust", "lang-typescript", "lang-javascript", "lang-python", "lang-go", "lang-c", "lang-cpp", "lang-java"]
 default = ["cloud", "china", "intl", "yolo", "languages", "web-ui", "kanban", "voice", "local-voice", "visualizer"]
-# Hosted providers (Anthropic, OpenAI, Gemini, Bedrock, Vertex AI, Azure, OpenRouter, ...)
-# and the webfetch tool.
-# Its kanban reaches the internet too.
-cloud = ["autokan?/internet"]
-# Chinese model clouds (Qwen, Kimi, Z.ai / GLM, MiniMax, DeepSeek), and Z.ai's web
-# search.
-china = ["cloud"]
-# Services based outside the USA and China (Mistral). Without `china` and `intl`, a
-# build only talks to US services.
-intl = ["cloud"]
-# Autokan, the kanban: boards in the window, and `mage kanban serve` for sharing them.
-kanban = ["dep:autokan", "dep:tower", "dep:axum"]
-# Autokan's SAML sign-in (needs the libxml2 and xmlsec1 C libraries to build).
-kanban-saml = ["kanban", "autokan/saml"]
-# The web UI: mage in a browser, served by mage itself (off until turned on).
-web-ui = ["dep:axum", "dep:axum-server"]
-# YOLO mode: run every tool call without asking (except deny rules), in the window
-# and as `mage run --permission-mode auto`. Leave it out for builds that must keep a
-# human approving risky actions.
-yolo = []
-# Talking to MAGE: ctrl-x v, the hands-free assistant (/voice), reading answers aloud
-# and Settings → Voice. Without it, a build has no voice at all.
-voice = []
-# Voice on this computer: Kokoro reads answers aloud and Moonshine hears you (the models
-# ship alongside MAGE or download on first use; see src/local_voice).
-local-voice = ["voice", "dep:ort", "dep:cpal"]
-# The scenery under the title bar that moves with this computer (ctrl-x g, /visualizer,
-# Settings → Visualizer).
-visualizer = []
-# Always run shell commands in the bubblewrap sandbox; it can't be turned off, and
-# without bwrap shell commands are refused.
-force-sandbox = []
-
-# Windows needs GPUI's application manifest (default features are off above).
-[target.'cfg(windows)'.dependencies]
-gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
-# The Windows sandbox: low-integrity tokens, object labels and job objects.
-windows-sys = { version = "0.61", features = [
-    "Wdk_Foundation",
-    "Wdk_Storage_FileSystem",
-    "Wdk_System_Memory",
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_System_Console",
-    "Win32_System_JobObjects",
-    "Win32_System_Threading",
-] }
-
-# macOS: compile GPUI's Metal shaders at startup instead of at build time (newer Xcode
-# ships the Metal compiler as a separate download).
-[target.'cfg(target_os = "macos")'.dependencies]
-gpui = { version = "=0.2.2", default-features = false, features = ["runtime_shaders"] }
-objc2 = { version = "0.6", optional = true }
-block2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSArray", "NSError"] }
-core-foundation = { version = "0.10", optional = true }
-core-graphics = { version = "0.24", optional = true, features = ["elcapitan", "highsierra"] }
-foreign-types = { version = "0.5", optional = true }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62.2", optional = true, features = [
-    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Security",
-    "Win32_System_Com", "Win32_System_Console", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant",
-    "Win32_System_StationsAndDesktops", "Win32_UI_Accessibility", "Win32_UI_HiDpi",
-    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
-] }
-
-# The built-in sandbox: Landlock (file access) and namespaces (network).
-[target.'cfg(target_os = "linux")'.dependencies]
-wayland-client = { version = "0.31.15", optional = true }
-wayland-protocols = { version = "0.32.13", features = ["client", "staging"], optional = true }
-ashpd = { version = "0.12.3", optional = true, default-features = false, features = ["async-std"] }
-pipewire = { version = "0.9.2", optional = true }
-x11rb = { version = "0.13", features = ["xtest", "randr", "xinput", "xkb", "res", "shape"], optional = true }
-xkeysym = { version = "0.2", optional = true }
-zbus = { version = "5", optional = true }
-landlock = "0.4"
-
-[build-dependencies]
-cc = "1"
-pkg-config = "0.3"
-winresource = { version = "0.1", default-features = false }
-
-[dev-dependencies]
-# The MCP tests' OAuth server parses forms and checks PKCE challenges.
-url = "2"
-# Builds canned streaming responses for the provider tests.
-http = "1"
+assist = ["mage-core/assist", "dep:x11rb", "dep:xkeysym", "dep:zbus"]
+assist-audio = ["assist", "mage-core/assist-audio"]
+assist-ocr = ["assist", "mage-core/assist-ocr"]
+assist-webm = ["assist", "mage-core/assist-webm"]
+lang-rust = ["mage-core/lang-rust"]
+lang-typescript = ["mage-core/lang-typescript"]
+lang-javascript = ["mage-core/lang-javascript"]
+lang-python = ["mage-core/lang-python"]
+lang-go = ["mage-core/lang-go"]
+lang-c = ["mage-core/lang-c"]
+lang-cpp = ["mage-core/lang-cpp"]
+lang-java = ["mage-core/lang-java"]
+languages = ["lang-rust", "lang-typescript", "lang-javascript", "lang-python", "lang-go", "lang-c", "lang-cpp", "lang-java", "mage-core/languages"]
+cloud = ["mage-core/cloud"]
+china = ["cloud", "mage-core/china"]
+intl = ["cloud", "mage-core/intl"]
+kanban = ["mage-core/kanban"]
+kanban-saml = ["kanban", "mage-core/kanban-saml"]
+web-ui = ["mage-core/web-ui"]
+yolo = ["mage-core/yolo"]
+voice = ["mage-core/voice"]
+local-voice = ["voice", "mage-core/local-voice"]
+visualizer = ["mage-core/visualizer"]
+force-sandbox = ["mage-core/force-sandbox"]

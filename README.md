@@ -67,6 +67,7 @@ tests"` does a turn without a window.
 | [Permissions, the sandbox and policy](docs/permissions.md) | Permission modes and rules, the sandbox, running commands elsewhere, the network allow list, organisation policy. |
 | [MCP servers, hooks, plugins and extensions](docs/extending.md) | Connecting MCP servers, hooks, Claude Code plugins, one-click extensions. |
 | [Headless, batch, scheduled and remote use](docs/automation.md) | `mage run` and CI, answering approvals from a program, batch runs, scheduled jobs, the web UI. |
+| [Embedding MAGE in Rust](docs/embedding.md) | Use the agent loop without GPUI, stream events and approve host tools. |
 | [Kanban](docs/kanban.md) | The built-in kanban, sharing boards through a server, and running one. |
 | [Development](docs/development.md) | Working on MAGE itself, the mock provider, and evals. |
 

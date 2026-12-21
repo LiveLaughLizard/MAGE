@@ -235,7 +235,7 @@ impl<'a> Meter<'a> {
         routing: Option<&TurnRouting<'_>>,
     ) -> anyhow::Result<(bytes::Bytes, Self)> {
         let encoded = bytes::Bytes::from(serde_json::to_vec(body)?);
-        let diagnostic = routing.map_or_else(
+        let diagnostic = routing.filter(|_| !crate::sdk::embedded()).map_or_else(
             || "Auxiliary request".into(),
             |route| diagnose(&format!("{}:{}", policy.provider, route.session_id), body),
         );

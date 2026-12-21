@@ -18,7 +18,7 @@ pub use macos::{Desktop, checked_controls};
 mod x11;
 #[cfg(target_os = "linux")]
 pub use x11::Desktop;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "desktop"))]
 pub(crate) use x11::overlay_window;
 
 #[derive(PartialEq)]

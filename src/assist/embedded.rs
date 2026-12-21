@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn pins_exact_bytes_before_loading() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file!());
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         let bytes = std::fs::read(&path).unwrap();
         let size = bytes.len() as u64;
         let pin = hex::encode(Sha256::digest(&bytes));

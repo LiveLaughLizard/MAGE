@@ -807,7 +807,7 @@ Use OpenSky's `test/*.test.js` as a behavior index. Do not add a Node dependency
 3. **Real windows:** isolated Xvfb with two disposable windows first. Then physical mixed-DPI X11,
    GNOME portal grants, Hyprland, niri/Sway, Windows UIA and signed macOS AX tests. Xvfb cannot
    prove compositor restrictions, hotkeys, physical takeover, audio or secure-field behavior.
-4. **Builds:** from MAGE's Nix dev shell run `cargo fmt --check`, `cargo test --bin mage`,
+4. **Builds:** from MAGE's Nix dev shell run `cargo fmt --check`, `cargo test --lib`,
    `cargo test --features yolo --test e2e` and `just check`. Exercise the new feature on/off,
    no-default-features and the strict dependency profile separately. Audit `cargo tree -e features`,
    native build scripts, runtime linkage, subprocess traces and network destinations. Rebuild the

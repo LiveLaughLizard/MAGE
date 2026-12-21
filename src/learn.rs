@@ -272,6 +272,7 @@ async fn review(
     }
     allowed.retain(|t| offered.contains(t));
     let ctx = ToolContext {
+        host_tools: None,
         review: true,
         // Nothing the review does belongs in the turn's undo.
         checkpoint: Default::default(),

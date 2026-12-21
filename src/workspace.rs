@@ -345,6 +345,7 @@ impl Workspace {
             crate::checkpoint::Tracker::default()
         };
         ToolContext {
+            host_tools: None,
             cwd: self.cwd.clone(),
             mcp: self.mcp.clone(),
             sandbox: Some(crate::policy::Sandbox::resolve(&self.config.permissions)),

@@ -382,8 +382,8 @@ impl Session {
                 self.entries.push(Entry::Notice {
                     text: format!(
                         "Compacted the conversation: {} → about {} tokens.",
-                        crate::ui::render::thousands(*before),
-                        crate::ui::render::thousands(self.context_tokens)
+                        crate::usage::thousands(*before),
+                        crate::usage::thousands(self.context_tokens)
                     ),
                 });
             }
@@ -400,7 +400,7 @@ impl Session {
                 self.entries.push(Entry::Notice {
                     text: format!(
                         "Trimmed {outputs} old tool output(s), about {} tokens. The calls stay; the model can run them again.",
-                        crate::ui::render::thousands(*freed)
+                        crate::usage::thousands(*freed)
                     ),
                 });
             }

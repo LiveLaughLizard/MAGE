@@ -96,8 +96,8 @@ pub fn run(workspace: &mut Workspace, selection: &Selection) -> i32 {
             }
             let caps = workspace.registry.caps(model);
             match (caps.context, caps.input_price) {
-                (Some(window), Some(_)) => r.ok("model limits", format!("{} token window, priced", crate::ui::render::thousands(window))),
-                (Some(window), None) => r.ok("model limits", format!("{} token window; no price, so costs aren't tracked", crate::ui::render::thousands(window))),
+                (Some(window), Some(_)) => r.ok("model limits", format!("{} token window, priced", crate::usage::thousands(window))),
+                (Some(window), None) => r.ok("model limits", format!("{} token window; no price, so costs aren't tracked", crate::usage::thousands(window))),
                 (None, _) => r.warn("model limits", "unknown context window, so mage can't compact in time; set [models.\"provider/model\"] context = N"),
             }
         }

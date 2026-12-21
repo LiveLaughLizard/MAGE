@@ -8,6 +8,18 @@ use rusqlite::{Connection, params};
 
 use crate::providers::Usage;
 
+pub fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS plan_requests (
     id INTEGER PRIMARY KEY, turn TEXT NOT NULL, session TEXT NOT NULL, day INTEGER NOT NULL,
@@ -245,9 +257,9 @@ pub fn report(days: i64, project: Option<&str>) -> String {
             "{:<34} {:>6} req  {:>11} in  {:>4} cached  {:>10} out  {cost}",
             t.label,
             t.requests,
-            crate::ui::render::thousands(t.input),
+            thousands(t.input),
             format!("{}%", (t.cached * 100).checked_div(t.input).unwrap_or(0)),
-            crate::ui::render::thousands(t.output)
+            thousands(t.output)
         )
     };
     let mut out = format!(

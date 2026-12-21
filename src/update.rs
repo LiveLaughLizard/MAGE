@@ -427,12 +427,7 @@ mod tests {
     /// A key, sums and signature made with `minisign -G -W` and `minisign -S` for tests.
     #[test]
     fn verifies_signed_sums_and_refuses_tampering() {
-        let Ok(fixture) = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/data/minisign-fixture.txt"),
-        ) else {
-            panic!("missing tests/data/minisign-fixture.txt");
-        };
+        let fixture = include_str!("../tests/data/minisign-fixture.txt");
         let mut parts = fixture.split("\n===\n");
         let key = parts.next().unwrap().trim();
         // The separator took the signed file's final newline.
