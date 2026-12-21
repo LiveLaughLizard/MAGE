@@ -16,7 +16,7 @@ path = "src/main.rs"
 ocrs = { version = "0.14", optional = true, default-features = false, features = ["rten"] }
 rten = { version = "0.28", optional = true, default-features = false, features = ["rten_format"] }
 gif = { version = "0.14", optional = true }
-rav1e = { version = "0.8.1", default-features = false, optional = true }
+av1 = { package = "mage-av1", path = "crates/av1", optional = true }
 gpui = { version = "=0.2.2", default-features = false, features = [
     "font-kit",
     "wayland",
@@ -134,7 +134,15 @@ pulldown-cmark = { version = "0.12", default-features = false, features = ["html
 alacritty_terminal = "0.26.0"
 
 [workspace]
-members = ["crates/autokan"]
+members = ["crates/autokan", "crates/av1"]
+
+# Keep the AV1 encoding delay short in debug builds too.
+[profile.dev.package.rav1e]
+opt-level = 3
+
+# Rust compiles rav1e's generic pixel routines in the calling crate.
+[profile.dev.package.mage-av1]
+opt-level = 3
 
 [profile.release]
 codegen-units = 1
@@ -150,7 +158,7 @@ strip = true
 assist = ["dep:unicode-normalization", "dep:x11rb", "dep:xkeysym", "dep:zbus", "dep:gif", "dep:ashpd", "dep:pipewire", "dep:windows", "dep:objc2", "dep:block2", "dep:objc2-foundation", "dep:core-foundation", "dep:core-graphics", "dep:foreign-types", "dep:wayland-client", "dep:wayland-protocols"]
 assist-audio = ["assist", "dep:cpal"]
 assist-ocr = ["assist", "dep:ocrs", "dep:rten"]
-assist-webm = ["assist", "dep:rav1e"]
+assist-webm = ["assist", "dep:av1"]
 # Code intelligence: one tree-sitter grammar per language.
 lang-rust = ["dep:tree-sitter-rust"]
 lang-typescript = ["dep:tree-sitter-typescript"]

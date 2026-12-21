@@ -245,14 +245,16 @@ this computer, so nothing you say or hear is sent anywhere.
   transcription. If the meter moves but MAGE reports no speech, check the default
   microphone and input level. If it reports no words recognized, MAGE captured
   audio but couldn't transcribe it.
-- **`/voice on`** is the hands-free assistant: say the wake word ("hey MAGE"), pause
-  for "Listening…", then ask. It sends what it heard, reads the answer aloud and waits
+- **`/voice on`** is the hands-free assistant. When the ring says "Waiting for wake word",
+  say "hey MAGE" and pause until it changes to "Listening". Then ask your question.
+  MAGE sends what it heard, reads the answer aloud and waits
   for the wake word again. `/voice off` (or **voice on** on the prompt line) stops it.
 - **Speak replies** in Settings reads every answer aloud. Esc stops the speech.
 - **The voice visualizer**, a glowing ring that moves with the sound, pops out in the
   bottom-right corner while MAGE listens (in the theme's main colour) or speaks (its
   second colour). **⤢** fills the window with it, and **×** closes it until the voice is
-  next used.
+  next used. Closing the ring does not turn off the microphone. Use `/voice off`
+  to stop hands-free listening.
 
 Builds made without the `voice` feature have none of this (see
 [build types](install.md#build-types)).

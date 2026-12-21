@@ -893,6 +893,8 @@ fn project_cannot_enable_assist_and_read_only_client_cannot_save_or_send_input()
         "auto click",
         "portal probe",
         "portal stream",
+        "portal record 3",
+        "portal record webm 3",
         "portal bind 20 30",
         "portal guard",
     ] {

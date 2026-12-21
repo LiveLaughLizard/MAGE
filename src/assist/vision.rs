@@ -159,17 +159,35 @@ fn infer(input: Value, start: Instant) -> Result<String, String> {
     prediction(output, &cfg.labels)
 }
 
-pub(super) fn classify(image: &RgbaImage) -> Result<String, String> {
-    let start = Instant::now();
-    check(start)?;
-    let input = input(image)?;
+pub(super) fn start_classification(
+    image: RgbaImage,
+    start: Instant,
+) -> Result<mpsc::Receiver<Result<String, String>>, String> {
+    start_worker(move || input(&image), start)
+}
+
+fn start_worker(
+    prepare: impl FnOnce() -> Result<Value, String> + Send + 'static,
+    start: Instant,
+) -> Result<mpsc::Receiver<Result<String, String>>, String> {
     check(start)?;
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .spawn(move || {
-            let _ = tx.send(infer(input, start));
+            let _ = tx.send(prepare().and_then(|input| {
+                check(start)?;
+                infer(input, start)
+            }));
         })
         .map_err(|_| "Cannot start local vision.")?;
+    Ok(rx)
+}
+
+pub(super) fn classify(image: &RgbaImage) -> Result<String, String> {
+    let start = Instant::now();
+    check(start)?;
+    let input = input(image)?;
+    let rx = start_worker(move || Ok(input), start)?;
     loop {
         let result = rx.recv_timeout(Duration::from_millis(40));
         check(start)?;

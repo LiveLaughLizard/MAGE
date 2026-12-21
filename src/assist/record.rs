@@ -11,9 +11,9 @@ const MAX_SIDE: u64 = 960;
 const PERIOD: Duration = Duration::from_millis(250);
 
 #[cfg(feature = "assist-webm")]
-mod av1;
-#[cfg(feature = "assist-webm")]
 mod mux;
+#[cfg(target_os = "linux")]
+pub(super) mod stream;
 
 fn check_cancelled() -> Result<(), String> {
     if super::cancelled() {
@@ -318,20 +318,16 @@ impl<W: Write> Write for Limited<W> {
     }
 }
 
-fn encode(
-    out: &mut File,
-    duration: Duration,
-    capture: &mut impl FnMut() -> Result<RgbaImage, String>,
-) -> Result<(), String> {
+fn gif_error(e: gif::EncodingError) -> String {
+    format!("Cannot encode recording: {e}")
+}
+
+fn gif_encoder<W: Write>(out: W, size: (u32, u32)) -> Result<gif::Encoder<Limited<W>>, String> {
     // Use one RGB332 palette for all frames so quantization needs no training or frame queue.
     let palette: Vec<u8> = (0..256u16)
         .flat_map(|i| [(i >> 5) * 255 / 7, ((i >> 2) & 7) * 255 / 7, (i & 3) * 85])
         .map(|v| v as u8)
         .collect();
-    check_cancelled()?;
-    let start = Instant::now();
-    let mut image = capture()?;
-    let size = image.dimensions();
     let (w, h) = (u64::from(size.0), u64::from(size.1));
     if w == 0 || h == 0 {
         return Err("Cannot record an empty display.".into());
@@ -340,35 +336,53 @@ fn encode(
     let width = (w * MAX_SIDE / scale).max(1) as u16;
     let height = (h * MAX_SIDE / scale).max(1) as u16;
     let writer = Limited {
-        writer: BufWriter::new(out),
+        writer: out,
         remaining: MAX_BYTES,
     };
-    let error = |e: gif::EncodingError| format!("Cannot encode recording: {e}");
-    let mut encoder = gif::Encoder::new(writer, width, height, &palette).map_err(error)?;
+    gif::Encoder::new(writer, width, height, &palette).map_err(gif_error)
+}
+
+fn indexed(image: RgbaImage) -> gif::Frame<'static> {
+    let (w, h) = (u64::from(image.width()), u64::from(image.height()));
+    let scale = w.max(h).max(MAX_SIDE);
+    let width = (w * MAX_SIDE / scale).max(1) as u16;
+    let height = (h * MAX_SIDE / scale).max(1) as u16;
+    let mut pixels = Vec::with_capacity(width as usize * height as usize);
+    for y in 0..u64::from(height) {
+        let sy = (y * h / u64::from(height)) as u32;
+        for x in 0..u64::from(width) {
+            let sx = (x * w / u64::from(width)) as u32;
+            let [r, g, b, _] = image.get_pixel(sx, sy).0;
+            pixels.push((r & 0xe0) | ((g >> 3) & 0x1c) | (b >> 6));
+        }
+    }
+    gif::Frame::from_indexed_pixels(width, height, pixels, None)
+}
+
+fn encode(
+    out: &mut File,
+    duration: Duration,
+    capture: &mut impl FnMut() -> Result<RgbaImage, String>,
+) -> Result<(), String> {
+    check_cancelled()?;
+    let start = Instant::now();
+    let mut image = capture()?;
+    let size = image.dimensions();
+    let mut encoder = gif_encoder(BufWriter::new(out), size)?;
     let mut next = Duration::ZERO;
     loop {
         check_cancelled()?;
         if image.dimensions() != size {
             return Err("The display size changed during recording.".into());
         }
-        let mut pixels = Vec::with_capacity(width as usize * height as usize);
-        for y in 0..u64::from(height) {
-            let sy = (y * h / u64::from(height)) as u32;
-            for x in 0..u64::from(width) {
-                let sx = (x * w / u64::from(width)) as u32;
-                let [r, g, b, _] = image.get_pixel(sx, sy).0;
-                pixels.push((r & 0xe0) | ((g >> 3) & 0x1c) | (b >> 6));
-            }
-        }
-        drop(image);
-        let mut frame = gif::Frame::from_indexed_pixels(width, height, pixels, None);
+        let mut frame = indexed(image);
         let previous = next;
         next += PERIOD;
         while next < duration && next <= start.elapsed() {
             next += PERIOD;
         }
         frame.delay = ((next - previous).as_millis() / 10) as u16;
-        encoder.write_frame(&frame).map_err(error)?;
+        encoder.write_frame(&frame).map_err(gif_error)?;
         while let Some(left) = next.checked_sub(start.elapsed()) {
             check_cancelled()?;
             std::thread::sleep(left.min(Duration::from_millis(20)));
@@ -381,7 +395,7 @@ fn encode(
     }
     encoder
         .into_inner()
-        .map_err(error)?
+        .map_err(gif_error)?
         .flush()
         .map_err(save_error)
 }

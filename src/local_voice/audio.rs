@@ -177,10 +177,12 @@ pub fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
     Idle,
-    /// The microphone is open.
+    /// The microphone is recording a request.
     Listening,
     /// Speech is playing.
     Speaking,
+    /// The microphone is waiting for the wake phrase, not a request.
+    Waiting,
 }
 
 static LEVEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -196,6 +198,7 @@ pub fn now() -> (f32, Activity) {
     let activity = match ACTIVITY.load(Ordering::Relaxed) {
         1 => Activity::Listening,
         2 => Activity::Speaking,
+        3 => Activity::Waiting,
         _ => Activity::Idle,
     };
     (f32::from_bits(LEVEL.load(Ordering::Relaxed)), activity)
@@ -224,8 +227,19 @@ fn rms(samples: &[f32]) -> f32 {
 pub enum Until {
     /// After the speaker pauses (or `wait` passes with nobody speaking).
     Pause { wait: Duration },
-    /// After a fixed time.
+    /// Listen for the wake phrase until a pause or timeout.
+    Wake { wait: Duration },
+    /// Listen for the wake phrase for a fixed time.
     Time(Duration),
+}
+
+impl Until {
+    fn activity(self) -> Activity {
+        match self {
+            Self::Pause { .. } => Activity::Listening,
+            Self::Wake { .. } | Self::Time(_) => Activity::Waiting,
+        }
+    }
 }
 
 /// Detect speech on linear RMS, not the compressed level used for animation.
@@ -359,12 +373,12 @@ pub fn record(
         };
         for chunk in fresh.chunks(block) {
             let level = rms(chunk);
-            set_activity(Activity::Listening, meter_level(level));
+            set_activity(until.activity(), meter_level(level));
             speech.push(level);
         }
         match until {
             Until::Time(length) if elapsed >= length => break Some(()),
-            Until::Pause { wait } => {
+            Until::Pause { wait } | Until::Wake { wait } => {
                 if speech.paused() {
                     break Some(());
                 }
@@ -454,6 +468,14 @@ pub fn read_wav(bytes: &[u8]) -> anyhow::Result<(Vec<f32>, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_request_capture_shows_listening() {
+        let wait = Duration::from_secs(1);
+        assert_eq!(Until::Wake { wait }.activity(), Activity::Waiting);
+        assert_eq!(Until::Time(wait).activity(), Activity::Waiting);
+        assert_eq!(Until::Pause { wait }.activity(), Activity::Listening);
+    }
 
     #[test]
     fn quiet_speech_reaches_transcription_after_a_real_pause() {

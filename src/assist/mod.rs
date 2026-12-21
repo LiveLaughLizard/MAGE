@@ -36,6 +36,10 @@ pub(crate) mod show;
 mod speak;
 #[cfg(feature = "assist-audio")]
 mod speech;
+#[cfg(target_os = "linux")]
+mod sway_packet;
+#[cfg(target_os = "linux")]
+mod sway_portal;
 pub mod targeting;
 #[cfg(target_os = "linux")]
 pub(crate) mod tray;
@@ -431,6 +435,8 @@ pub(crate) fn request(
     if guard.closed.load(Ordering::Acquire) {
         return Err("Stopped.".into());
     }
+    #[cfg(target_os = "linux")]
+    let sway = text.trim_start().strip_prefix("sway ");
     let text = commands::request_text(&text);
     if text.eq_ignore_ascii_case("stop") {
         stop();
@@ -490,6 +496,22 @@ pub(crate) fn request(
     session.metadata = None;
     let _lifetime = lifecycle::Lifetime::begin(&root)?;
     check()?;
+    // Only direct CLI requests reach this gate. Never interpret planner, workflow
+    // or handoff output as a Sway proposal, or mask an uncertain send with "Stopped".
+    #[cfg(target_os = "linux")]
+    if let Some(command) = sway {
+        session.numbers = None;
+        session.scroll = None;
+        session.planner = None;
+        if !session.owner.starts_with("cli:control:") {
+            return Err("Sway input requires interactive CLI --control.".into());
+        }
+        return sway_portal::run(command, review).map(|message| Response {
+            message,
+            preview: None,
+            metadata: None,
+        });
+    }
     let result = session.execute(text, &root, review, progress);
     if cancelled() || result.is_err() {
         *PREVIEW.lock().unwrap() = None;
@@ -550,7 +572,7 @@ impl Session {
         let scroll = self.scroll.take();
         let readonly = self.owner.starts_with("cli:observe:");
         if text == "help" {
-            return Ok("displays · display N · observe · controls · show numbers · click N/NAME · point NAME · ask PROMPT · follow text PROMPT · auto GOAL · list workflows · classify · transcribe 3 · duplex 30 · narrate TEXT · portal probe · portal stream · portal bind X Y · portal guard · stop · pause · resume".into());
+            return Ok("displays · display N · observe · controls · show numbers · click N/NAME · point NAME · ask PROMPT · follow text PROMPT · auto GOAL · list workflows · classify · transcribe 3 · duplex 30 · narrate TEXT · portal probe · portal stream · portal record 3 · portal bind X Y · portal guard · stop · pause · resume".into());
         }
         #[cfg(target_os = "linux")]
         if text == "portal probe" && portal::wayland() && !readonly && !handoff {
@@ -559,6 +581,20 @@ impl Session {
         #[cfg(target_os = "linux")]
         if text == "portal stream" && portal::wayland() && !readonly && !handoff {
             return portal::stream(&review, &progress);
+        }
+        if text == "portal record" || text.starts_with("portal record ") {
+            #[cfg(target_os = "linux")]
+            if portal::wayland() && !readonly && !handoff {
+                return portal::record(
+                    root,
+                    text.strip_prefix("portal record")
+                        .unwrap_or_default()
+                        .trim(),
+                    &review,
+                    &progress,
+                );
+            }
+            return Err("Portal recording requires Wayland and interactive control.".into());
         }
         #[cfg(target_os = "linux")]
         if let Some(at) = text.strip_prefix("portal bind ")

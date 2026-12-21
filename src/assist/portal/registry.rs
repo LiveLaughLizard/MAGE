@@ -11,11 +11,13 @@ use pipewire::{
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    os::{fd::OwnedFd, unix::net::UnixStream},
     rc::Rc,
     time::Duration,
 };
 
 mod format;
+use super::pixels::CaptureFailure;
 
 fn video_serial(props: Option<&DictRef>) -> Result<u64> {
     let props = props.context("missing source properties")?;
@@ -30,7 +32,11 @@ fn video_serial(props: Option<&DictRef>) -> Result<u64> {
             _ => {}
         }
     }
-    ensure!(class == Some("Video/Source"));
+    // KWin exports the portal-selected monitor as an output stream.
+    ensure!(matches!(
+        class,
+        Some("Video/Source" | "Stream/Output/Video")
+    ));
     serial.filter(|v| *v > 0).context("missing node serial")
 }
 
@@ -100,7 +106,7 @@ impl Watch {
 
     fn check(&self) -> Result<()> {
         if let Some(reason) = self.failure.get() {
-            anyhow::bail!("PipeWire: {reason}");
+            return Err(CaptureFailure(reason).into());
         }
         Ok(())
     }
@@ -128,8 +134,18 @@ impl Watch {
     }
 }
 
+// The portal grants the selected node but not the session manager's link
+// globals. Only observe registry metadata on the second connection.
+pub(super) fn observer(portal: &OwnedFd) -> Result<OwnedFd> {
+    let portal = UnixStream::from(portal.try_clone()?);
+    let socket = UnixStream::connect_addr(&portal.peer_addr()?)?;
+    ensure!(super::guard::peer(&portal)? == super::guard::peer(&socket)?);
+    Ok(socket.into())
+}
+
 pub(super) async fn watch(
     core: &CoreRc,
+    observer: &CoreRc,
     main: &MainLoopRc,
     node: u32,
 ) -> Result<(
@@ -149,9 +165,23 @@ pub(super) async fn watch(
     let target = found.clone();
     let listed = state.clone();
     let removed = state.clone();
-    let registry_listener = registry
+    let errors = state.clone();
+    let observer_listener = observer
+        .add_listener_local()
+        .error(move |_, _, _, _| errors.fail("link observer disconnected"))
+        .register();
+    let graph = observer.get_registry_rc()?;
+    let observed = Rc::new(OnceCell::new());
+    let identity = observed.clone();
+    let graph_listener = graph
         .add_listener_local()
         .global(move |global| {
+            if global.id == node
+                && global.type_ == ObjectType::Node
+                && let Ok(serial) = video_serial(global.props)
+            {
+                let _ = identity.set(serial);
+            }
             if global.type_ == ObjectType::Link
                 && listed
                     .links
@@ -161,6 +191,19 @@ pub(super) async fn watch(
             {
                 listed.fail("invalid link");
             }
+        })
+        .global_remove(move |id| {
+            removed.links.borrow_mut().remove(id);
+            if id == node || removed.links.borrow().stream == Some(id) {
+                removed.fail("observed node removed");
+            }
+        })
+        .register();
+    let listed = state.clone();
+    let removed = state.clone();
+    let registry_listener = registry
+        .add_listener_local()
+        .global(move |global| {
             if global.id != node {
                 return;
             }
@@ -175,7 +218,6 @@ pub(super) async fn watch(
             listed.fail("invalid registry entry");
         })
         .global_remove(move |id| {
-            removed.links.borrow_mut().remove(id);
             if id == node {
                 removed.fail("source removed");
             } else if removed.links.borrow().stream == Some(id) {
@@ -184,7 +226,12 @@ pub(super) async fn watch(
         })
         .register();
     tokio::time::timeout_at(deadline, state.sync(core, main)).await??;
-    let (global, serial) = found.get().context("source not listed")?;
+    let (global, serial) = found.get().context(CaptureFailure("source not listed"))?;
+    tokio::time::timeout_at(deadline, state.sync(observer, main)).await??;
+    ensure!(
+        observed.get() == Some(serial),
+        CaptureFailure("the link observer could not match the selected source")
+    );
     let serial = *serial;
     let source: Node = registry.bind(global)?;
     let bound = state.clone();
@@ -236,10 +283,17 @@ pub(super) async fn watch(
         format::MAX_OFFERS,
     );
     tokio::time::timeout_at(deadline, state.sync(core, main)).await??;
-    let selected = state.negotiation.borrow().selected()?;
+    let selected = state
+        .negotiation
+        .borrow()
+        .selected()
+        .context(CaptureFailure("no compatible video format"))?;
     // Streaming changes node state. Only the lifetime listeners are needed now.
     drop(node_listener);
     let keep_alive = (
+        graph_listener,
+        graph,
+        observer_listener,
         proxy_listener,
         source,
         registry_listener,
@@ -257,6 +311,12 @@ pub(super) async fn watch(
 mod tests {
     use super::*;
     use std::{io::Write, net::Shutdown, os::unix::net::UnixStream};
+
+    #[test]
+    fn observer_never_falls_back_to_an_unrelated_default_server() {
+        let (portal, _server) = UnixStream::pair().unwrap();
+        assert!(observer(&portal.into()).is_err());
+    }
 
     #[test]
     fn requires_one_unbroken_link_from_the_reviewed_source() {
@@ -289,6 +349,10 @@ mod tests {
         assert!(video_serial(Some(props.dict())).is_err());
         props.insert("object.serial", "123");
         assert_eq!(video_serial(Some(props.dict())).unwrap(), 123);
+        props.insert("media.class", "Stream/Output/Video");
+        assert_eq!(video_serial(Some(props.dict())).unwrap(), 123);
+        props.insert("media.class", "Stream/Input/Video");
+        assert!(video_serial(Some(props.dict())).is_err());
         props.insert("media.class", "Audio/Source");
         assert!(video_serial(Some(props.dict())).is_err());
     }
@@ -313,7 +377,7 @@ mod tests {
             let bytes: Vec<_> = packet.iter().copied().flat_map(u32::to_ne_bytes).collect();
             peer.write_all(&bytes).unwrap();
             peer.shutdown(Shutdown::Write).unwrap();
-            assert!(watch(&core, &main, 42).await.is_err());
+            assert!(watch(&core, &core, &main, 42).await.is_err());
         }
     }
 }

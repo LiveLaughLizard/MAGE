@@ -4657,6 +4657,7 @@ dependencies = [
  "landlock",
  "libc",
  "lopdf",
+ "mage-av1",
  "meshopt-pure",
  "minisign-verify",
  "objc2",
@@ -4666,7 +4667,6 @@ dependencies = [
  "pipewire",
  "pkg-config",
  "pulldown-cmark 0.12.2",
- "rav1e",
  "regex",
  "reqwest 0.13.5",
  "rmcp",
@@ -4708,6 +4708,14 @@ dependencies = [
  "xkeysym",
  "zbus",
  "zip",
+]
+
+[[package]]
+name = "mage-av1"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "rav1e",
 ]
 
 [[package]]

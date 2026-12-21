@@ -156,10 +156,31 @@ in a disposable session. Permission failures do not trigger an external control 
 
 On Wayland, `observe`, `read TEXT` and `classify` use the interactive screenshot portal.
 `portal stream` requests a monitor-only ScreenCast session. After review, Assist
-shows live local previews at most four times per second. Set
+shows live local previews at most four times per second. Identical frames
+skip preview updates. After three repeats the sampling interval doubles,
+and after six it reaches one second. The next sampled change restores the
+normal rate. Brief changes between samples can be missed. Recording uses
+a separate fixed cadence. Set
 `MAGE_ASSIST_STREAM_SECONDS` to 1–60 (default 10). The review shows the duration. Assist
 checks the granted PipeWire node, serial, negotiated format and actual
-source link. It accepts RGB, BGR, RGBx, BGRx, xRGB, xBGR, RGBA, BGRA, ARGB,
+source link. The portal can hide links, so MAGE reads graph metadata over
+a second connection to the same PipeWire socket. It checks the server process
+and source serial and refuses capture if it cannot verify the link. Only the
+portal connection carries video.
+
+During a stream, Assist keeps the last sampled frame and up to eight distinct
+128×72 or smaller thumbnails in memory for comparison. It drops this history
+when the stream ends. No video is saved or sent to a provider.
+
+With `assist-ocr` and a configured local RTen classifier, set
+`MAGE_ASSIST_STREAM_VISION=1` to include classification in the review. After
+the first frame, a new thumbnail and changes in at least four 32×32 tiles
+trigger classification of their bounding rectangle before any preview
+transform. This can include unchanged pixels between edits. Assist starts
+at most one job every two seconds, skips work while busy, and reports
+results on subsequent samples. This is image classification, not OCR.
+
+It accepts RGB, BGR, RGBx, BGRx, xRGB, xBGR, RGBA, BGRA, ARGB,
 ABGR and GRAY8. YUY2, UYVY, I420, YV12, NV12 and NV21 need even widths and
 accept full or limited range with BT.601, BT.709 or BT.2020 matrices.
 Missing YUV fields default to limited range and BT.601. Explicit PQ and HLG
@@ -184,6 +205,19 @@ The CLI reports dimensions. Nothing is saved or uploaded. Stop,
 revocation, source replacement, ambiguous links or unsupported buffers end
 delivery. Frames already seen cannot be recalled. This is not a recording grant.
 
+To save a local clip, request `portal record 3` (GIF) or `portal record webm 3`
+(`assist-webm`). Choose 1–15 seconds. This requires interactive control, a
+separate recording review and a fresh monitor selection. The preview transform
+does not apply. The clip stays in memory until sharing closes successfully.
+Wayland WebM samples up to four frames per second at up to 1920×1080
+(1080×1920 in portrait). It buffers up to 178 MiB of pixel data and encodes
+the frames after sharing ends.
+When “Capture ended” appears, no more screen changes are recorded. Saving
+may take longer than recording. During longer saves, WebM reports how many
+frames it has encoded.
+Stop, refusal, revocation during capture or an encoding failure discards it.
+Successful recordings go in the local `recordings` directory.
+
 For an additional **preview-only** transform, set
 `MAGE_ASSIST_PREVIEW_AFFINE='a,b,c,d,tx,ty'` with numeric values. After
 orientation correction, pixels map to `(a*x+c*y+tx, b*x+d*y+ty)`. The canvas
@@ -199,10 +233,23 @@ active output, a native client interior, unchanged identity and geometry,
 the same source serial and identical pixels. Even a blinking cursor can
 cause refusal. This check never unlocks a later action.
 
-The optional [Sway patch](../contrib/assist-sway/README.md) can dispatch
-one left click at the existing pointer position inside the compositor.
-It needs a trusted portal backend that is not shipped here. Installing the
-patch alone does not enable input from Assist.
+The experimental [Sway 1.12 portal](../contrib/assist-sway/README.md) is a
+separate opt-in path. With both executable paths configured, use
+`mage assist --control 'sway click'`, `sway scroll 2`, `sway key 30`,
+`sway text hello 123` or `sway drag 40 -20`. These are direct terminal
+commands, not agent tools. Scroll accepts 1–10 steps in either direction
+(positive down). Plain evdev keys and text allow lowercase ASCII letters,
+digits and space, up to 32 characters. A drag is relative to the pointer,
+limited to 256 logical pixels per axis on the same surface, then returns
+unpressed. No second action is authorized.
+
+Approve the terminal challenge, focus the target and position the pointer
+within three seconds. Press F11 on the physical keyboard to reveal the
+compositor review. Inspect the target, both PIDs and action before pressing
+F12. Movement or expiry cancels the review. This path reviews the live
+display, not a saved screenshot. It needs a separate patched Sway session
+and has not been verified on physical hardware. Never retry an uncertain
+delivery without first checking the target.
 
 Linux Assist builds need the PipeWire development headers (`libpipewire-0.3-dev`
 on Ubuntu) and libclang; the Nix shell supplies both.
@@ -492,7 +539,7 @@ Items below are remaining work, not implicit fallbacks.
 | 05 Actions | Typed batches, bounds, support checks and failed index with redacted completed prefix even on re-observation errors | Full fixture parity, origin/capability matrix and execution of every shape on every target |
 | 06 Workflows | Graphical step editor, save, import, inspect, dry run, sequence and effect review, delete, wait, expect, v1 migration, input roles, multi-field binding, GTK traversal and explicit X11 switches | Automatic target resolution, broader window-manager and external compatibility fixtures |
 | 07 Capture | Native X11, experimental GDI and ScreenCaptureKit, Wayland screenshot and bounded live PipeWire previews | Native OS testing, longer streams, hotplug, mixed-DPI and rotation |
-| 08 Input | Reviewed XTEST chords, active XKB typing, same-control drag, empty-clipboard XRes paste, held-key and raw echo guards, pointer verification, experimental SendInput and Quartz, Sway display and target checks, XWayland rejection | No Wayland injection. Conditional delivery, takeover enforcement, IMEs, occupied clipboard restoration and cross-control drag remain incomplete. |
+| 08 Input | Reviewed XTEST chords, active XKB typing, same-control drag, empty-clipboard XRes paste, held-key and raw echo guards, pointer verification, experimental SendInput and Quartz, opt-in patched Sway input, XWayland rejection | No stock Wayland injection. Physical Sway verification, IMEs, occupied clipboard restoration and cross-control drag remain incomplete. |
 | 09 Targeting | PID-scoped AT-SPI with traversal limits and active-frame recheck, UIA and AX inspection; ordered frames, full map and secure-overlap checks | Native OS fixtures, occlusion, stale-map stress tests and accessibility actions |
 | 10 Marks | Numbered targets, optional OCR and in-memory previews | Transparent click-through marks, font coverage and a real model corpus |
 | 11 Safety | Approval expiry after observation, single-use permits, protected fields, cross-process Stop and scripted no-delivery tests | Global takeover, uninterruptible calls and broader sensitive-screen tests |
@@ -508,9 +555,9 @@ Items below are remaining work, not implicit fallbacks.
 ### What is blocked, and what is not
 
 **Unfinished software:** the gaps above are not a hardware waitlist. In particular
-the missing Wayland transport, local action and workflow coverage, provider adapters,
+support for other Wayland compositors, local action and workflow coverage, provider adapters,
 redaction, CLI protocol, setup, fixtures, platform packaging and audio muxing need engineering.
-Neither a portal grant nor a physical test can turn the guard into a sender.
+The diagnostic `portal guard` command never sends input.
 See the [delivery decision](opensky-port.md#08-os-input-application-launch-paste-and-permissions).
 
 **External validation:** native Windows and signed macOS hosts, a consenting

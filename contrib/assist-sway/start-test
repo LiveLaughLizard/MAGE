@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -eu
+if [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} || $(tty) != /dev/tty[0-9]* ]]; then
+	echo 'Use a separate Linux text console, not a desktop terminal.' >&2
+	exit 1
+fi
+dir=$(cd -- "$(dirname -- "$0")" && pwd)
+export MAGE_SWAY_COMPOSITOR="$HOME/.local/opt/mage-sway-test/sway/bin/sway"
+export MAGE_SWAY_CLIENT="$dir/../../target/debug/mage"
+test -x "$MAGE_SWAY_CLIENT" && test -x "$MAGE_SWAY_COMPOSITOR" || {
+	echo 'Build MAGE with Assist and install the Sway test build first.' >&2
+	exit 1
+}
+command -v konsole >/dev/null
+exec dbus-run-session -- "$MAGE_SWAY_COMPOSITOR" -c "$dir/test-config"

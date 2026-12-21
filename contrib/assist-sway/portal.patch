@@ -1,0 +1,23 @@
+--- a/sway/meson.build
++++ b/sway/meson.build
+@@ -2,6 +2,8 @@
+ 	'assist/guard.c',
+ 	'assist/live.c',
+ 	'assist/bridge.c',
++	'assist/portal.c',
++	'assist/confirm.c',
+ 	'commands.c',
+ 	'config.c',
+ 	'criteria.c',
+--- a/sway/server.c
++++ b/sway/server.c
+@@ -798,5 +798,9 @@
+ void server_run(struct sway_server *server) {
+ 	sway_log(SWAY_INFO, "Running compositor on wayland display '%s'",
+ 			server->socket);
++	void assist_portal_start(void);
++	void assist_portal_stop(void);
++	assist_portal_start();
+ 	wl_display_run(server->wl_display);
++	assist_portal_stop();
+ }

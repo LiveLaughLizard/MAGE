@@ -1,9 +1,10 @@
 --- a/sway/meson.build
 +++ b/sway/meson.build
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,7 @@
  sway_sources = files(
 +	'assist/guard.c',
 +	'assist/live.c',
++	'assist/bridge.c',
  	'commands.c',
  	'config.c',
  	'criteria.c',

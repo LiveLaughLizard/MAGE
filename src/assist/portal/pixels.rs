@@ -26,6 +26,7 @@ use color::Profile;
 pub(super) use color::color_supported;
 #[cfg(assist_gpu)]
 mod gpu;
+pub(super) mod observe;
 mod planes;
 mod transform;
 
@@ -307,6 +308,19 @@ fn decode_frame(offer: Offer, stride: i32, data: &[u8]) -> Option<RgbaImage> {
         return None;
     }
     let mut rgba = RgbaImage::new(w, h);
+    // Process the common desktop layouts as whole rows. Per-pixel format
+    // checks and image iterators can take longer than a frame in debug builds.
+    if profile == Profile::Sdr && matches!(pixel, Video::BGRx | Video::BGRA) {
+        let opaque = pixel == Video::BGRx;
+        for (src, dst) in data[..end].chunks(stride).zip(rgba.chunks_mut(row)) {
+            let src = src[..row].as_chunks::<4>().0;
+            let dst = dst.as_chunks_mut::<4>().0;
+            for (p, out) in src.iter().zip(dst) {
+                *out = [p[2], p[1], p[0], if opaque { 255 } else { p[3] }];
+            }
+        }
+        return Some(rgba);
+    }
     for (src, mut out) in data[..end].chunks(stride).zip(rgba.rows_mut()) {
         if depth == 2 {
             let rgb = converter(offer)?;
@@ -345,17 +359,21 @@ fn decode_frame(offer: Offer, stride: i32, data: &[u8]) -> Option<RgbaImage> {
 
 #[derive(Default)]
 struct Delivery {
+    #[cfg(test)]
+    read_started: Option<Instant>,
     negotiated: bool,
-    failed: bool,
+    failure: Option<&'static str>,
     last: Option<Instant>,
+    period: Option<Duration>,
     pending: Option<RgbaImage>,
     orientation: Option<u32>,
 }
 
 impl Delivery {
     fn queue(&mut self, orientation: u32, frame: RgbaImage) {
-        if self.failed || self.orientation.is_some_and(|old| old != orientation) {
-            self.failed = true;
+        if self.failure.is_some() || self.orientation.is_some_and(|old| old != orientation) {
+            self.failure
+                .get_or_insert("the monitor orientation changed");
             self.pending = None;
             return;
         }
@@ -370,16 +388,17 @@ enum Mode {
     Continuous,
 }
 
-const PERIOD: Duration = Duration::from_millis(250);
+pub(super) const PERIOD: Duration = Duration::from_millis(250);
 
 impl Delivery {
     fn ready(&self, mode: Mode, now: Instant) -> bool {
         self.negotiated
-            && !self.failed
+            && self.failure.is_none()
             && self.pending.is_none()
-            && self
-                .last
-                .is_none_or(|last| mode == Mode::Continuous && now.duration_since(last) >= PERIOD)
+            && self.last.is_none_or(|last| {
+                mode == Mode::Continuous
+                    && now.duration_since(last) >= self.period.unwrap_or(PERIOD)
+            })
     }
 }
 
@@ -397,11 +416,30 @@ pub(super) async fn receive_reviewed(
         Mode::First,
         |frame| {
             image = Some(frame);
-            Ok(())
+            Ok(PERIOD)
         },
     )
     .await?;
     Ok((serial, image.context("No valid video frame arrived.")?))
+}
+
+// Never include remote error strings or encoder details in the CLI diagnostic.
+#[derive(Debug)]
+pub(super) struct CaptureFailure(pub(super) &'static str);
+
+impl std::fmt::Display for CaptureFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PipeWire: {}.", self.0)
+    }
+}
+
+impl std::error::Error for CaptureFailure {}
+
+pub(super) fn diagnostic(error: &anyhow::Error) -> String {
+    error.downcast_ref::<CaptureFailure>().map_or_else(
+        || "PipeWire: could not initialize the capture stream.".into(),
+        ToString::to_string,
+    )
 }
 
 pub(super) async fn receive_continuous(
@@ -409,7 +447,7 @@ pub(super) async fn receive_continuous(
     node: u32,
     remote: OwnedFd,
     duration: Duration,
-    deliver: impl FnMut(RgbaImage) -> Result<()>,
+    deliver: impl FnMut(RgbaImage) -> Result<Duration>,
 ) -> Result<()> {
     capture(socket, node, remote, duration, Mode::Continuous, deliver)
         .await
@@ -422,7 +460,7 @@ async fn capture(
     remote: OwnedFd,
     duration: Duration,
     mode: Mode,
-    mut deliver: impl FnMut(RgbaImage) -> Result<()>,
+    mut deliver: impl FnMut(RgbaImage) -> Result<Duration>,
 ) -> Result<(u64, u32)> {
     ensure!(
         !duration.is_zero() && duration <= Duration::from_secs(60),
@@ -430,8 +468,16 @@ async fn capture(
     );
     let main = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&main, None)?;
-    let core = context.connect_fd_rc(socket, None)?;
-    let (serial, selected, check_source) = super::registry::watch(&core, &main, node).await?;
+    let observer = super::registry::observer(&socket)
+        .and_then(|fd| Ok(context.connect_fd_rc(fd, None)?))
+        .context(CaptureFailure(
+            "could not verify the local PipeWire server for link checks",
+        ))?;
+    let core = context
+        .connect_fd_rc(socket, None)
+        .context(CaptureFailure("could not connect to the portal remote"))?;
+    let (serial, selected, check_source) =
+        super::registry::watch(&core, &observer, &main, node).await?;
     let stream = pw::stream::StreamRc::new(
         core.clone(),
         "MAGE reviewed monitor",
@@ -452,16 +498,24 @@ async fn capture(
         .add_local_listener_with_user_data(state.clone())
         .state_changed(|_, state, _, next| {
             if matches!(next, StreamState::Error(_) | StreamState::Unconnected) {
-                state.borrow_mut().failed = true;
+                state
+                    .borrow_mut()
+                    .failure
+                    .get_or_insert("the video stream disconnected");
             }
         })
         .param_changed(move |stream, state, id, param| {
             if id == spa::param::ParamType::Format.as_raw() {
-                let valid = matches_layout(param, selected)
-                    && transform::configure(stream, selected).is_ok();
+                let failure = if !matches_layout(param, selected) {
+                    Some("the negotiated format does not match the selected layout")
+                } else if transform::configure(stream, selected).is_err() {
+                    Some("could not configure video buffers")
+                } else {
+                    None
+                };
                 let mut s = state.borrow_mut();
-                s.negotiated = valid;
-                s.failed |= !s.negotiated;
+                s.negotiated = failure.is_none();
+                s.failure = s.failure.or(failure);
             }
         })
         .process(move |stream, state| {
@@ -469,12 +523,16 @@ async fn capture(
             // A target property is a request, not evidence of the actual link.
             let wanted =
                 s.ready(mode, Instant::now()) && matches!(linked(stream.node_id()), Ok(true));
+            #[cfg(test)]
+            if wanted {
+                s.read_started = Some(Instant::now());
+            }
             match planes::receive(stream, selected, wanted) {
                 Ok(Some((orientation, mut frame))) => {
                     // GPU imports bypass the CPU decoders and return nonlinear RGB.
                     if selected.modifier != 0 {
                         let Some(profile) = Profile::for_offer(selected) else {
-                            s.failed = true;
+                            s.failure = Some("unsupported color profile");
                             return;
                         };
                         if profile != Profile::Sdr {
@@ -486,21 +544,30 @@ async fn capture(
                     s.queue(orientation, frame)
                 }
                 Ok(None) => (),
-                Err(_) => s.failed = true,
+                Err(_) => {
+                    s.failure.get_or_insert(if selected.dma {
+                        "could not read a DMA-BUF frame"
+                    } else {
+                        "could not read a shared-memory frame"
+                    });
+                }
             }
         })
         .register()?;
     let bytes = request_layout(selected)?;
-    stream.connect(
-        spa::utils::Direction::Input,
-        Some(node),
-        pw::stream::StreamFlags::AUTOCONNECT
-            | pw::stream::StreamFlags::MAP_BUFFERS
-            | pw::stream::StreamFlags::DONT_RECONNECT,
-        &mut [Pod::from_bytes(&bytes).context("Malformed format.")?],
-    )?;
+    stream
+        .connect(
+            spa::utils::Direction::Input,
+            Some(node),
+            pw::stream::StreamFlags::AUTOCONNECT
+                | pw::stream::StreamFlags::MAP_BUFFERS
+                | pw::stream::StreamFlags::DONT_RECONNECT,
+            &mut [Pod::from_bytes(&bytes).context("Malformed format.")?],
+        )
+        .context(CaptureFailure("could not connect the video stream"))?;
     let deadline = Instant::now() + duration;
     let first = tokio::sync::Notify::new();
+    let mut failure = "the remote disconnected or capture stopped";
     super::authorization::retain(
         remote,
         || {
@@ -508,11 +575,17 @@ async fn capture(
             // Give portal revocation a poll between readback and delivery.
             // Pump queued display changes before releasing the pending frame.
             let pending = state.borrow().pending.is_some();
-            if main.loop_().iterate(Duration::ZERO) < 0
-                || check_source(stream.node_id()).is_err()
-                || state.borrow().failed
-            {
-                return Err("PipeWire video source lost.".into());
+            if main.loop_().iterate(Duration::ZERO) < 0 {
+                failure = "the event loop failed";
+                return Err(failure.into());
+            }
+            if let Some(reason) = state.borrow().failure {
+                failure = reason;
+                return Err(reason.into());
+            }
+            if check_source(stream.node_id()).is_err() {
+                failure = "the source or its link failed validation";
+                return Err(failure.into());
             }
             if !pending {
                 return Ok(());
@@ -521,12 +594,22 @@ async fn capture(
             if let Some(frame) = frame {
                 super::super::check()?;
                 if !matches!(check_source(stream.node_id()), Ok(true)) {
-                    return Err("PipeWire video source lost.".into());
+                    failure = "the verified video link disappeared";
+                    return Err(failure.into());
                 }
                 let now = Instant::now();
                 if now < deadline {
+                    #[cfg(test)]
+                    if std::env::var_os("MAGE_TEST_OBSERVE").is_some() {
+                        let start = state.borrow().read_started.unwrap();
+                        eprintln!("read_us={}", now.duration_since(start).as_micros());
+                    }
                     state.borrow_mut().last = Some(now);
-                    deliver(frame).map_err(|err| err.to_string())?;
+                    let period = deliver(frame).map_err(|_| {
+                        failure = "frame delivery or encoding failed";
+                        failure.to_string()
+                    })?;
+                    state.borrow_mut().period = Some(period.max(PERIOD));
                     if mode == Mode::First {
                         first.notify_one();
                     }
@@ -542,11 +625,17 @@ async fn capture(
         },
     )
     .await
-    .map_err(anyhow::Error::msg)?;
-    ensure!(
-        state.borrow().last.is_some(),
-        "No valid video frame arrived."
-    );
+    .map_err(|_| CaptureFailure(failure))?;
+    if state.borrow().last.is_none() {
+        let reason = if !matches!(check_source(stream.node_id()), Ok(true)) {
+            "no verified link to the selected source before timeout"
+        } else if !state.borrow().negotiated {
+            "format negotiation timed out"
+        } else {
+            "no usable frame arrived before timeout"
+        };
+        return Err(CaptureFailure(reason).into());
+    }
     Ok((
         serial,
         state.borrow().orientation.context("Missing orientation.")?,
@@ -577,6 +666,14 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_only_displays_local_capture_stages() {
+        let error = anyhow::anyhow!("private remote detail");
+        assert!(!diagnostic(&error).contains("private"));
+        let error = error.context(CaptureFailure("invalid format offer"));
+        assert_eq!(diagnostic(&error), "PipeWire: invalid format offer.");
+    }
+
+    #[test]
     fn continuous_capture_requires_a_free_slot_and_a_fresh_period() {
         let now = Instant::now();
         let mut delivery = Delivery::default();
@@ -590,7 +687,7 @@ mod tests {
         assert!(!delivery.ready(Mode::Continuous, now + PERIOD / 2));
         assert!(!delivery.ready(Mode::First, now + PERIOD));
         assert!(delivery.ready(Mode::Continuous, now + PERIOD));
-        delivery.failed = true;
+        delivery.failure = Some("disconnected");
         assert!(!delivery.ready(Mode::Continuous, now + PERIOD));
     }
 
@@ -765,6 +862,107 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Run tests/assist-pipewire.sh --record with assist-webm and FFmpeg."]
+    fn private_recording() {
+        use crate::assist::record::stream::Recording;
+        let socket = std::os::unix::net::UnixStream::connect(
+            std::env::var("MAGE_TEST_PIPEWIRE_SOCKET").unwrap(),
+        )
+        .unwrap();
+        let node = std::env::var("MAGE_TEST_PIPEWIRE_NODE")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let format = std::env::var("MAGE_TEST_CLIP").unwrap();
+        let mut clip = Recording::parse(&format!("{format} 2")).unwrap();
+        crate::runtime::block_on(receive_continuous(
+            socket.try_clone().unwrap().into(),
+            node,
+            socket.into(),
+            clip.duration(),
+            |frame| clip.push(frame).map(|_| PERIOD).map_err(anyhow::Error::msg),
+        ))
+        .unwrap();
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let saving = Instant::now();
+        let file = clip.finish(&root, Ok(()), &|_| true).unwrap();
+        eprintln!("{format}: saved in {:?}", saving.elapsed());
+        let decoded = crate::procs::command("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(file)
+            .args([
+                "-vf",
+                "scale=1:1",
+                "-fps_mode",
+                "passthrough",
+                "-pix_fmt",
+                "gray",
+                "-f",
+                "rawvideo",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(decoded.status.success(), "{:?}", decoded.stderr);
+        eprintln!("{format}: {} decoded frames in 2s", decoded.stdout.len());
+        assert!(
+            decoded.stdout.len() >= 4,
+            "Too few frames: {:?}",
+            decoded.stdout
+        );
+        assert!(decoded.stdout.iter().any(|&v| v < 32));
+        assert!(decoded.stdout.iter().any(|&v| v > 224));
+    }
+
+    #[test]
+    #[ignore = "Run tests/assist-pipewire.sh with --observe."]
+    fn private_observation() {
+        let socket = std::os::unix::net::UnixStream::connect(
+            std::env::var("MAGE_TEST_PIPEWIRE_SOCKET").unwrap(),
+        )
+        .unwrap();
+        let node = std::env::var("MAGE_TEST_PIPEWIRE_NODE")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut previous = None;
+        let mut changes = 0;
+        let mut observer = observe::Observer::default();
+        let mut frames = 0;
+        let start = Instant::now();
+        crate::runtime::block_on(receive_continuous(
+            socket.try_clone().unwrap().into(),
+            node,
+            socket.into(),
+            Duration::from_secs(60),
+            |image| {
+                observer.accept(image, |frame, _| {
+                    assert_eq!(frame.dimensions(), (1920, 1080));
+                    let pixel = *frame.get_pixel(0, 0);
+                    if previous.replace(pixel).is_some_and(|p| p != pixel) {
+                        changes += 1;
+                    }
+                    frames += 1;
+                    eprintln!("delivery_us={}", start.elapsed().as_micros());
+                    Ok(())
+                })
+            },
+        ))
+        .unwrap();
+        eprintln!("{frames} frames, {changes} changes");
+        assert!(frames >= 1);
+        if std::env::var("MAGE_TEST_OBSERVE").unwrap() == "black" {
+            assert_eq!(frames, 1);
+        }
+        assert_eq!(
+            changes > 0,
+            std::env::var("MAGE_TEST_OBSERVE").unwrap() == "blink"
+        );
+    }
+
+    #[test]
     #[ignore = "Run tests/assist-pipewire.sh with a private daemon."]
     fn private_frame_and_removal() {
         let path = std::env::var("MAGE_TEST_PIPEWIRE_SOCKET").unwrap();
@@ -804,7 +1002,7 @@ mod tests {
                 if black && white {
                     std::fs::write(format!("{path}.ready"), [])?;
                 }
-                Ok(())
+                Ok(PERIOD)
             },
         ));
         let correct = std::env::var_os("MAGE_TEST_WRONG_LINK").is_none();

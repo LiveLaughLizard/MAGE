@@ -17,6 +17,17 @@ use gpui::{
 use gpui::{ListOffset, list};
 use std::time::{Duration, Instant};
 
+// Both ends of a pointer click must belong to the pane showing the transcript
+// link, even after scrolling or a relayout.
+fn transcript_click(event: &gpui::ClickEvent, pane: gpui::Bounds<gpui::Pixels>) -> bool {
+    match event {
+        gpui::ClickEvent::Keyboard(_) => true,
+        gpui::ClickEvent::Mouse(click) => {
+            pane.contains(&click.down.position) && pane.contains(&click.up.position)
+        }
+    }
+}
+
 /// Three pulsing dots, drawn rather than typed so they show in any font.
 pub(super) fn spinner(id: impl Into<gpui::ElementId>, color: Hsla) -> AnyElement {
     div()
@@ -239,6 +250,7 @@ impl MageView {
                 .child(
                     div()
                         .id("meta-voice")
+                        .occlude()
                         .cursor_pointer()
                         .hover(|d| d.underline())
                         .text_color(if listening {
@@ -247,7 +259,10 @@ impl MageView {
                             theme::muted()
                         })
                         .child(if listening { "listening…" } else { "talk" })
-                        .on_click(cx.listener(|this, _, window, cx| this.listen(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.listen(window, cx);
+                        })),
                 );
             if self.voice.assistant.is_some() {
                 meta =
@@ -872,8 +887,11 @@ impl MageView {
                     )
                     .cursor_pointer()
                     .hover(|d| d.text_color(theme::text()))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_transcript(link.clone(), window, cx)
+                    .on_click(cx.listener(move |this, event, window, cx| {
+                        let list = this.tool_page.as_ref().map_or(&this.scroll, |p| &p.scroll);
+                        if transcript_click(event, list.viewport_bounds()) {
+                            this.open_transcript(link.clone(), window, cx);
+                        }
                     }))
                     .into_any_element();
             }
@@ -1687,8 +1705,10 @@ impl MageView {
                         .flex_col()
                         .cursor_pointer()
                         .hover(|d| d.bg(theme::raised_high()))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_transcript(link.clone(), window, cx)
+                        .on_click(cx.listener(move |this, event, window, cx| {
+                            if transcript_click(event, this.sidebar_scroll.bounds()) {
+                                this.open_transcript(link.clone(), window, cx);
+                            }
                         }))
                         .child(
                             div()
@@ -3290,5 +3310,32 @@ impl MageView {
             .justify_center()
             .child(list)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Bounds, ClickEvent, MouseClickEvent, point, size};
+
+    #[test]
+    fn talk_click_cannot_open_a_transcript_in_either_pane() {
+        let chat = Bounds::new(point(px(0.), px(50.)), size(px(900.), px(700.)));
+        let sidebar = Bounds::new(point(px(900.), px(50.)), size(px(300.), px(900.)));
+        let talk = point(px(370.), px(810.));
+        for pane in [chat, sidebar] {
+            let link = pane.center();
+            for (down, up, expected) in [
+                (talk, talk, false),
+                (talk, link, false),
+                (link, talk, false),
+                (link, link, true),
+            ] {
+                let mut click = MouseClickEvent::default();
+                click.down.position = down;
+                click.up.position = up;
+                assert_eq!(transcript_click(&ClickEvent::Mouse(click), pane), expected);
+            }
+        }
     }
 }

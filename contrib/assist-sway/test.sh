@@ -8,5 +8,5 @@ cc -std=c11 -Wall -Wextra -Werror -DWLR_USE_UNSTABLE "$@" \
 "$tmp/test"
 cc -std=c11 -Wall -Wextra -Werror -DWLR_USE_UNSTABLE "$@" \
 	guard.c live.c client.c -lwlroots-0.20 \
-	$(pkg-config --cflags --libs wayland-client wayland-server) -o "$tmp/client"
+	$(pkg-config --cflags --libs wayland-client wayland-server xkbcommon) -o "$tmp/client"
 timeout 10 "$tmp/client"

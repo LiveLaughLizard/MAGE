@@ -637,7 +637,8 @@ These results do not establish production compositor or hardware support.
 | Area | Implemented and compared locally | Remaining implementation | External verification |
 | --- | --- | --- | --- |
 | Wayland capture | Local preview for 1–60 seconds (default 10), up to four frames per second. Private PipeWire covered 17 shared-memory formats, HLG linear NV12, PQ tiled NV12 with modifier fallback, DRM timelines, rotation and AMD tiled and DCC BGRx. GPU tests covered four YUV layouts, full and limited BT.601/709/2020 and simulated device failure. Unit tests covered eight orientations, bounded affine previews, eight packed 10-bit layouts and BT.2020 HDR to SDR conversion. | The preview grant does not authorize saving a recording. Affine settings are local, not negotiated target coordinates. Unknown layouts and hidden links fail closed. | Check GNOME and KDE consent, monitor identity, HDR reference content, cadence, revocation under GPU load, hotplug, scaling, physical multi-GPU import, packed tiled YUV and other drivers. |
-| Wayland input | `portal bind X Y` checks one monitor, a native Sway client interior, geometry, identity, source serial, orientation and repeat pixels. The linked Sway 1.12 patch ran headlessly. An instrumented build rejected activity, revocation and replay and delivered exactly one framed primary click to an XDG client with fixture approval. | **No end-to-end input from MAGE.** A trusted backend and client transport must bind portal authorization and approval to the compositor's reviewed frame, surface, action and seat. Stock RemoteDesktop has no such operation. Other input sequences have no conditional implementation. | Stock Sway must continue refusing input. Once the bridge exists, test real consent, focus handoffs, revocation, lock, disconnect and display changes during review. |
+| Wayland recording | `portal record [gif\|webm] SECONDS` requests a separate temporary monitor grant for 1–15 seconds. Saving requires successful closure. | No reuse of preview grants or system audio. | Verify consent, playback, Stop and revocation in live sessions. |
+| Wayland input | `portal bind X Y` checks identity, geometry, orientation and repeat pixels. Linked Sway 1.12 received a private Rust proposal. With fixture approval an XDG client received a click, scroll and plain key pair. | **No end-to-end input from MAGE.** The portal must authenticate the application, issue the private channel and bind trusted approval to the frame, surface, action and seat. Stock RemoteDesktop has no such operation. Drag and text sequences are not implemented. | Keep stock Sway refusing input. Verify real consent, focus handoffs, revocation, lock, disconnect and display changes during review. |
 | X11 | Xvfb compared EWMH and ICCCM clients. Missing client lists permit a bounded anonymous-frame search. Normal client state, ownership, unique title, geometry and review guards still apply. | No guessing through opaque frames, incomplete ownership or non-ASCII legacy titles. No raising override. | Exercise production reparenting and tiling managers, overlays and multiple monitors. |
 | Audio | `listen` and `transcribe` discard partial audio and offer one same-route retake. `live` and `duplex` end the failed session before offering one freshly reviewed session with the same endpoint and device IDs. Nothing is replayed. A private PulseAudio monitor and WebSocket peer check separate sessions and the replacement turn. | No stitching, driver-queue reconstruction, route migration or recall of audio already transmitted. Playback-only narration does not record a turn. | Induce busy and invalidated callbacks on hardware. Check substitutions behind stable device aliases, gaps, echo, recognition accuracy and server-side handling of disconnected partial turns. |
 | Localization | All 67 bar locales include action labels, redacted workflow steps, common diagnostics, microphone and portal reviews, restart warnings and live progress. Tests exercise template values, 67 upstream phrase rows and 15 shared labels. | The CLI, remaining device-specific and protocol diagnostics and free-form provider content are not automatically translated. | Native speakers should check meaning, text fit, font fallback, right-to-left layout and approval wording. |
@@ -674,14 +675,14 @@ can change focus or enter a grab during button handling. Keyboard routing
 is separate. A focused container ID alone cannot authorize either path.
 The private Sway rerun refused input even with stable focus.
 
-The [Sway click gate](../contrib/assist-sway/README.md) consumes one approval
+The [Sway portal](../contrib/assist-sway/README.md) consumes one approval
 and rechecks the surface, focus, seat, pointer, activity and exact hit before
-synchronous wlroots delivery. The patch applied to Sway 1.12 and the affected
-translation units passed syntax checks. The private socket-pair test used real
-Wayland events but substituted grant consumption, Sway hit testing and policy.
-Cancellation, revocation, expiry, replay and stale reviews did not deliver
-clicks. This is not a running portal backend. Do not substitute a client-side
-check followed by an unconditional portal call, or retry uncertain delivery.
+synchronous wlroots delivery. The linked Sway 1.12 fixture delivered click,
+scroll, key, text and drag events to a native window. The opt-in terminal
+path authenticates the peer executable and requires physical confirmation
+in the compositor. It does not authorize input from an XDG screencast.
+Hardware approval is unverified. Do not substitute a client-side check
+followed by an unconditional portal call, or retry uncertain delivery.
 
 OpenSky rejects `switch window` and does not expose equivalent Rust stream
 or audio recovery APIs. Those comparisons use equivalent local paths or

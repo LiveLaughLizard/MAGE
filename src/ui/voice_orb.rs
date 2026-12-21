@@ -175,6 +175,7 @@ impl Render for VoiceOrb {
         let (level, phase, color) = (self.level, self.phase, self.color());
         let label = match self.activity {
             Activity::Speaking => "Speaking",
+            Activity::Waiting => "Waiting for wake word",
             Activity::Listening => "Listening",
             Activity::Idle => "",
         };
@@ -192,6 +193,8 @@ impl Render for VoiceOrb {
         };
         let panel = div()
             .absolute()
+            // The compact panel sits directly over clickable agent transcripts.
+            .occlude()
             .bg(theme::bg().opacity(if self.expanded { 0.985 } else { 0.92 }))
             .border_1()
             .border_color(theme::border())
@@ -230,6 +233,7 @@ impl Render for VoiceOrb {
                     .child(
                         button("voice-orb-expand", if self.expanded { "⤡" } else { "⤢" }).on_click(
                             cx.listener(|orb, _, _, cx| {
+                                cx.stop_propagation();
                                 orb.expanded = !orb.expanded;
                                 cx.notify();
                             }),
@@ -237,6 +241,7 @@ impl Render for VoiceOrb {
                     )
                     .child(button("voice-orb-close", "×").on_click(cx.listener(
                         |orb, _, _, cx| {
+                            cx.stop_propagation();
                             orb.expanded = false;
                             orb.dismissed = true;
                             cx.notify();

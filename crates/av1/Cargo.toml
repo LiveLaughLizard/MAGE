@@ -1,0 +1,11 @@
+[package]
+name = "mage-av1"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[dependencies]
+image = { version = "0.25", default-features = false }
+rav1e = { version = "0.8.1", default-features = false }

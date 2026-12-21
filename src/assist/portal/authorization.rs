@@ -19,25 +19,142 @@ pub(crate) fn stream(
 ) -> Result<String, String> {
     check()?;
     let preview = Preview::configured()?;
+    let classify = match std::env::var_os("MAGE_ASSIST_STREAM_VISION").as_deref() {
+        None => false,
+        Some(value) if value == "1" && cfg!(feature = "assist-ocr") => true,
+        _ => {
+            return Err(
+                "Stream vision requires assist-ocr and MAGE_ASSIST_STREAM_VISION=1.".into(),
+            );
+        }
+    };
+    let mut prompt = preview.review();
+    if classify {
+        prompt.push_str(
+            " Run the local classifier on significant changes to the original monitor pixels.",
+        );
+    }
     let started = Instant::now();
-    if !review(preview.review()) || started.elapsed() > Duration::from_secs(30) {
+    if !review(prompt) || started.elapsed() > Duration::from_secs(30) {
         return Err("Review declined or expired.".into());
     }
     check()?;
     let mut frame = None;
-    crate::runtime::block_on(share(&preview, &mut frame, progress))?;
+    let mut observer = super::pixels::observe::Observer::default();
+    #[cfg(feature = "assist-ocr")]
+    let mut classifier = StreamClassifier::default();
+    crate::runtime::block_on(share(preview.duration, |image| {
+        #[cfg(feature = "assist-ocr")]
+        classifier.poll(progress)?;
+        observer.accept(image, |image, region| {
+            #[cfg(feature = "assist-ocr")]
+            if classify && let Some(region) = region {
+                classifier.submit(image, region)?;
+            }
+            #[cfg(not(feature = "assist-ocr"))]
+            let _ = region;
+            let image = preview.render(image.clone()).map_err(anyhow::Error::msg)?;
+            super::super::publish(&image).map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(
+                progress("Live Wayland preview. Stop to end sharing.".into()),
+                "Viewer closed."
+            );
+            frame = Some(image);
+            Ok(())
+        })
+    }))?;
     check()?;
     let frame = frame.ok_or("No frame received.")?;
     super::super::publish(&frame)?;
     Ok(preview.result(&frame))
 }
 
+#[cfg(feature = "assist-ocr")]
+#[derive(Default)]
+struct StreamClassifier {
+    pending: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    started: Option<Instant>,
+}
+
+#[cfg(feature = "assist-ocr")]
+impl StreamClassifier {
+    fn submit(
+        &mut self,
+        image: &image::RgbaImage,
+        (x, y, w, h): (u32, u32, u32, u32),
+    ) -> anyhow::Result<()> {
+        if self.pending.is_some()
+            || self
+                .started
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            return Ok(());
+        }
+        let start = Instant::now();
+        self.started = Some(start);
+        let region = image::imageops::crop_imm(image, x, y, w, h).to_image();
+        self.pending = Some(
+            super::super::vision::start_classification(region, start)
+                .map_err(anyhow::Error::msg)?,
+        );
+        Ok(())
+    }
+
+    fn poll(&mut self, progress: &dyn Fn(String) -> bool) -> anyhow::Result<()> {
+        use std::sync::mpsc::TryRecvError;
+        if let Some(rx) = &self.pending {
+            let message = match rx.try_recv() {
+                Ok(Ok(label)) => label,
+                Err(TryRecvError::Empty) => return Ok(()),
+                _ => "Local stream classification failed.".into(),
+            };
+            self.pending = None;
+            anyhow::ensure!(
+                progress(format!(
+                    "Live Wayland preview. Recent change: {message} Stop to end sharing."
+                )),
+                "Viewer closed."
+            );
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn record(
+    root: &std::path::Path,
+    text: &str,
+    review: &dyn Fn(String) -> bool,
+    progress: &dyn Fn(String) -> bool,
+) -> Result<String, String> {
+    check()?;
+    let mut clip = super::super::record::stream::Recording::parse(text)?;
+    let started = Instant::now();
+    if !review(clip.review()) || started.elapsed() > Duration::from_secs(30) {
+        return Err("Review declined or expired.".into());
+    }
+    check()?;
+    let duration = clip.duration();
+    let closed = crate::runtime::block_on(share(duration, |image| {
+        anyhow::ensure!(
+            progress(format!(
+                "Recording Wayland monitor for up to {}s. Stop to discard.",
+                duration.as_secs()
+            )),
+            "Viewer closed."
+        );
+        clip.push(image)
+            .map(|_| super::pixels::PERIOD)
+            .map_err(anyhow::Error::msg)
+    }));
+    check()?;
+    clip.finish(root, closed, progress)
+}
+
 // Never retain the probe's RemoteDesktop permission. A fresh ScreenCast
 // session owns this selection, its revocation subscription and its remote.
 async fn share(
-    preview: &Preview,
-    frame: &mut Option<image::RgbaImage>,
-    progress: &dyn Fn(String) -> bool,
+    duration: Duration,
+    deliver: impl FnMut(image::RgbaImage) -> anyhow::Result<Duration>,
 ) -> Result<(), String> {
     let (cast, session) = bounded(async {
         let cast = Screencast::new()
@@ -52,7 +169,7 @@ async fn share(
     })
     .await?;
     // Allow the full capture interval in addition to the portal setup budget.
-    let outcome = bounded_for(PORTAL_TIMEOUT + preview.duration, async {
+    let outcome = bounded_for(PORTAL_TIMEOUT + duration, async {
         check()?;
         let closed = session
             .receive_closed()
@@ -87,18 +204,13 @@ async fn share(
                 .await
                 .map_err(|_| "Cannot open the authorized PipeWire remote.")?;
             let socket = remote.try_clone().map_err(|_| "Cannot watch PipeWire.")?;
-            super::pixels::receive_continuous(socket, node, remote, preview.duration, |image| {
-                let image = preview.render(image).map_err(anyhow::Error::msg)?;
-                super::super::publish(&image).map_err(anyhow::Error::msg)?;
-                anyhow::ensure!(
-                    progress("Live Wayland preview. Stop to end sharing.".into()),
-                    "Viewer closed."
-                );
-                *frame = Some(image);
-                Ok(())
-            })
-            .await
-            .map_err(|_| "PipeWire video unavailable, interrupted or cancelled.".into())
+            super::pixels::receive_continuous(socket, node, remote, duration, deliver)
+                .await
+                .map_err(|error| {
+                    check()
+                        .err()
+                        .unwrap_or_else(|| super::pixels::diagnostic(&error))
+                })
         })
         .await
     })
@@ -441,6 +553,40 @@ fn validate_monitor(mut streams: impl Iterator<Item = Monitor>) -> Result<u32, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "assist-ocr")]
+    #[test]
+    fn stream_classifier_drops_work_while_busy_and_during_cooldown() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut classifier = StreamClassifier {
+            pending: Some(rx),
+            started: None,
+        };
+        let frame = image::RgbaImage::new(64, 64);
+        classifier.submit(&frame, (0, 0, 64, 64)).unwrap();
+        assert!(classifier.started.is_none());
+        tx.send(Ok("editor".into())).unwrap();
+        classifier.poll(&|msg| msg.contains("editor")).unwrap();
+        classifier.started = Some(Instant::now());
+        classifier.submit(&frame, (0, 0, 64, 64)).unwrap();
+        assert!(classifier.pending.is_none());
+    }
+
+    #[test]
+    fn declined_recording_never_opens_a_stream() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let result = record(
+            &root,
+            "2",
+            &|summary| {
+                assert!(summary.contains("2s") && summary.contains("GIF"));
+                false
+            },
+            &|_| panic!("A declined recording cannot deliver frames."),
+        );
+        assert_eq!(result.unwrap_err(), "Review declined or expired.");
+        assert!(!root.exists());
+    }
     use std::{io::Read, os::unix::net::UnixStream};
 
     #[test]

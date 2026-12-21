@@ -308,7 +308,7 @@ fn sample<T: PartialEq>(
     })
 }
 
-fn peer(socket: &UnixStream) -> Result<libc::pid_t> {
+pub(super) fn peer(socket: &UnixStream) -> Result<libc::pid_t> {
     let mut cred = std::mem::MaybeUninit::<libc::ucred>::uninit();
     let mut size = size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: The connected socket remains open and the kernel writes at most

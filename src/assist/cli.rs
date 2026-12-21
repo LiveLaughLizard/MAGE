@@ -27,7 +27,10 @@ With --control, stdin is one whole request unless --lines is explicit.
 --complete lists matching commands and options without executing a request.
 Inspect steps with 'inspect workflow NAME'. Use --control for 'edit workflow NAME JSON'.
 Use 'portal probe', 'portal stream' or 'portal guard' for Wayland checks.
+Use 'portal record 3' or 'portal record webm 3' to record a selected Wayland monitor.
 On Sway, 'portal bind X Y' checks a monitor-local target without sending input.
+Linux --control: sway click | sway scroll N | sway text TEXT | sway drag DX DY | sway key CODE
+Set MAGE_SWAY_COMPOSITOR to the absolute compositor executable path.
 stop requests cancellation of the active Assist request in this profile.
 pause also blocks new requests. resume permits fresh work after the owner exits.
 Observation only by default. --control requires review on the controlling terminal.";
@@ -93,6 +96,10 @@ pub(crate) const COMPLETIONS: &[&str] = &[
     #[cfg(target_os = "linux")]
     "portal probe",
     #[cfg(target_os = "linux")]
+    "portal record",
+    #[cfg(all(target_os = "linux", feature = "assist-webm"))]
+    "portal record webm",
+    #[cfg(target_os = "linux")]
     "portal stream",
     "press",
     "record",
@@ -104,6 +111,16 @@ pub(crate) const COMPLETIONS: &[&str] = &[
     "serve text",
     "show numbers",
     "stop",
+    #[cfg(target_os = "linux")]
+    "sway click",
+    #[cfg(target_os = "linux")]
+    "sway drag",
+    #[cfg(target_os = "linux")]
+    "sway key",
+    #[cfg(target_os = "linux")]
+    "sway scroll",
+    #[cfg(target_os = "linux")]
+    "sway text",
     #[cfg(feature = "assist-audio")]
     "transcribe",
     "type",
@@ -403,7 +420,7 @@ fn review(tty: File, summary: String) -> bool {
                     return false;
                 }
                 // SAFETY: fd describes one live, exclusively borrowed pollfd for this call.
-                match unsafe { libc::poll(&mut fd, 1, 100) } {
+                match unsafe { libc::poll(&mut fd, 1, 50) } {
                     0 => continue,
                     1 if fd.revents == libc::POLLIN => break,
                     _ => return false,
@@ -425,8 +442,23 @@ fn review(tty: File, summary: String) -> bool {
 
 enum Update {
     Progress(String),
-    Review(String, oneshot::Sender<bool>),
+    Review(String, std::sync::mpsc::Sender<bool>),
     Finished(Result<super::Response, String>),
+}
+
+// Portal callbacks run inside Tokio on the request thread. The CLI consumes
+// updates on a separate thread, so only a review needs to wait for a reply.
+struct Updates(mpsc::UnboundedSender<Update>);
+
+impl Updates {
+    fn progress(&self, status: String) -> bool {
+        self.0.send(Update::Progress(status)).is_ok()
+    }
+
+    fn review(&self, summary: String) -> bool {
+        let (answer, reply) = std::sync::mpsc::channel();
+        self.0.send(Update::Review(summary, answer)).is_ok() && reply.recv().unwrap_or(false)
+    }
 }
 
 const MAX_REQUEST: usize = 64 * 1024;
@@ -492,28 +524,31 @@ fn stop_remote(json: bool) -> i32 {
     }
 }
 
+fn new_status(last: &mut Option<String>, message: &str) -> bool {
+    if last.as_deref() == Some(message) {
+        return false;
+    }
+    *last = Some(message.to_owned());
+    true
+}
+
 async fn request(owner: String, text: String, tty: Option<File>, json: bool) -> i32 {
     if json && event(&mut io::stdout(), "status", "Processing request.").is_err() {
         return 1;
     }
-    let (tx, mut rx) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
-        let reviews = tx.clone();
+        let updates = Updates(tx);
         let result = super::request(
             owner,
             text,
             &super::RequestGuard::default(),
-            move |summary| {
-                let (answer, reply) = oneshot::channel();
-                reviews
-                    .blocking_send(Update::Review(summary, answer))
-                    .is_ok()
-                    && reply.blocking_recv().unwrap_or(false)
-            },
-            |status| tx.blocking_send(Update::Progress(status)).is_ok(),
+            |summary| updates.review(summary),
+            |status| updates.progress(status),
         );
-        let _ = tx.blocking_send(Update::Finished(result));
+        let _ = updates.0.send(Update::Finished(result));
     });
+    let mut last_status = None;
     while let Some(update) = rx.recv().await {
         match update {
             Update::Progress(message) => {
@@ -522,11 +557,12 @@ async fn request(owner: String, text: String, tty: Option<File>, json: bool) -> 
                         super::stop();
                         return 1;
                     }
-                } else {
+                } else if new_status(&mut last_status, &message) {
                     eprintln!("{message}");
                 }
             }
             Update::Review(summary, answer) => {
+                last_status = None;
                 if json && event(&mut io::stdout(), "action", "Review required.").is_err() {
                     let _ = answer.send(false);
                     return 1;
@@ -547,6 +583,10 @@ async fn request(owner: String, text: String, tty: Option<File>, json: bool) -> 
                 return 0;
             }
             Update::Finished(Err(message)) => {
+                #[cfg(target_os = "linux")]
+                if message == super::sway_portal::UNKNOWN {
+                    return error(json, Failure::RequestFailed, &message);
+                }
                 let code = match message.as_str() {
                     "Another Assist client owns the desktop."
                     | "Another Assist task is active." => Failure::Busy,
@@ -774,13 +814,18 @@ pub fn run(args: Vec<String>) -> i32 {
             "Could not start the assist runtime.",
         );
     };
+    let interrupted = if options.control {
+        "Interrupted. The outcome of any input already sent is unknown. Check the target before trying again."
+    } else {
+        "Interrupted."
+    };
     runtime.block_on(async {
         tokio::select! {
             biased;
             signal = tokio::signal::ctrl_c() => {
                 super::stop();
                 if signal.is_ok() {
-                    error(json, Failure::Interrupted, "Interrupted.")
+                    error(json, Failure::Interrupted, interrupted)
                 } else {
                     error(json, Failure::SignalFailed, "Could not listen for interrupts.")
                 }
@@ -793,6 +838,33 @@ pub fn run(args: Vec<String>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_suppresses_only_consecutive_duplicate_statuses() {
+        let mut last = None;
+        assert!(new_status(&mut last, "Recording"));
+        assert!(!new_status(&mut last, "Recording"));
+        assert!(new_status(&mut last, "Paused"));
+        assert!(new_status(&mut last, "Recording"));
+    }
+
+    #[tokio::test]
+    async fn portal_callbacks_can_report_progress_and_review_inside_tokio() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let updates = Updates(tx);
+        assert!(updates.progress("Recording".into()));
+        assert!(matches!(rx.recv().await, Some(Update::Progress(s)) if s == "Recording"));
+        let terminal = std::thread::spawn(move || {
+            let Some(Update::Review(_, answer)) = rx.blocking_recv() else {
+                panic!("Expected a review.");
+            };
+            answer.send(true).unwrap();
+        });
+        assert!(updates.review("Recheck".into()));
+        terminal.join().unwrap();
+        assert!(!updates.progress("Recording".into()));
+        assert!(!updates.review("Recheck".into()));
+    }
 
     #[test]
     fn oversized_input_never_becomes_a_partial_command() {

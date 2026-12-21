@@ -1,0 +1,7 @@
+# Use a dedicated VT, not a nested window on the normal desktop.
+xwayland disable
+swaybg_command -
+seat * keyboard_grouping none
+bindsym Mod4+Return exec konsole --separate
+bindsym Mod4+Shift+e exit
+exec konsole --separate

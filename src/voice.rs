@@ -405,7 +405,7 @@ pub fn wait_for_wake_word(settings: &Settings, stop: Arc<AtomicBool>) -> anyhow:
         while !stop.load(Ordering::Relaxed) {
             let said = audio::record(
                 moonshine::SAMPLE_RATE,
-                audio::Until::Pause {
+                audio::Until::Wake {
                     wait: Duration::from_secs(30),
                 },
                 Duration::from_secs(4),

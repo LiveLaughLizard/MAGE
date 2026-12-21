@@ -56,6 +56,55 @@ fn header(size: (u32, u32), codec: &[u8], duration: Duration) -> Vec<u8> {
     .concat()
 }
 
+pub(super) fn target_size(size: (u32, u32), bounds: (u32, u32)) -> Result<(u32, u32), String> {
+    let long = size.0.max(size.1).max(bounds.0);
+    let short = size.0.min(size.1).max(bounds.1);
+    let fit = |n: u32| {
+        let n = u64::from(n);
+        (n * u64::from(bounds.0) / u64::from(long)).min(n * u64::from(bounds.1) / u64::from(short))
+            as u32
+            & !1
+    };
+    let target = (fit(size.0), fit(size.1));
+    if target.0.min(target.1) < 64 {
+        return Err("Display too small or narrow for WebM.".into());
+    }
+    Ok(target)
+}
+
+pub(super) fn start_track(
+    writer: &mut impl Write,
+    target: (u32, u32),
+    duration: Duration,
+) -> Result<av1::Encoder, String> {
+    let encoder = av1::Encoder::new(target.0 as usize, target.1 as usize)?;
+    writer
+        .write_all(&header(target, &encoder.header(), duration))
+        .map_err(save_error)?;
+    Ok(encoder)
+}
+
+pub(super) fn write_frame(
+    writer: &mut impl Write,
+    encoder: &mut av1::Encoder,
+    image: &av1::Sample,
+    timestamp: Duration,
+) -> Result<(), String> {
+    let (packet, keyframe) = encoder.frame(image)?;
+    check_cancelled()?;
+    // SimpleBlock: track 1, relative timestamp zero and the keyframe flag.
+    let mut block = vec![0x81, 0, 0, if keyframe { 0x80 } else { 0 }];
+    block.extend(packet);
+    let cluster = [
+        uint(0xe7, timestamp.as_millis() as u32),
+        element(0xa3, &block),
+    ]
+    .concat();
+    writer
+        .write_all(&element(0x1f43b675, &cluster))
+        .map_err(save_error)
+}
+
 pub(super) fn encode(
     out: &mut File,
     duration: Duration,
@@ -69,35 +118,16 @@ pub(super) fn encode(
     let start = Instant::now();
     let mut image = capture()?;
     let size = image.dimensions();
-    let scale = size.0.max(size.1).max(640);
-    let fit = |n: u32| (u64::from(n) * 640 / u64::from(scale)) as u32 & !1;
-    let target = (fit(size.0), fit(size.1));
-    if target.0.min(target.1) < 64 {
-        return Err("Display too small or narrow for WebM.".into());
-    }
-    let mut encoder = av1::Encoder::new(target.0 as usize, target.1 as usize)?;
-    writer
-        .write_all(&header(target, &encoder.header(), duration))
-        .map_err(save_error)?;
+    let target = target_size(size, (640, 640))?;
+    let mut encoder = start_track(&mut writer, target, duration)?;
     let mut timestamp = Duration::ZERO;
     loop {
         check_cancelled()?;
         if image.dimensions() != size {
             return Err("The display size changed during recording.".into());
         }
-        let (packet, keyframe) = encoder.frame(&image)?;
-        check_cancelled()?;
-        // SimpleBlock: track 1, relative timestamp zero and the keyframe flag.
-        let mut block = vec![0x81, 0, 0, if keyframe { 0x80 } else { 0 }];
-        block.extend(packet);
-        let cluster = [
-            uint(0xe7, timestamp.as_millis() as u32),
-            element(0xa3, &block),
-        ]
-        .concat();
-        writer
-            .write_all(&element(0x1f43b675, &cluster))
-            .map_err(save_error)?;
+        let sample = av1::sample(&image, target);
+        write_frame(&mut writer, &mut encoder, &sample, timestamp)?;
         timestamp += PERIOD;
         while timestamp < duration && timestamp < start.elapsed() {
             timestamp += PERIOD;

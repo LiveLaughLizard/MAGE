@@ -101,7 +101,7 @@ mod tests {
         assert!(state.pending.is_some());
         state.queue(2, RgbaImage::new(2, 2));
         state.queue(0, RgbaImage::new(2, 2));
-        assert!(state.failed && state.pending.is_none());
+        assert!(state.failure.is_some() && state.pending.is_none());
     }
 
     #[test]

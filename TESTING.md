@@ -27,6 +27,7 @@ BIN="$PWD/target/debug/mage" bash tests/assist-reparent.sh
 bash tests/assist-form.sh target/debug/mage ../opensky
 bash tests/assist-sway.sh target/debug/mage "$unit_binary"
 bash tests/assist-pipewire.sh "$unit_binary"
+bash tests/assist-pipewire.sh "$unit_binary" --observe
 bash tests/assist-ctc.sh --retake "$unit_binary"
 node tests/assist-upstream.cjs target/debug/mage ../opensky
 node tests/assist-localization.cjs ../opensky
@@ -39,6 +40,16 @@ moving the destination. Xvfb alone cannot verify a window manager's policy.
 Repeat on an ICCCM-only manager and check overlays and missing client lists.
 Have native speakers check approval wording, RTL layout, glyphs and scrolling.
 On GNOME and KDE compare the `portal stream` preview with the selected monitor.
+Compare idle and typing CPU, resident memory and delivery intervals on a real
+monitor with the `--observe` baseline. That benchmark needs Python 3 and Linux
+`/proc`. It runs a static source and a blinking source for one minute each.
+Both send 30 frames per second even when nothing changes. It measures the test
+process only, not the compositor, PipeWire server, display UI, OCR or model.
+Read latency starts when MAGE accepts a buffer, not when the screen changes.
+On KDE, try `portal stream` with an idle monitor, then type and check
+that preview updates resume. With a configured RTen model, repeat with
+`MAGE_ASSIST_STREAM_VISION=1`. Check the review, change a large region,
+and confirm local labels appear without blocking Stop.
 Check real DMA-BUF streams under GPU load, including simultaneous explicit
 sync and compression, revocation, hotplug and scaling. Confirm unsupported
 modifiers and malformed timelines produce no preview. Check actual dual-GPU
@@ -50,12 +61,22 @@ for `MAGE_ASSIST_STREAM_SECONDS=60` and a sheared local preview with
 Compare moving content throughout the grant. Check link visibility and repeat
 with Stop, revocation and disconnection. No new frames should appear after
 failure. Already displayed frames are not a revocation failure.
+Include KDE Plasma with a KWin `Stream/Output/Video` monitor stream.
+Try `portal record 3` and `portal record webm 3` with moving content on a real
+desktop. Verify the separate recording review, playback and duration. Check
+that typed text is readable in the higher-resolution KDE WebM. Time the
+capture and save separately. Verify “Capture ended” precedes encoding and
+that typing after that message is absent from the clip. Repeat
+with Stop, refusal and mid-stream revocation and check that no file remains.
 On a Sway portal supporting RemoteDesktop, exercise `portal bind X Y` with
 a static test window. Change focus, geometry, pixels and outputs separately.
 Require rejection on changes and no input even on success.
-The private Sway gate still needs an authenticated backend and client bridge.
-After integration, repeat on a linked patched Sway, including portal closure,
-lock and cancellation just before consumption. Require no click on refusal.
+Follow `contrib/assist-sway/README.md` in a separate physical DRM session.
+Check the F11 banner, target and requester PIDs and exact action before F12.
+Verify click, both scroll directions, key, text and drag in a native event
+viewer. Check wrong binaries, early F12, virtual keyboards, session lock,
+surface commit, unplug, VT switch, timeout, disconnect and cancellation
+just before consumption. Require no input on refusal and no stray releases.
 On physical audio devices, try a busy default at startup, unplug during capture
 and switch outputs during narration. Check that no audio is replayed or rerouted.
 Induce an invalidated callback. Check for a single same-route restart and
@@ -485,6 +506,12 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
 - [ ] **Signing in to a shared kanban server**: set `kanban_server`, sign in with a
   password, LDAP, and single sign-on through the browser (the localhost callback).
 
+- [ ] **Talk on KDE Wayland**: In a long chat with a populated Agents sidebar,
+  click `talk` several times, including after scrolling. Check that it starts
+  dictation without opening an old agent transcript. Check that clicking an
+  agent still opens its transcript. With `/voice on`, expand, shrink and close
+  the ring over an agent row. The active tab should not change.
+
 - [ ] **Voice with a real microphone and speakers**: `ctrl-x v` and the talk button
   (including pressing again to stop), `/voice on` with a person saying the wake word
   and a request, Speak replies, Esc stopping speech, and that the assistant doesn't
@@ -625,6 +652,59 @@ Measured with the evals in `~/workspace/think` (111 personal-notes tasks; `evals
   in GitHub Actions.
 
 ## Checked
+
+- 2026-12-20: **Voice ring over the Agents sidebar** (Linux Xvfb, private
+  PulseAudio monitor, release build). With a long synthetic chat, clicking ×
+  opened the underlying agent transcript before the fix. The same click after
+  the fix hid the ring and left the original tab active. Synthesized “Hey Mage”
+  followed by “Tell me what project we are working on” reached the mock provider.
+
+- 2026-12-20: The user approved `portal stream` with `MAGE_ASSIST_STREAM_SECONDS=60`
+  on Wayland. The CLI reported a local preview from a 1920×1080 frame and
+  session closure after 60 seconds. This does not verify updates after idle.
+
+- 2026-12-20: Ran `--observe` twice with the debug test binary on private
+  PipeWire. Each of four 60-second runs delivered 200 full-HD frames at
+  3.33 fps using 6.8% of one core. Median read-to-delivery time was 26.8–26.9 ms.
+  Peak RSS was 128.2–129.3 MiB, with equal first and last five-second medians
+  within each run. The sampled pixel changed 199 times per blinking run and
+  never on static black. No frames were encoded or saved.
+
+- 2026-12-20: On KDE Plasma Wayland the user approved `mage assist --control
+  'portal record 5'` and selected a monitor. The CLI reported progress and saved
+  a GIF without panicking. `ffprobe` reported 14 frames at 960×540 over 4.92 s.
+  A second run with `portal record webm 5` printed progress once. FFmpeg decoded
+  the silent 640×360 AV1 file without errors, but `ffprobe` found only two frames
+  at 0 and 4.672 s in five seconds despite continuous typing. After the capture
+  changes below, a KDE retest yielded 18 distinct frames in five seconds,
+  but the user reported that text was hard to read at 640×360.
+
+- 2026-12-20: On private PipeWire, a 1920×1080 blinking source at 3 fps
+  reproduced WebM frame loss. After deferring AV1 encoding and speeding up
+  BGRx conversion, FFmpeg decoded five frames in two seconds with both black
+  and white present. The GIF control also passed. The decoder used passthrough
+  timestamps to avoid counting synthesized duplicates.
+
+- 2026-12-20: `MAGE_TEST_PORTAL_BIN` and `MAGE_TEST_BRIDGE` in the private
+  Sway 1.12 integration test exercised the real MAGE terminal challenge,
+  compositor socket, banner presentation and key handler. With a simulated
+  session and keyboard, missing hardware and premature F12 were refused;
+  delayed F12 delivered one framed click. The native client also verified
+  text and drag including the unpressed return. This is not a DRM or
+  physical keyboard test.
+
+- 2026-12-20: `bash tests/assist-pipewire.sh "$bin" --record` with an
+  `assist-webm` unit binary decoded both GIF and WebM with FFmpeg and
+  verified changing pixels from a private PipeWire monitor fixture. The
+  capture client had no default permission to see new links. A second
+  connection verified the link. This bypasses the desktop chooser and
+  supplies successful session closure.
+
+- 2026-12-20: A private linked Sway 1.12 test with `MAGE_TEST_BRIDGE` sent
+  a Rust proposal over a socketpair. The native client received one click,
+  vertical scroll and key pair. The fixture rejected malformed and stale
+  packets, disconnect, duplicate submission, denial and replay. Approval
+  was synthetic, not an installed portal.
 
 - **2026-12-20 — HDR and preview settings.** The binary unit suite with
   `assist-audio,assist-ocr,assist-webm` passed 563 tests with 13 ignored.

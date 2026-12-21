@@ -9,7 +9,7 @@ mod guard;
 mod pixels;
 mod preview;
 mod registry;
-pub(super) use authorization::{bind, probe, stream};
+pub(super) use authorization::{bind, probe, record, stream};
 pub(super) use guard::{monitor, require_input};
 
 pub fn wayland() -> bool {
