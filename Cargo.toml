@@ -15,7 +15,7 @@ members = ["crates/autokan", "crates/av1", "crates/mage-core"]
 default-members = [".", "crates/mage-core"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 
 [[bin]]
 name = "mage"
