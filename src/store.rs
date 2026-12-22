@@ -1015,6 +1015,33 @@ mod tests {
         assert!(!db.table_exists(None, "example").unwrap());
     }
 
+    #[test]
+    fn memory_and_skill_log_can_open_the_session_database_concurrently() {
+        let dir = temp_dir();
+        for round in 0..40 {
+            let path = dir.join(format!("subsystems-{round}.db"));
+            let gate = std::sync::Barrier::new(3);
+            std::thread::scope(|scope| {
+                let sessions = scope.spawn(|| {
+                    gate.wait();
+                    Store::open(&path)
+                });
+                let memories = scope.spawn(|| {
+                    gate.wait();
+                    crate::memory::Memories::open_at(&path)
+                });
+                let skills = scope.spawn(|| {
+                    gate.wait();
+                    crate::learn::SkillLog::open_at(&path)
+                });
+                sessions.join().unwrap().expect("opening sessions");
+                memories.join().unwrap().expect("opening memories");
+                skills.join().unwrap().expect("opening the skill log");
+            });
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Several processes can open a new or older database at once (`crack batch` runs
     /// them side by side); each must come out with a working database.
     #[test]

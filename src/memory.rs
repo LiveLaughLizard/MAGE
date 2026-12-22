@@ -80,9 +80,7 @@ impl Memories {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let db = Connection::open(path)?;
-        db.busy_timeout(std::time::Duration::from_secs(10))?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        let db = crate::store::connect(path)?;
         crate::store::ensure_schema(&db, SCHEMA)?;
         Ok(Memories { db: Mutex::new(db) })
     }
